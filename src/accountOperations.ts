@@ -22,7 +22,11 @@ const NOT_READY_RETRIES = 2;
 export interface DexterAccount {
   readonly principal: string;
   readonly wallet: string | null;
-  readonly status: 'ready' | 'setting-up';
+  /**
+   * `held`: the Account's address is real and takes money now; it opens on the
+   * chain by itself on the first money or the first action. Show it as `ready`.
+   */
+  readonly status: 'ready' | 'held' | 'setting-up';
   readonly nextStep: string | null;
 }
 
@@ -122,7 +126,7 @@ export interface AccountOperationConfig {
 }
 
 export interface AccountFlowResult {
-  /** Transaction signatures, one per approved step, in order. */
+  /** Signatures of the transactions the flow sent, in order. A held setup step sends none. */
   readonly signatures: readonly string[];
 }
 
@@ -247,7 +251,7 @@ function accountFrom(value: unknown): DexterAccount | null {
   if (account === null) return null;
   if (!record(account) || !address(account.principal) ||
       (account.wallet !== null && account.wallet !== undefined && !address(account.wallet)) ||
-      (account.status !== 'ready' && account.status !== 'setting-up') ||
+      (account.status !== 'ready' && account.status !== 'held' && account.status !== 'setting-up') ||
       (account.nextStep !== null && account.nextStep !== undefined && !text(account.nextStep, 80))) malformed();
   return Object.freeze({
     principal: account.principal, wallet: (account.wallet as string | null | undefined) ?? null,
@@ -340,10 +344,17 @@ async function complete(config: AccountOperationConfig, flow: Flow, body: unknow
   }
 }
 
-function confirmedFrom(value: unknown): { signature: string; next: string | null } {
-  if (!record(value) || value.status !== 'confirmed' || !text(value.signature)) malformed();
+/**
+ * A setup step can be confirmed with no signature: with lazy opening its
+ * approval is checked and held, and nothing is sent until the first money.
+ * A send always carries the signature of what it sent.
+ */
+function confirmedFrom(value: unknown, flow: Flow): { signature: string | null; next: string | null } {
+  if (!record(value) || value.status !== 'confirmed') malformed();
+  const held = flow === 'setup' && (value.signature === null || value.signature === undefined);
+  if (!held && !text(value.signature)) malformed();
   if (value.next !== null && value.next !== undefined && !text(value.next, 80)) malformed();
-  return { signature: value.signature, next: (value.next as string | null | undefined) ?? null };
+  return { signature: held ? null : value.signature as string, next: (value.next as string | null | undefined) ?? null };
 }
 
 /**
@@ -352,11 +363,11 @@ function confirmedFrom(value: unknown): { signature: string; next: string | null
  * never-claimed one is a real failure, anything else stays unsettled.
  */
 async function settle(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
-  cause: unknown): Promise<{ signature: string; next: string | null }> {
+  cause: unknown): Promise<{ signature: string | null; next: string | null }> {
   let state: AccountOperationState;
   try { state = await getAccountOperation({ identity: config.identity, operationId }); }
   catch { throw new AccountOperationUnsettledError(operationId, flow, step); }
-  if (state.status === 'confirmed' && state.signature) return { signature: state.signature, next: state.next };
+  if (state.status === 'confirmed' && (state.signature || flow === 'setup')) return { signature: state.signature, next: state.next };
   if (state.status === 'failed' || state.status === 'prepared' || state.status === 'expired') {
     throw cause instanceof ConnectError && cause.code !== 'account_operation_uncertain'
       ? cause : new ConnectError('account_operation_failed');
@@ -399,7 +410,7 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
       }
       cancelled(config.signal);
       config.onStep?.({ ...view, phase: 'sending' });
-      let result: { signature: string; next: string | null };
+      let result: { signature: string | null; next: string | null };
       try {
         result = confirmedFrom(await complete(config, flow, {
           operationId: prepared.operationId,
@@ -410,11 +421,11 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
             signature: credential.response.signature,
             userHandle: credential.response.userHandle ?? null,
           },
-        }));
+        }), flow);
       } catch (cause) {
         result = await settle(config, flow, prepared.step, prepared.operationId, cause);
       }
-      signatures.push(result.signature);
+      if (result.signature) signatures.push(result.signature);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
       if (next === null) return Object.freeze({ signatures: Object.freeze(signatures) });
@@ -464,7 +475,7 @@ export async function getAccountOperation(config: Pick<AccountOperationConfig, '
       !text(value.step, 80) || typeof value.status !== 'string' || !statuses.includes(value.status) ||
       (value.signature !== null && value.signature !== undefined && !text(value.signature)) ||
       (value.next !== null && value.next !== undefined && !text(value.next, 80)) ||
-      (value.status === 'confirmed' && !text(value.signature))) malformed();
+      (value.status === 'confirmed' && value.flow === 'send' && !text(value.signature))) malformed();
   return Object.freeze({
     operationId: value.operationId, flow: value.flow, step: value.step, status: value.status as AccountOperationStatus,
     signature: (value.signature as string | null | undefined) ?? null, next: (value.next as string | null | undefined) ?? null,
@@ -499,7 +510,7 @@ export async function getAccountBalances(config: Pick<AccountOperationConfig, 'i
  */
 export async function openAccount(config: AccountOperationConfig): Promise<DexterAccount> {
   const existing = await getAccount(config);
-  if (existing?.status === 'ready') return existing;
+  if (existing?.status === 'ready' || existing?.status === 'held') return existing;
   config.onStep?.({
     step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null,
     signature: null, phase: 'preparing',
