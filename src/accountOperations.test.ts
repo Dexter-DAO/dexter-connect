@@ -6,8 +6,8 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  formatAccountAmount, getAccount, getAccountBalances, getAccountOverview, openAccount, parseAccountAmount, sendFromAccount,
-  type AccountStepView,
+  AccountOperationUnsettledError, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
 
@@ -73,12 +73,28 @@ describe('reading the Account', () => {
   it('reads the chain and the owning passkey beside the Account, and treats any chain but mainnet as a test', async () => {
     replies.push(json({ account: null, network: 'local-validator', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' } }));
     expect(await getAccountOverview({ identity })).toEqual({
-      account: null, network: 'test', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' },
+      account: null, network: 'test', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' }, unsettled: null,
     });
     replies.push(json({ account: null, network: 'mainnet' }));
-    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: 'mainnet', passkey: null });
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: 'mainnet', passkey: null, unsettled: null });
     replies.push(json({ account: null }));
-    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: null, passkey: null });
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: null, passkey: null, unsettled: null });
+  });
+
+  it('reads an operation whose outcome is not known yet', async () => {
+    replies.push(json({ account: null, network: 'test', unsettled: { operationId: 'op_9', flow: 'send', step: 'approve-send' } }));
+    expect((await getAccountOverview({ identity })).unsettled).toEqual({ operationId: 'op_9', flow: 'send', step: 'approve-send' });
+  });
+
+  it('reads where one operation stands', async () => {
+    replies.push(json({ operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: 'sig9', next: null }));
+    expect(await getAccountOperation({ identity, operationId: 'op_9' })).toEqual({
+      operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: 'sig9', next: null,
+    });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/operations/op_9');
+    replies.push(json({ operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: null }));
+    await expect(getAccountOperation({ identity, operationId: 'op_9' })).rejects.toMatchObject({ code: 'account_response_malformed' });
+    await expect(getAccountOperation({ identity, operationId: '../me' })).rejects.toMatchObject({ code: 'invalid_account_operation' });
   });
 
   it('refuses an expired session before any request', async () => {
@@ -199,6 +215,16 @@ describe('opening an Account', () => {
     expect(calls[3].body).toEqual(calls[2].body);
   });
 
+  it('finishes when prepare says nothing is left to approve', async () => {
+    replies.push(
+      json({ account: { principal: PRINCIPAL, wallet: null, status: 'setting-up', nextStep: 'bind-wallet' } }),
+      json({ status: 'complete', next: null }),
+      json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'ready', nextStep: null } }),
+    );
+    expect((await openAccount({ identity })).status).toBe('ready');
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
   it('asks prepare again while the chain is not ready', async () => {
     replies.push(
       json({ account: null }), json({ error: 'chain_not_ready', message: 'Try again.' }, 503),
@@ -266,6 +292,58 @@ describe('sending', () => {
     replies.push(json(prepared('approve-send', { details: { ...details, amount: '9900000' } })));
     await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
+  const sendState = (status: string, extra: Record<string, unknown> = {}) =>
+    json({ operationId: 'op_approve-send', flow: 'send', step: 'approve-send', status, signature: null, next: null, ...extra });
+
+  it.each([
+    ['a lost reply, twice', [new TypeError('network'), new TypeError('network')]],
+    ['a proxy timeout page', [new Response('<html>timeout</html>', { status: 524 })]],
+    ['a step already in flight', [json({ error: 'wrong_step' }, 409)]],
+    ['a finalize timeout', [json({ error: 'chain_refused', message: 'did not finalize in time' }, 503)]],
+  ])('leaves a send unsettled after %s while the API still says sending', async (_name, failure) => {
+    replies.push(json(prepared('approve-send', { details })), ...failure, sendState('sending'));
+    const error = await sendFromAccount({ identity, send }).catch(cause => cause);
+    expect(error).toBeInstanceOf(AccountOperationUnsettledError);
+    expect(error).toMatchObject({ code: 'account_operation_unsettled', operationId: 'op_approve-send', flow: 'send', step: 'approve-send' });
+  });
+
+  it('stays unsettled when the status cannot be read either', async () => {
+    replies.push(json(prepared('approve-send', { details })), new TypeError('network'), new TypeError('network'),
+      json({ error: 'not_found' }, 404));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_unsettled' });
+  });
+
+  it('carries on when the status says the step landed', async () => {
+    replies.push(json(prepared('approve-send', { details })), json({ error: 'wrong_step' }, 409),
+      sendState('confirmed', { signature: 'sig9' }));
+    expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'] });
+  });
+
+  it('reports a failure only when the status says nothing landed', async () => {
+    replies.push(json(prepared('approve-send', { details })),
+      json({ error: 'chain_refused', message: 'Refused.' }, 503), sendState('failed'));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'chain_refused' });
+    replies.push(json(prepared('approve-send', { details })), new TypeError('network'), new TypeError('network'),
+      sendState('failed'));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_failed' });
+  });
+
+  it('keeps waiting for the reply after the page lets go', async () => {
+    const controller = new AbortController();
+    replies.push(json(prepared('approve-send', { details })), json({ status: 'confirmed', signature: 'sig9', next: null }));
+    const result = sendFromAccount({ identity, send, signal: controller.signal,
+      onStep: view => { if (view.phase === 'sending') controller.abort(); } });
+    expect(await result).toEqual({ signatures: ['sig9'] });
+  });
+
+  it('passes the kit statement through for the page to show', async () => {
+    replies.push(json(prepared('approve-send', { details, statement: 'Approve one send.' })),
+      json({ status: 'confirmed', signature: 'sig9', next: null }));
+    const statements: Array<string | null> = [];
+    await sendFromAccount({ identity, send, onStep: view => statements.push(view.statement) });
+    expect(statements[0]).toBe('Approve one send.');
   });
 
   it('refuses a zero or malformed amount before any request', async () => {

@@ -69,6 +69,8 @@ export {
   getAccount,
   getAccountOverview,
   getAccountBalances,
+  getAccountOperation,
+  AccountOperationUnsettledError,
   openAccount,
   sendFromAccount,
   formatAccountAmount,
@@ -86,6 +88,9 @@ export type {
   AccountStepView,
   AccountOperationConfig,
   AccountFlowResult,
+  AccountUnsettled,
+  AccountOperationStatus,
+  AccountOperationState,
 } from './accountOperations';
 export {
   WALLET_ACCOUNT_BINDING_PATH,

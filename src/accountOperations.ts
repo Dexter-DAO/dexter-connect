@@ -34,8 +34,20 @@ export interface AccountPasskey {
   readonly createdAt: string | null;
 }
 
+/** An operation whose last step was approved and whose outcome the API does not know yet. */
+export interface AccountUnsettled {
+  readonly operationId: string;
+  readonly flow: 'setup' | 'send';
+  readonly step: string;
+}
+
 export interface AccountOverview {
   readonly account: DexterAccount | null;
+  /**
+   * Set while an approved step may still land. Offer no new send until it is
+   * settled: read it with `getAccountOperation`.
+   */
+  readonly unsettled: AccountUnsettled | null;
   /** Which chain the API is using. Anything but `mainnet` is a rehearsal and must be shown as one. */
   readonly network: 'mainnet' | 'test' | null;
   readonly passkey: AccountPasskey | null;
@@ -86,6 +98,8 @@ export interface AccountStepView {
   readonly step: string;
   /** The API's wording, for a step the page does not know yet. */
   readonly summary: string;
+  /** The kit's own text for what the passkey signs, when the API sends it. */
+  readonly statement: string | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   readonly phase: AccountStepPhase;
@@ -112,10 +126,46 @@ export interface AccountFlowResult {
   readonly signatures: readonly string[];
 }
 
+/**
+ * Where one operation stands, from the API's own record and the chain.
+ * `failed` means none of its transactions landed or can still land;
+ * `sending` means that is not known yet.
+ */
+export type AccountOperationStatus = 'prepared' | 'sending' | 'confirmed' | 'failed' | 'expired';
+
+export interface AccountOperationState {
+  readonly operationId: string;
+  readonly flow: 'setup' | 'send';
+  readonly step: string;
+  readonly status: AccountOperationStatus;
+  readonly signature: string | null;
+  readonly next: string | null;
+}
+
+/**
+ * An approved step whose outcome is not known: the reply was lost, slow, or
+ * the API could not say. Its transaction may still land, so the page must not
+ * say nothing was sent, and must not offer the same send again until
+ * `getAccountOperation` settles it.
+ */
+export class AccountOperationUnsettledError extends ConnectError {
+  readonly operationId: string;
+  readonly flow: 'setup' | 'send';
+  readonly step: string;
+  constructor(operationId: string, flow: 'setup' | 'send', step: string) {
+    super('account_operation_unsettled');
+    this.name = 'AccountOperationUnsettledError';
+    this.operationId = operationId;
+    this.flow = flow;
+    this.step = step;
+  }
+}
+
 interface PreparedStep {
   readonly operationId: string;
   readonly step: string;
   readonly summary: string;
+  readonly statement: string | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   readonly publicKey: {
@@ -220,7 +270,9 @@ function detailsFrom(value: unknown): AccountOperationDetails | null {
   });
 }
 
-function preparedFrom(value: unknown, identity: AccountIdentityResult): PreparedStep {
+/** `null` when the API says the flow has nothing left to approve. */
+function preparedFrom(value: unknown, identity: AccountIdentityResult): PreparedStep | null {
+  if (record(value) && value.status === 'complete' && (value.next === null || value.next === undefined)) return null;
   if (!record(value) || !text(value.operationId) || !text(value.step, 80) ||
       typeof value.summary !== 'string' || value.summary.length > 300 || !record(value.publicKey)) malformed();
   const options = value.publicKey;
@@ -241,6 +293,7 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult): Prepared
   const remaining = value.stepsRemaining;
   return Object.freeze({
     operationId: value.operationId, step: value.step, summary: value.summary,
+    statement: text(value.statement, 1000) ? value.statement : null,
     stepsRemaining: typeof remaining === 'number' && Number.isInteger(remaining) && remaining >= 0 ? remaining : null,
     details: detailsFrom(value.details),
     publicKey: Object.freeze({
@@ -261,7 +314,7 @@ function assertApprovalContext(): void {
 
 let approvalInProgress = false;
 
-async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<PreparedStep> {
+async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<PreparedStep | null> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return preparedFrom(await call(config.identity, 'POST', `/${flow}/prepare`, body, false, config.signal),
@@ -273,16 +326,42 @@ async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown
   }
 }
 
+// Once the assertion is on its way the step may land, so nothing here listens
+// to the caller's abort signal: leaving the page must not turn an unknown
+// outcome into a reported failure.
 async function complete(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<unknown> {
   try {
-    return await call(config.identity, 'POST', `/${flow}/complete`, body, true, config.signal);
+    return await call(config.identity, 'POST', `/${flow}/complete`, body, true);
   } catch (cause) {
     if (!(cause instanceof ConnectError) || cause.code !== 'account_operation_uncertain') throw cause;
-    cancelled(config.signal);
     // The API stores each operation's result and answers a repeat with the
     // first result, so asking once more cannot send the transaction twice.
-    return call(config.identity, 'POST', `/${flow}/complete`, body, true, config.signal);
+    return call(config.identity, 'POST', `/${flow}/complete`, body, true);
   }
+}
+
+function confirmedFrom(value: unknown): { signature: string; next: string | null } {
+  if (!record(value) || value.status !== 'confirmed' || !text(value.signature)) malformed();
+  if (value.next !== null && value.next !== undefined && !text(value.next, 80)) malformed();
+  return { signature: value.signature, next: (value.next as string | null | undefined) ?? null };
+}
+
+/**
+ * `complete` failed after the assertion went out. Only the API's record can
+ * say whether the step landed: a confirmed step carries on, a failed or
+ * never-claimed one is a real failure, anything else stays unsettled.
+ */
+async function settle(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
+  cause: unknown): Promise<{ signature: string; next: string | null }> {
+  let state: AccountOperationState;
+  try { state = await getAccountOperation({ identity: config.identity, operationId }); }
+  catch { throw new AccountOperationUnsettledError(operationId, flow, step); }
+  if (state.status === 'confirmed' && state.signature) return { signature: state.signature, next: state.next };
+  if (state.status === 'failed' || state.status === 'prepared' || state.status === 'expired') {
+    throw cause instanceof ConnectError && cause.code !== 'account_operation_uncertain'
+      ? cause : new ConnectError('account_operation_failed');
+  }
+  throw new AccountOperationUnsettledError(operationId, flow, step);
 }
 
 async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown,
@@ -295,9 +374,11 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
       const prepared = await prepare(config, flow, body);
+      if (prepared === null) return Object.freeze({ signatures: Object.freeze(signatures) });
       check?.(prepared.step, prepared.details);
       const view = {
-        step: prepared.step, summary: prepared.summary, stepsRemaining: prepared.stepsRemaining,
+        step: prepared.step, summary: prepared.summary, statement: prepared.statement,
+        stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, signature: null,
       };
       if (config.confirmStep) {
@@ -318,24 +399,27 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
       }
       cancelled(config.signal);
       config.onStep?.({ ...view, phase: 'sending' });
-      const result = await complete(config, flow, {
-        operationId: prepared.operationId,
-        assertion: {
-          credentialId: credential.id,
-          authenticatorData: credential.response.authenticatorData,
-          clientDataJSON: credential.response.clientDataJSON,
-          signature: credential.response.signature,
-          userHandle: credential.response.userHandle ?? null,
-        },
-      });
-      if (!record(result) || result.status !== 'confirmed' || !text(result.signature)) malformed();
+      let result: { signature: string; next: string | null };
+      try {
+        result = confirmedFrom(await complete(config, flow, {
+          operationId: prepared.operationId,
+          assertion: {
+            credentialId: credential.id,
+            authenticatorData: credential.response.authenticatorData,
+            clientDataJSON: credential.response.clientDataJSON,
+            signature: credential.response.signature,
+            userHandle: credential.response.userHandle ?? null,
+          },
+        }));
+      } catch (cause) {
+        result = await settle(config, flow, prepared.step, prepared.operationId, cause);
+      }
       signatures.push(result.signature);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
-      if (next === null || next === undefined) return Object.freeze({ signatures: Object.freeze(signatures) });
-      if (!text(next, 80)) malformed();
+      if (next === null) return Object.freeze({ signatures: Object.freeze(signatures) });
       config.onStep?.({
-        step: next, summary: '', stepsRemaining: null, details: null, signature: null, phase: 'preparing',
+        step: next, summary: '', statement: null, stepsRemaining: null, details: null, signature: null, phase: 'preparing',
       });
     }
     throw new ConnectError('account_flow_too_long');
@@ -362,7 +446,29 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
   const raw = body.passkey;
   const created = record(raw) && text(raw.createdAt, 40) && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : null;
   const passkey = record(raw) ? Object.freeze({ name: text(raw.name, 80) ? raw.name : null, createdAt: created }) : null;
-  return Object.freeze({ account, network, passkey });
+  const pending = body.unsettled;
+  const unsettled = record(pending) && text(pending.operationId) && (pending.flow === 'setup' || pending.flow === 'send') &&
+    text(pending.step, 80)
+    ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
+  return Object.freeze({ account, network, passkey, unsettled });
+}
+
+/** Read where one operation stands. See `AccountOperationUnsettledError`. */
+export async function getAccountOperation(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly operationId: string;
+}): Promise<AccountOperationState> {
+  if (!text(config.operationId) || !/^[A-Za-z0-9_-]+$/.test(config.operationId)) throw new ConnectError('invalid_account_operation');
+  const value = await call(config.identity, 'GET', `/operations/${config.operationId}`, undefined, false, config.signal);
+  const statuses: readonly string[] = ['prepared', 'sending', 'confirmed', 'failed', 'expired'];
+  if (!record(value) || value.operationId !== config.operationId || (value.flow !== 'setup' && value.flow !== 'send') ||
+      !text(value.step, 80) || typeof value.status !== 'string' || !statuses.includes(value.status) ||
+      (value.signature !== null && value.signature !== undefined && !text(value.signature)) ||
+      (value.next !== null && value.next !== undefined && !text(value.next, 80)) ||
+      (value.status === 'confirmed' && !text(value.signature))) malformed();
+  return Object.freeze({
+    operationId: value.operationId, flow: value.flow, step: value.step, status: value.status as AccountOperationStatus,
+    signature: (value.signature as string | null | undefined) ?? null, next: (value.next as string | null | undefined) ?? null,
+  });
 }
 
 /** Read the Account wallet's balances. Amounts are smallest-unit strings. */
@@ -395,7 +501,7 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   const existing = await getAccount(config);
   if (existing?.status === 'ready') return existing;
   config.onStep?.({
-    step: existing?.nextStep ?? 'create-account', summary: '', stepsRemaining: null, details: null,
+    step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null,
     signature: null, phase: 'preparing',
   });
   await runFlow(config, 'setup', {});

@@ -86,6 +86,9 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - A send is the step `approve-send`. The first send of a token is preceded by `prepare-token`, a one-time setup with its own approval. Before either prompt the prepared `details` must match what was asked (the token for setup; the token, amount and recipient for the send), or the call fails with `account_operation_mismatch`.
 - Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.
 - A lost reply to `complete` is repeated once with the same operation; the API answers a repeat with the first result. `openAccount` can be called again after any interruption.
+- Once an approval has gone out, the step may land even if the reply never comes. Any failure of `complete` is checked against the API's record of the operation. A confirmed step carries on. A step the API records as failed, still prepared or expired throws its error, and only then has nothing been sent. Anything else throws `AccountOperationUnsettledError`, which carries `operationId`. Don't say nothing was sent, and don't offer the same send again. Read the outcome with `getAccountOperation({ identity, operationId })`. `getAccountOverview` returns `unsettled` after a reload or a new sign-in.
+- The caller's `signal` stops a flow up to the approval. After that the flow waits for the API's answer, so leaving the page can't turn an unknown outcome into a reported failure.
+- `statement` is the kit's own text for what the passkey signs, when the API sends it.
 
 ## Interrupted wallet setup
 
