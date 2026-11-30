@@ -1,6 +1,6 @@
 {
   "name": "@dexterai/connect",
-  "version": "0.36.0",
+  "version": "0.37.0",
   "description": "Connect apps and agents to a self-custodial Dexter Wallet with passkey identity, governed authority, hosted signing, and verifiable sessions.",
   "repository": {
     "type": "git",

@@ -107,15 +107,26 @@ export interface AccountAmount {
   readonly symbol: string | null;
 }
 
-/** What an agent connection may spend. The API decides the figures; pages only show them. */
+/**
+ * What an agent connection may spend. The API proposes starting figures; the
+ * owner may change them before approving, with no maximum.
+ */
 export interface AccountConnectionLimits {
   readonly perPayment: AccountAmount;
+  /** Refills: what the agent spent more than 30 days ago no longer counts. */
   readonly per30Days: AccountAmount;
-  readonly days: number;
+  /** `null`: until the owner stops it. */
+  readonly endsAt: string | null;
 }
 
+/**
+ * The app asking, known by the host it returns to. `name` is set only when
+ * Dexter has verified that host; an app's own claim about its name never shows.
+ */
 export interface AccountConnectionClient {
-  readonly name: string;
+  readonly host: string;
+  readonly verified: boolean;
+  readonly name: string | null;
   readonly kind: 'chatgpt' | 'claude' | 'other';
 }
 
@@ -337,14 +348,34 @@ function amountFrom(value: unknown): AccountAmount {
 }
 
 function limitsFrom(value: unknown): AccountConnectionLimits {
-  if (!record(value) || typeof value.days !== 'number' || !Number.isInteger(value.days) || value.days < 1 || value.days > 3660) malformed();
-  return Object.freeze({ perPayment: amountFrom(value.perPayment), per30Days: amountFrom(value.per30Days), days: value.days });
+  if (!record(value)) malformed();
+  const endsAt = value.endsAt === null || value.endsAt === undefined ? null : time(value.endsAt);
+  if (endsAt === null && value.endsAt !== null && value.endsAt !== undefined) malformed();
+  const perPayment = amountFrom(value.perPayment);
+  const per30Days = amountFrom(value.per30Days);
+  if (perPayment.mint !== per30Days.mint) malformed();
+  return Object.freeze({ perPayment, per30Days, endsAt });
 }
 
+const time = (value: unknown) => text(value, 40) && !Number.isNaN(Date.parse(value as string)) ? value as string : null;
+
+const hostName = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i.test(value) && value.includes('.');
+
 function clientFrom(value: unknown): AccountConnectionClient {
-  if (!record(value) || !text(value.name, 80)) malformed();
-  const kind = value.kind === 'chatgpt' || value.kind === 'claude' ? value.kind : 'other';
-  return Object.freeze({ name: value.name, kind });
+  if (!record(value) || !hostName(value.host) || typeof value.verified !== 'boolean') malformed();
+  const verified = value.verified;
+  // An unverified host's claimed name is dropped here, so no page can show it.
+  const name = verified && text(value.name, 80) ? value.name : null;
+  const host = value.host.toLowerCase();
+  const kind = !verified ? 'other' : value.kind === 'chatgpt' || value.kind === 'claude' ? value.kind
+    : host === 'chatgpt.com' || host === 'chat.openai.com' ? 'chatgpt' : host === 'claude.ai' || host === 'claude.com' ? 'claude' : 'other';
+  return Object.freeze({ host, verified, name, kind });
+}
+
+/** How a page names the app: the verified name, or else the host itself. */
+export function connectionClientLabel(client: AccountConnectionClient): string {
+  return client.verified && client.name ? client.name : client.host;
 }
 
 function payeeFrom(value: unknown): AccountConnectionDetails['payee'] {
@@ -691,8 +722,10 @@ export function parseAccountAmount(input: string, decimals: number): string | nu
 /** An OAuth request for an agent connection, as the owner reviews it. */
 export interface AccountConnectionReview {
   readonly requestId: string;
-  readonly client: AccountConnectionClient & { readonly redirectHost: string };
+  /** `client.host` is where the person goes back to after approving. */
+  readonly client: AccountConnectionClient;
   readonly scope: string;
+  /** The starting figures. The owner may change them; see grantConnection. */
   readonly limits: AccountConnectionLimits;
   readonly payee: AccountConnectionDetails['payee'];
   readonly expiresAt: string | null;
@@ -714,9 +747,6 @@ export interface AccountConnection {
   readonly revokedAt: string | null;
 }
 
-const hostName = (value: unknown): value is string =>
-  typeof value === 'string' && /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i.test(value);
-const time = (value: unknown) => text(value, 40) && !Number.isNaN(Date.parse(value as string)) ? value as string : null;
 
 function connectionFrom(value: unknown): AccountConnection {
   if (!record(value) || !connectionKey(value.connectionId)) malformed();
@@ -735,11 +765,9 @@ export async function getConnectionRequest(config: Pick<AccountOperationConfig, 
 }): Promise<AccountConnectionReview> {
   if (!connectionKey(config.requestId)) throw new ConnectError('invalid_connection_request');
   const value = await call(config.identity, 'GET', `/connections/requests/${config.requestId}`, undefined, false, config.signal);
-  if (!record(value) || value.requestId !== config.requestId || !record(value.client) || !hostName(value.client.redirectHost) ||
-      !text(value.scope, 80)) malformed();
+  if (!record(value) || value.requestId !== config.requestId || !text(value.scope, 80)) malformed();
   return Object.freeze({
-    requestId: value.requestId,
-    client: Object.freeze({ ...clientFrom(value.client), redirectHost: (value.client.redirectHost as string).toLowerCase() }),
+    requestId: value.requestId, client: clientFrom(value.client),
     scope: value.scope, limits: limitsFrom(value.limits), payee: payeeFrom(value.payee), expiresAt: time(value.expiresAt),
   });
 }
@@ -761,25 +789,67 @@ export async function getConnection(config: Pick<AccountOperationConfig, 'identi
   return value;
 }
 
+/** The limits the owner approves: amounts in the request's smallest units, and an end or none. */
+export interface AccountConnectionTerms {
+  readonly perPayment: string;
+  readonly per30Days: string;
+  /** `null`: until the owner stops it. */
+  readonly endsAt: string | null;
+}
+
+function termsFrom(terms: AccountConnectionTerms): AccountConnectionTerms {
+  if (!record(terms) || !units(terms.perPayment) || !units(terms.per30Days) ||
+      BigInt(terms.perPayment) <= 0n || BigInt(terms.per30Days) <= 0n ||
+      BigInt(terms.perPayment) > BigInt(terms.per30Days)) {
+    throw new ConnectError('invalid_connection_limits');
+  }
+  let endsAt: string | null = null;
+  if (terms.endsAt !== null) {
+    const at = typeof terms.endsAt === 'string' ? Date.parse(terms.endsAt) : Number.NaN;
+    if (Number.isNaN(at) || at <= Date.now()) throw new ConnectError('invalid_connection_limits');
+    endsAt = new Date(at).toISOString();
+  }
+  return Object.freeze({ perPayment: terms.perPayment, per30Days: terms.per30Days, endsAt });
+}
+
+const sameEnd = (a: string | null, b: string | null) =>
+  a === null || b === null ? a === b : Date.parse(a) === Date.parse(b);
+
 /**
- * Approve an agent's spending permission with the owner's passkey. Resolves
- * with the new connection and the address to return the person to, which must
- * be on the host the reviewed request named.
+ * Approve an agent's spending permission with the owner's passkey, at the
+ * limits the owner chose (the request's starting figures when `terms` is
+ * left out). Resolves with the new connection and the address to return the
+ * person to, which must be on the host the reviewed request named.
  */
 export async function grantConnection(config: AccountOperationConfig & {
-  readonly request: Pick<AccountConnectionReview, 'requestId' | 'client'>;
+  readonly request: Pick<AccountConnectionReview, 'requestId' | 'client' | 'limits'>;
+  readonly terms?: AccountConnectionTerms;
 }): Promise<AccountFlowResult & { readonly connectionId: string; readonly redirectUrl: string }> {
   const { request } = config;
-  if (!record(request) || !connectionKey(request.requestId) || !record(request.client) || !hostName(request.client.redirectHost)) {
+  if (!record(request) || !connectionKey(request.requestId) || !record(request.client) || !hostName(request.client.host) ||
+      !record(request.limits)) {
     throw new ConnectError('invalid_connection_request');
   }
+  const mint = request.limits.perPayment.mint;
+  const terms = termsFrom(config.terms ?? {
+    perPayment: request.limits.perPayment.amount, per30Days: request.limits.per30Days.amount, endsAt: request.limits.endsAt,
+  });
   let promised: string | null = null;
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/grant/prepare', complete: '/connections/grant/complete' },
-    { requestId: request.requestId },
+    { requestId: request.requestId, limits: {
+      perPayment: { amount: terms.perPayment }, per30Days: { amount: terms.per30Days }, endsAt: terms.endsAt,
+    } },
     (step, { connection }) => {
       // The owner approves a permission for this request's connection, never a stop or another connection.
       if (step !== 'grant-permission' || connection === null || (promised !== null && connection.connectionId !== promised)) {
+        throw new ConnectError('account_operation_mismatch');
+      }
+      // And exactly the limits they chose, in the request's token, before any passkey prompt.
+      const limits = connection.limits;
+      if (limits === null || limits.perPayment.mint !== mint || limits.per30Days.mint !== mint ||
+          limits.perPayment.amount !== terms.perPayment || limits.per30Days.amount !== terms.per30Days ||
+          !sameEnd(limits.endsAt, terms.endsAt)) {
         throw new ConnectError('account_operation_mismatch');
       }
       promised = connection.connectionId;
@@ -790,7 +860,7 @@ export async function grantConnection(config: AccountOperationConfig & {
   let target: URL;
   try { target = new URL(redirectUrl); } catch { throw new ConnectError('connection_redirect_refused'); }
   // The agent's code goes only back to the host the owner reviewed.
-  if (target.protocol !== 'https:' || target.host.toLowerCase() !== request.client.redirectHost.toLowerCase()) {
+  if (target.protocol !== 'https:' || target.host.toLowerCase() !== request.client.host.toLowerCase()) {
     throw new ConnectError('connection_redirect_refused');
   }
   return Object.freeze({ ...result, connectionId, redirectUrl: target.toString() });
@@ -815,4 +885,100 @@ export async function revokeConnection(config: AccountOperationConfig & {
     });
   if (result.outcome.connectionId !== connectionId || result.outcome.state !== 'revoked') malformed();
   return Object.freeze({ ...result, state: 'revoked' as const });
+}
+
+// ---- Needs approval -------------------------------------------------------
+// An agent that goes over a limit is never at a dead end: the API holds the
+// payment and gives the agent a link for the owner, where one passkey approves
+// that payment or raises the 30-day budget.
+
+/** A payment an agent asked for that its limits don't cover. */
+export interface AccountConnectionApproval {
+  readonly approvalId: string;
+  readonly connectionId: string;
+  /** `payment`: this one payment is over the per-payment limit; `budget`: it would go over the 30-day budget. */
+  readonly kind: 'payment' | 'budget';
+  readonly amount: AccountAmount;
+  readonly payee: { readonly host: string | null; readonly name: string | null; readonly address: string } | null;
+  /** For `budget`: the 30-day budget the API proposes so this payment fits. */
+  readonly newBudget: AccountAmount | null;
+  readonly expiresAt: string | null;
+  readonly state: 'waiting' | 'approved' | 'declined' | 'expired';
+}
+
+const APPROVAL_STATES = ['waiting', 'approved', 'declined', 'expired'] as const;
+
+function approvalFrom(value: unknown, connectionId: string, approvalId: string): AccountConnectionApproval {
+  if (!record(value) || value.approvalId !== approvalId || (value.connectionId !== undefined && value.connectionId !== connectionId) ||
+      (value.kind !== 'payment' && value.kind !== 'budget') ||
+      !(APPROVAL_STATES as readonly unknown[]).includes(value.state)) malformed();
+  let payee: AccountConnectionApproval['payee'] = null;
+  if (value.payee !== null && value.payee !== undefined) {
+    const p = value.payee;
+    if (!record(p) || !address(p.address) || (p.host !== null && p.host !== undefined && !hostName(p.host)) ||
+        (p.name !== null && p.name !== undefined && !text(p.name, 80))) malformed();
+    payee = Object.freeze({ host: p.host ? (p.host as string).toLowerCase() : null,
+      name: (p.name as string | null | undefined) ?? null, address: p.address });
+  }
+  const amount = amountFrom(value.amount);
+  const newBudget = value.newBudget === null || value.newBudget === undefined ? null : amountFrom(value.newBudget);
+  if (newBudget !== null && newBudget.mint !== amount.mint) malformed();
+  return Object.freeze({
+    approvalId, connectionId, kind: value.kind, amount, payee, newBudget,
+    expiresAt: time(value.expiresAt), state: value.state as AccountConnectionApproval['state'],
+  });
+}
+
+/** Read a payment waiting for the owner's approval. */
+export async function getConnectionApproval(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly connectionId: string;
+  readonly approvalId: string;
+}): Promise<AccountConnectionApproval> {
+  const { connectionId, approvalId } = config;
+  if (!connectionKey(connectionId) || !connectionKey(approvalId)) throw new ConnectError('invalid_connection_approval');
+  return approvalFrom(await call(config.identity, 'GET', `/connections/${connectionId}/approvals/${approvalId}`,
+    undefined, false, config.signal), connectionId, approvalId);
+}
+
+/**
+ * Approve a waiting payment with the owner's passkey. For a `budget` approval,
+ * `per30Days` (smallest units) sets the new 30-day budget; left out, the API's
+ * proposed budget applies.
+ */
+export async function approveConnectionPayment(config: AccountOperationConfig & {
+  readonly connectionId: string;
+  readonly approvalId: string;
+  readonly per30Days?: string;
+}): Promise<AccountFlowResult & { readonly approvalId: string }> {
+  const { connectionId, approvalId, per30Days } = config;
+  if (!connectionKey(connectionId) || !connectionKey(approvalId)) throw new ConnectError('invalid_connection_approval');
+  if (per30Days !== undefined && (!units(per30Days) || BigInt(per30Days) <= 0n)) throw new ConnectError('invalid_connection_limits');
+  const result = await runFlow(config,
+    { flow: 'connection', prepare: `/connections/${connectionId}/approvals/${approvalId}/prepare`,
+      complete: '/connections/approvals/complete' },
+    per30Days === undefined ? { decision: 'approve' } : { decision: 'approve', per30Days: { amount: per30Days } },
+    (step, { connection }) => {
+      if ((step !== 'approve-payment' && step !== 'raise-budget') || connection?.connectionId !== connectionId) {
+        throw new ConnectError('account_operation_mismatch');
+      }
+      // A raised budget must be the one the owner chose.
+      if (step === 'raise-budget' && per30Days !== undefined && connection.limits?.per30Days.amount !== per30Days) {
+        throw new ConnectError('account_operation_mismatch');
+      }
+    });
+  if (result.outcome.connectionId !== undefined && result.outcome.connectionId !== connectionId) malformed();
+  return Object.freeze({ ...result, approvalId });
+}
+
+/** Turn a waiting payment down. The agent is told it was declined. */
+export async function declineConnectionPayment(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly connectionId: string;
+  readonly approvalId: string;
+}): Promise<{ readonly state: 'declined' }> {
+  const { connectionId, approvalId } = config;
+  if (!connectionKey(connectionId) || !connectionKey(approvalId)) throw new ConnectError('invalid_connection_approval');
+  const value = await call(config.identity, 'POST', `/connections/${connectionId}/approvals/${approvalId}/decline`,
+    {}, false, config.signal);
+  if (!record(value) || value.state !== 'declined') malformed();
+  return Object.freeze({ state: 'declined' as const });
 }
