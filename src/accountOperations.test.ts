@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
   openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
@@ -419,9 +419,9 @@ describe('amounts', () => {
 
 describe('agent connections', () => {
   const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC' });
-  const limits = { perPayment: usdc('1000000'), per30Days: usdc('25000000'), days: 30 };
+  const limits = { perPayment: usdc('50000000'), per30Days: usdc('500000000'), endsAt: null };
   const review = {
-    requestId: 'req_1', client: { name: 'ChatGPT', kind: 'chatgpt' as const, redirectHost: 'chatgpt.com' },
+    requestId: 'req_1', client: { host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' as const },
     scope: 'account.payments', limits, payee: { name: 'Test seller', address: WALLET }, expiresAt: '2026-12-02T20:00:00Z',
   };
   const grantStep = (extra: Record<string, unknown> = {}) => prepared('grant-permission', {
@@ -431,8 +431,10 @@ describe('agent connections', () => {
   it('reads a request for review, with the figures the API sent', async () => {
     replies.push(json(review));
     const read = await getConnectionRequest({ identity, requestId: 'req_1' });
-    expect(read.limits.perPayment.amount).toBe('1000000');
-    expect(read.client).toEqual({ name: 'ChatGPT', kind: 'chatgpt', redirectHost: 'chatgpt.com' });
+    expect(read.limits).toMatchObject({ endsAt: null });
+    expect(read.limits.perPayment.amount).toBe('50000000');
+    expect(read.client).toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
+    expect(connectionClientLabel(read.client)).toBe('ChatGPT');
     expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/requests/req_1');
     await expect(getConnectionRequest({ identity, requestId: '../me' })).rejects.toMatchObject({ code: 'invalid_connection_request' });
   });
@@ -445,7 +447,8 @@ describe('agent connections', () => {
     const steps: string[] = [];
     const result = await grantConnection({ identity, request: review, onStep: view => steps.push(`${view.step}:${view.phase}`) });
     expect(result).toMatchObject({ signatures: ['sigG'], connectionId: 'conn_1', redirectUrl: 'https://chatgpt.com/connector/oauth/callback?code=abc&state=s' });
-    expect(calls[0].body).toEqual({ requestId: 'req_1' });
+    expect(calls[0].body).toEqual({ requestId: 'req_1', limits: {
+      perPayment: { amount: '50000000' }, per30Days: { amount: '500000000' }, endsAt: null } });
     expect(calls[1].url).toBe('https://api.dexter.cash/api/account/v1/connections/grant/complete');
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
     expect(steps).toContain('grant-permission:passkey');
@@ -457,6 +460,42 @@ describe('agent connections', () => {
       redirectUrl: 'https://evil.example/callback?code=abc',
     }));
     await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
+  });
+
+  it('never shows a name for a host Dexter has not verified', async () => {
+    replies.push(json({ ...review, client: { host: 'ChatGPT.Example', verified: false, name: 'ChatGPT', kind: 'chatgpt' } }));
+    const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+    expect(read.client).toEqual({ host: 'chatgpt.example', verified: false, name: null, kind: 'other' });
+    expect(connectionClientLabel(read.client)).toBe('chatgpt.example');
+  });
+
+  it('approves the limits the owner chose, and refuses a prepared grant with others', async () => {
+    const terms = { perPayment: '200000000', per30Days: '2000000000', endsAt: '2027-03-01T00:00:00Z' };
+    const chosen = { perPayment: usdc(terms.perPayment), per30Days: usdc(terms.per30Days), endsAt: '2027-03-01T00:00:00.000Z' };
+    replies.push(json(prepared('grant-permission', { details: { connectionId: 'conn_1', limits: chosen, client: review.client } })), json({
+      operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1',
+      redirectUrl: 'https://chatgpt.com/cb?code=abc',
+    }));
+    await grantConnection({ identity, request: review, terms });
+    expect(calls[0].body).toEqual({ requestId: 'req_1', limits: {
+      perPayment: { amount: '200000000' }, per30Days: { amount: '2000000000' }, endsAt: '2027-03-01T00:00:00.000Z' } });
+
+    // The API prepared the starting figures instead of the owner's: no passkey prompt.
+    replies.push(json(grantStep()));
+    await expect(grantConnection({ identity, request: review, terms })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses limits that make no sense before asking the API', async () => {
+    for (const terms of [
+      { perPayment: '0', per30Days: '1', endsAt: null },
+      { perPayment: '5', per30Days: '4', endsAt: null },
+      { perPayment: '1', per30Days: '2', endsAt: '2020-01-01T00:00:00Z' },
+      { perPayment: '1.5', per30Days: '2', endsAt: null },
+    ]) {
+      await expect(grantConnection({ identity, request: review, terms })).rejects.toMatchObject({ code: 'invalid_connection_limits' });
+    }
+    expect(calls).toHaveLength(0);
   });
 
   it('refuses to prompt for anything but a grant during a grant', async () => {
@@ -484,7 +523,7 @@ describe('agent connections', () => {
   });
 
   it('lists and reads connections', async () => {
-    const connection = { connectionId: 'conn_1', client: { name: 'ChatGPT', kind: 'chatgpt' }, limits,
+    const connection = { connectionId: 'conn_1', client: review.client, limits,
       spent30Days: usdc('3000000'), state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
     replies.push(json({ connections: [connection] }), json(connection));
     expect((await listConnections({ identity }))[0].state).toBe('active');
@@ -495,5 +534,48 @@ describe('agent connections', () => {
     replies.push(json(grantStep()), new TypeError('network'), new TypeError('network'),
       json({ operationId: 'op_grant-permission', flow: 'connection', step: 'grant-permission', status: 'sending', signature: null, next: null }));
     await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'account_operation_unsettled', flow: 'connection' });
+  });
+
+  describe('a payment over the limits', () => {
+    const waiting = { approvalId: 'apr_1', connectionId: 'conn_1', kind: 'budget', amount: usdc('80000000'),
+      payee: { host: 'api.example.com', name: null, address: WALLET }, newBudget: usdc('550000000'),
+      expiresAt: '2026-12-01T20:00:00Z', state: 'waiting' };
+    const raised = { ...limits, per30Days: usdc('600000000') };
+
+    it('reads it', async () => {
+      replies.push(json(waiting));
+      const read = await getConnectionApproval({ identity, connectionId: 'conn_1', approvalId: 'apr_1' });
+      expect(read).toMatchObject({ kind: 'budget', state: 'waiting', payee: { host: 'api.example.com' } });
+      expect(read.newBudget?.amount).toBe('550000000');
+      expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/conn_1/approvals/apr_1');
+      replies.push(json({ ...waiting, approvalId: 'apr_2' }));
+      await expect(getConnectionApproval({ identity, connectionId: 'conn_1', approvalId: 'apr_1' })).rejects.toMatchObject({ code: 'account_response_malformed' });
+    });
+
+    it('raises the budget to the amount the owner chose, with one passkey', async () => {
+      replies.push(json(prepared('raise-budget', { details: { connectionId: 'conn_1', limits: raised } })),
+        json({ operationId: 'op_raise-budget', status: 'confirmed', signature: 'sigB', next: null, connectionId: 'conn_1' }));
+      const result = await approveConnectionPayment({ identity, connectionId: 'conn_1', approvalId: 'apr_1', per30Days: '600000000' });
+      expect(result).toMatchObject({ signatures: ['sigB'], approvalId: 'apr_1' });
+      expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/conn_1/approvals/apr_1/prepare');
+      expect(calls[0].body).toEqual({ decision: 'approve', per30Days: { amount: '600000000' } });
+      expect(calls[1].url).toBe('https://api.dexter.cash/api/account/v1/connections/approvals/complete');
+    });
+
+    it('refuses a raise prepared for another budget or connection', async () => {
+      replies.push(json(prepared('raise-budget', { details: { connectionId: 'conn_1', limits } })));
+      await expect(approveConnectionPayment({ identity, connectionId: 'conn_1', approvalId: 'apr_1', per30Days: '600000000' }))
+        .rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      replies.push(json(prepared('approve-payment', { details: { connectionId: 'conn_2' } })));
+      await expect(approveConnectionPayment({ identity, connectionId: 'conn_1', approvalId: 'apr_1' }))
+        .rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('declines it', async () => {
+      replies.push(json({ state: 'declined' }));
+      expect(await declineConnectionPayment({ identity, connectionId: 'conn_1', approvalId: 'apr_1' })).toEqual({ state: 'declined' });
+      expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/conn_1/approvals/apr_1/decline');
+    });
   });
 });

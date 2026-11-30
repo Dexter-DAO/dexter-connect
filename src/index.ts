@@ -76,6 +76,10 @@ export {
   getConnection,
   grantConnection,
   revokeConnection,
+  connectionClientLabel,
+  getConnectionApproval,
+  approveConnectionPayment,
+  declineConnectionPayment,
   openAccount,
   sendFromAccount,
   formatAccountAmount,
@@ -103,6 +107,8 @@ export type {
   AccountConnectionDetails,
   AccountConnectionReview,
   AccountConnection,
+  AccountConnectionTerms,
+  AccountConnectionApproval,
 } from './accountOperations';
 export {
   WALLET_ACCOUNT_BINDING_PATH,
