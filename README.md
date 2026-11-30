@@ -92,6 +92,27 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - With lazy opening, sign-up's approvals are checked and held, not sent. Each setup step can be confirmed with `signature: null`, and the Account's status is then `held`: its address takes money at once and it opens on the chain by itself on the first money or the first action. Show a `held` Account exactly like a `ready` one; `openAccount` returns it without prompting. A send is never taken as confirmed without the signature of what it sent.
 - The first action on a held Account finishes the opening inside that request, so it can take a minute. Connect sets no timeout of its own on these requests.
 
+### Agent connections
+
+An agent asks through OAuth to pay on the owner's behalf. The owner reviews the request and approves one exact spending permission with their passkey, through the same approval step as setup and send.
+
+```ts
+import { getConnectionRequest, grantConnection, listConnections, revokeConnection } from '@dexterai/connect';
+
+const review = await getConnectionRequest({ identity, requestId });   // client, limits, payee: show them as sent
+const { redirectUrl } = await grantConnection({ identity, request: review, confirmStep, onStep });
+window.location.assign(redirectUrl);                                  // only ever on review.client.redirectHost
+
+const connections = await listConnections({ identity });
+await revokeConnection({ identity, connectionId, confirmStep, onStep });
+```
+
+- The API holds every figure (per payment, per 30 days, how long). Show what it returns, and write no amount into a page.
+- `grantConnection` refuses to prompt for anything but `grant-permission`, and refuses a redirect to any host but the one the request named (`connection_redirect_refused`).
+- A connection is `pending` (an approval that didn't finish; stop it to abandon it), `active`, `stopped` or `revoked`.
+- `revokeConnection`: Dexter's servers stop signing for the connection when the stop is prepared (`connection.state` is `stopped` in the step view). The passkey approval then revokes the permission on chain, and the result's state is `revoked`.
+- A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
+
 ## Interrupted wallet setup
 
 `createWallet()` retains the original passkey when setup is interrupted. Calling

@@ -41,7 +41,7 @@ export interface AccountPasskey {
 /** An operation whose last step was approved and whose outcome the API does not know yet. */
 export interface AccountUnsettled {
   readonly operationId: string;
-  readonly flow: 'setup' | 'send';
+  readonly flow: AccountFlowName;
   readonly step: string;
 }
 
@@ -96,6 +96,38 @@ export interface AccountOperationDetails {
 
 export type AccountStepPhase = 'preparing' | 'ready' | 'passkey' | 'sending' | 'confirmed';
 
+/** The operations an Account approval belongs to. */
+export type AccountFlowName = 'setup' | 'send' | 'connection';
+
+/** An amount in a token's smallest unit, with what it takes to show it. */
+export interface AccountAmount {
+  readonly amount: string;
+  readonly mint: string;
+  readonly decimals: number;
+  readonly symbol: string | null;
+}
+
+/** What an agent connection may spend. The API decides the figures; pages only show them. */
+export interface AccountConnectionLimits {
+  readonly perPayment: AccountAmount;
+  readonly per30Days: AccountAmount;
+  readonly days: number;
+}
+
+export interface AccountConnectionClient {
+  readonly name: string;
+  readonly kind: 'chatgpt' | 'claude' | 'other';
+}
+
+/** What a connection approval or stop is about, as the API prepared it. */
+export interface AccountConnectionDetails {
+  readonly connectionId: string;
+  readonly limits: AccountConnectionLimits | null;
+  readonly payee: { readonly name: string | null; readonly address: string } | null;
+  readonly client: AccountConnectionClient | null;
+  readonly state: 'pending' | 'active' | 'stopped' | 'revoked' | null;
+}
+
 /** One approval, as the page should show it. */
 export interface AccountStepView {
   /** The API's name for the step. The page words the steps it knows. */
@@ -106,6 +138,8 @@ export interface AccountStepView {
   readonly statement: string | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
+  /** Set for a connection's approval or stop. */
+  readonly connection: AccountConnectionDetails | null;
   readonly phase: AccountStepPhase;
   /** Set once the step is confirmed. */
   readonly signature: string | null;
@@ -128,6 +162,8 @@ export interface AccountOperationConfig {
 export interface AccountFlowResult {
   /** Signatures of the transactions the flow sent, in order. A held setup step sends none. */
   readonly signatures: readonly string[];
+  /** The last step's own answer, for flows that return more than a signature. */
+  readonly outcome: Readonly<Record<string, string>>;
 }
 
 /**
@@ -139,11 +175,13 @@ export type AccountOperationStatus = 'prepared' | 'sending' | 'confirmed' | 'fai
 
 export interface AccountOperationState {
   readonly operationId: string;
-  readonly flow: 'setup' | 'send';
+  readonly flow: AccountFlowName;
   readonly step: string;
   readonly status: AccountOperationStatus;
   readonly signature: string | null;
   readonly next: string | null;
+  /** A connection's id, state or redirect, when the operation's answer carries them. */
+  readonly outcome: Readonly<Record<string, string>>;
 }
 
 /**
@@ -154,9 +192,9 @@ export interface AccountOperationState {
  */
 export class AccountOperationUnsettledError extends ConnectError {
   readonly operationId: string;
-  readonly flow: 'setup' | 'send';
+  readonly flow: AccountFlowName;
   readonly step: string;
-  constructor(operationId: string, flow: 'setup' | 'send', step: string) {
+  constructor(operationId: string, flow: AccountFlowName, step: string) {
     super('account_operation_unsettled');
     this.name = 'AccountOperationUnsettledError';
     this.operationId = operationId;
@@ -172,6 +210,7 @@ interface PreparedStep {
   readonly statement: string | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
+  readonly connection: AccountConnectionDetails | null;
   readonly publicKey: {
     readonly challenge: string;
     readonly rpId: typeof DEXTER_RP_ID;
@@ -181,7 +220,16 @@ interface PreparedStep {
   };
 }
 
-type Flow = 'setup' | 'send';
+type Flow = AccountFlowName;
+
+/** Where one flow's prepare and complete live under /api/account/v1. */
+interface FlowRoute {
+  readonly flow: Flow;
+  readonly prepare: string;
+  readonly complete: string;
+}
+const SETUP_ROUTE: FlowRoute = { flow: 'setup', prepare: '/setup/prepare', complete: '/setup/complete' };
+const SEND_ROUTE: FlowRoute = { flow: 'send', prepare: '/send/prepare', complete: '/send/complete' };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -274,8 +322,54 @@ function detailsFrom(value: unknown): AccountOperationDetails | null {
   });
 }
 
+const isFlowName = (value: unknown): value is AccountFlowName =>
+  value === 'setup' || value === 'send' || value === 'connection';
+
+const connectionKey = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+
+function amountFrom(value: unknown): AccountAmount {
+  if (!record(value) || !units(value.amount) || !address(value.mint) || typeof value.decimals !== 'number' ||
+      !Number.isInteger(value.decimals) || value.decimals < 0 || value.decimals > 18 ||
+      (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
+  return Object.freeze({ amount: value.amount, mint: value.mint, decimals: value.decimals,
+    symbol: (value.symbol as string | null | undefined) ?? null });
+}
+
+function limitsFrom(value: unknown): AccountConnectionLimits {
+  if (!record(value) || typeof value.days !== 'number' || !Number.isInteger(value.days) || value.days < 1 || value.days > 3660) malformed();
+  return Object.freeze({ perPayment: amountFrom(value.perPayment), per30Days: amountFrom(value.per30Days), days: value.days });
+}
+
+function clientFrom(value: unknown): AccountConnectionClient {
+  if (!record(value) || !text(value.name, 80)) malformed();
+  const kind = value.kind === 'chatgpt' || value.kind === 'claude' ? value.kind : 'other';
+  return Object.freeze({ name: value.name, kind });
+}
+
+function payeeFrom(value: unknown): AccountConnectionDetails['payee'] {
+  if (value === null || value === undefined) return null;
+  if (!record(value) || !address(value.address) || (value.name !== null && value.name !== undefined && !text(value.name, 80))) malformed();
+  return Object.freeze({ name: (value.name as string | null | undefined) ?? null, address: value.address });
+}
+
+const CONNECTION_STATES = ['pending', 'active', 'stopped', 'revoked'] as const;
+const connectionState = (value: unknown) =>
+  (CONNECTION_STATES as readonly unknown[]).includes(value) ? value as AccountConnectionDetails['state'] : null;
+
+function connectionDetailsFrom(value: unknown): AccountConnectionDetails {
+  if (!record(value) || !connectionKey(value.connectionId)) malformed();
+  return Object.freeze({
+    connectionId: value.connectionId,
+    limits: value.limits === undefined || value.limits === null ? null : limitsFrom(value.limits),
+    payee: payeeFrom(value.payee),
+    client: value.client === undefined || value.client === null ? null : clientFrom(value.client),
+    state: connectionState(value.state),
+  });
+}
+
 /** `null` when the API says the flow has nothing left to approve. */
-function preparedFrom(value: unknown, identity: AccountIdentityResult): PreparedStep | null {
+function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flow): PreparedStep | null {
   if (record(value) && value.status === 'complete' && (value.next === null || value.next === undefined)) return null;
   if (!record(value) || !text(value.operationId) || !text(value.step, 80) ||
       typeof value.summary !== 'string' || value.summary.length > 300 || !record(value.publicKey)) malformed();
@@ -299,7 +393,8 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult): Prepared
     operationId: value.operationId, step: value.step, summary: value.summary,
     statement: text(value.statement, 1000) ? value.statement : null,
     stepsRemaining: typeof remaining === 'number' && Number.isInteger(remaining) && remaining >= 0 ? remaining : null,
-    details: detailsFrom(value.details),
+    details: flow === 'connection' ? null : detailsFrom(value.details),
+    connection: flow === 'connection' ? connectionDetailsFrom(value.details) : null,
     publicKey: Object.freeze({
       challenge: options.challenge as string, rpId: DEXTER_RP_ID,
       allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
@@ -318,11 +413,11 @@ function assertApprovalContext(): void {
 
 let approvalInProgress = false;
 
-async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<PreparedStep | null> {
+async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown): Promise<PreparedStep | null> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return preparedFrom(await call(config.identity, 'POST', `/${flow}/prepare`, body, false, config.signal),
-        config.identity);
+      return preparedFrom(await call(config.identity, 'POST', route.prepare, body, false, config.signal),
+        config.identity, route.flow);
     } catch (cause) {
       if (!(cause instanceof ConnectError) || cause.code !== 'chain_not_ready' || attempt >= NOT_READY_RETRIES) throw cause;
       cancelled(config.signal);
@@ -333,14 +428,14 @@ async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown
 // Once the assertion is on its way the step may land, so nothing here listens
 // to the caller's abort signal: leaving the page must not turn an unknown
 // outcome into a reported failure.
-async function complete(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<unknown> {
+async function complete(config: AccountOperationConfig, route: FlowRoute, body: unknown): Promise<unknown> {
   try {
-    return await call(config.identity, 'POST', `/${flow}/complete`, body, true);
+    return await call(config.identity, 'POST', route.complete, body, true);
   } catch (cause) {
     if (!(cause instanceof ConnectError) || cause.code !== 'account_operation_uncertain') throw cause;
     // The API stores each operation's result and answers a repeat with the
     // first result, so asking once more cannot send the transaction twice.
-    return call(config.identity, 'POST', `/${flow}/complete`, body, true);
+    return call(config.identity, 'POST', route.complete, body, true);
   }
 }
 
@@ -349,12 +444,24 @@ async function complete(config: AccountOperationConfig, flow: Flow, body: unknow
  * approval is checked and held, and nothing is sent until the first money.
  * A send always carries the signature of what it sent.
  */
-function confirmedFrom(value: unknown, flow: Flow): { signature: string | null; next: string | null } {
+type Confirmed = { signature: string | null; next: string | null; outcome: Readonly<Record<string, string>> };
+
+/** The string fields a step's answer carries beyond its signature (a connection's id, state or redirect). */
+function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, string>> {
+  const outcome: Record<string, string> = {};
+  for (const key of ['connectionId', 'state', 'redirectUrl'] as const) {
+    if (text(value[key], 2048)) outcome[key] = value[key] as string;
+  }
+  return Object.freeze(outcome);
+}
+
+function confirmedFrom(value: unknown, flow: Flow): Confirmed {
   if (!record(value) || value.status !== 'confirmed') malformed();
   const held = flow === 'setup' && (value.signature === null || value.signature === undefined);
   if (!held && !text(value.signature)) malformed();
   if (value.next !== null && value.next !== undefined && !text(value.next, 80)) malformed();
-  return { signature: held ? null : value.signature as string, next: (value.next as string | null | undefined) ?? null };
+  return { signature: held ? null : value.signature as string, next: (value.next as string | null | undefined) ?? null,
+    outcome: outcomeFrom(value) };
 }
 
 /**
@@ -363,11 +470,13 @@ function confirmedFrom(value: unknown, flow: Flow): { signature: string | null; 
  * never-claimed one is a real failure, anything else stays unsettled.
  */
 async function settle(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
-  cause: unknown): Promise<{ signature: string | null; next: string | null }> {
+  cause: unknown): Promise<Confirmed> {
   let state: AccountOperationState;
   try { state = await getAccountOperation({ identity: config.identity, operationId }); }
   catch { throw new AccountOperationUnsettledError(operationId, flow, step); }
-  if (state.status === 'confirmed' && (state.signature || flow === 'setup')) return { signature: state.signature, next: state.next };
+  if (state.status === 'confirmed' && (state.signature || flow === 'setup')) {
+    return { signature: state.signature, next: state.next, outcome: state.outcome };
+  }
   if (state.status === 'failed' || state.status === 'prepared' || state.status === 'expired') {
     throw cause instanceof ConnectError && cause.code !== 'account_operation_uncertain'
       ? cause : new ConnectError('account_operation_failed');
@@ -375,8 +484,10 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
   throw new AccountOperationUnsettledError(operationId, flow, step);
 }
 
-async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown,
-  check?: (step: string, details: AccountOperationDetails | null) => void): Promise<AccountFlowResult> {
+async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: unknown,
+  check?: (step: string, prepared: { details: AccountOperationDetails | null; connection: AccountConnectionDetails | null }) => void,
+): Promise<AccountFlowResult> {
+  const { flow } = route;
   assertApprovalContext();
   if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
   approvalInProgress = true;
@@ -384,13 +495,13 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
   try {
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
-      const prepared = await prepare(config, flow, body);
-      if (prepared === null) return Object.freeze({ signatures: Object.freeze(signatures) });
-      check?.(prepared.step, prepared.details);
+      const prepared = await prepare(config, route, body);
+      if (prepared === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
+      check?.(prepared.step, { details: prepared.details, connection: prepared.connection });
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
-        details: prepared.details, signature: null,
+        details: prepared.details, connection: prepared.connection, signature: null,
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
@@ -410,9 +521,9 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
       }
       cancelled(config.signal);
       config.onStep?.({ ...view, phase: 'sending' });
-      let result: { signature: string | null; next: string | null };
+      let result: Confirmed;
       try {
-        result = confirmedFrom(await complete(config, flow, {
+        result = confirmedFrom(await complete(config, route, {
           operationId: prepared.operationId,
           assertion: {
             credentialId: credential.id,
@@ -428,9 +539,10 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
       if (result.signature) signatures.push(result.signature);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
-      if (next === null) return Object.freeze({ signatures: Object.freeze(signatures) });
+      if (next === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: result.outcome });
       config.onStep?.({
-        step: next, summary: '', statement: null, stepsRemaining: null, details: null, signature: null, phase: 'preparing',
+        step: next, summary: '', statement: null, stepsRemaining: null, details: null, connection: null,
+        signature: null, phase: 'preparing',
       });
     }
     throw new ConnectError('account_flow_too_long');
@@ -458,7 +570,7 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
   const created = record(raw) && text(raw.createdAt, 40) && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : null;
   const passkey = record(raw) ? Object.freeze({ name: text(raw.name, 80) ? raw.name : null, createdAt: created }) : null;
   const pending = body.unsettled;
-  const unsettled = record(pending) && text(pending.operationId) && (pending.flow === 'setup' || pending.flow === 'send') &&
+  const unsettled = record(pending) && text(pending.operationId) && isFlowName(pending.flow) &&
     text(pending.step, 80)
     ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
   return Object.freeze({ account, network, passkey, unsettled });
@@ -471,14 +583,15 @@ export async function getAccountOperation(config: Pick<AccountOperationConfig, '
   if (!text(config.operationId) || !/^[A-Za-z0-9_-]+$/.test(config.operationId)) throw new ConnectError('invalid_account_operation');
   const value = await call(config.identity, 'GET', `/operations/${config.operationId}`, undefined, false, config.signal);
   const statuses: readonly string[] = ['prepared', 'sending', 'confirmed', 'failed', 'expired'];
-  if (!record(value) || value.operationId !== config.operationId || (value.flow !== 'setup' && value.flow !== 'send') ||
+  if (!record(value) || value.operationId !== config.operationId || !isFlowName(value.flow) ||
       !text(value.step, 80) || typeof value.status !== 'string' || !statuses.includes(value.status) ||
       (value.signature !== null && value.signature !== undefined && !text(value.signature)) ||
       (value.next !== null && value.next !== undefined && !text(value.next, 80)) ||
-      (value.status === 'confirmed' && value.flow === 'send' && !text(value.signature))) malformed();
+      (value.status === 'confirmed' && value.flow !== 'setup' && !text(value.signature))) malformed();
   return Object.freeze({
     operationId: value.operationId, flow: value.flow, step: value.step, status: value.status as AccountOperationStatus,
     signature: (value.signature as string | null | undefined) ?? null, next: (value.next as string | null | undefined) ?? null,
+    outcome: outcomeFrom(value),
   });
 }
 
@@ -512,10 +625,10 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   const existing = await getAccount(config);
   if (existing?.status === 'ready' || existing?.status === 'held') return existing;
   config.onStep?.({
-    step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null,
+    step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null,
     signature: null, phase: 'preparing',
   });
-  await runFlow(config, 'setup', {});
+  await runFlow(config, SETUP_ROUTE, {});
   const account = await getAccount(config);
   if (!account) malformed();
   return account;
@@ -535,7 +648,7 @@ export async function sendFromAccount(config: AccountOperationConfig & {
     throw new ConnectError('invalid_account_send');
   }
   const request = { mint: send.mint, amount: send.amount, to: send.to };
-  return runFlow(config, 'send', request, (step, details) => {
+  return runFlow(config, SEND_ROUTE, request, (step, { details }) => {
     // The owner is about to approve what the API prepared. It must be what was asked:
     // the same token for its one-time setup, and the exact amount and recipient for the send.
     const sameToken = details !== null && details.mint === request.mint;
@@ -566,4 +679,140 @@ export function parseAccountAmount(input: string, decimals: number): string | nu
   if (fraction.length > decimals) return null;
   const value = BigInt(`${match[1] || '0'}${fraction.padEnd(decimals, '0')}`);
   return value > 0n && value < (1n << 64n) ? value.toString() : null;
+}
+
+// ---- Agent connections ----------------------------------------------------
+// An agent (ChatGPT, Claude, …) asks through OAuth to pay on the owner's behalf.
+// The owner reviews the request, approves one exact spending permission with
+// their passkey, and can stop it later. The API holds the figures; pages only
+// show what it returns, and every approval runs through the same step as setup
+// and send.
+
+/** An OAuth request for an agent connection, as the owner reviews it. */
+export interface AccountConnectionReview {
+  readonly requestId: string;
+  readonly client: AccountConnectionClient & { readonly redirectHost: string };
+  readonly scope: string;
+  readonly limits: AccountConnectionLimits;
+  readonly payee: AccountConnectionDetails['payee'];
+  readonly expiresAt: string | null;
+}
+
+/** An agent connection on the owner's Account. */
+export interface AccountConnection {
+  readonly connectionId: string;
+  readonly client: AccountConnectionClient;
+  readonly limits: AccountConnectionLimits;
+  readonly spent30Days: AccountAmount | null;
+  /**
+   * `pending`: an approval that did not finish (stop it to abandon it); `stopped`: Dexter's servers no
+   * longer sign for it; `revoked`: the permission is gone on chain.
+   */
+  readonly state: 'pending' | 'active' | 'stopped' | 'revoked';
+  readonly createdAt: string | null;
+  readonly stoppedAt: string | null;
+  readonly revokedAt: string | null;
+}
+
+const hostName = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i.test(value);
+const time = (value: unknown) => text(value, 40) && !Number.isNaN(Date.parse(value as string)) ? value as string : null;
+
+function connectionFrom(value: unknown): AccountConnection {
+  if (!record(value) || !connectionKey(value.connectionId)) malformed();
+  const state = connectionState(value.state);
+  if (state === null) malformed();
+  return Object.freeze({
+    connectionId: value.connectionId, client: clientFrom(value.client), limits: limitsFrom(value.limits),
+    spent30Days: value.spent30Days === null || value.spent30Days === undefined ? null : amountFrom(value.spent30Days),
+    state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt), revokedAt: time(value.revokedAt),
+  });
+}
+
+/** Read an agent's OAuth request so the owner can review it before approving. */
+export async function getConnectionRequest(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly requestId: string;
+}): Promise<AccountConnectionReview> {
+  if (!connectionKey(config.requestId)) throw new ConnectError('invalid_connection_request');
+  const value = await call(config.identity, 'GET', `/connections/requests/${config.requestId}`, undefined, false, config.signal);
+  if (!record(value) || value.requestId !== config.requestId || !record(value.client) || !hostName(value.client.redirectHost) ||
+      !text(value.scope, 80)) malformed();
+  return Object.freeze({
+    requestId: value.requestId,
+    client: Object.freeze({ ...clientFrom(value.client), redirectHost: (value.client.redirectHost as string).toLowerCase() }),
+    scope: value.scope, limits: limitsFrom(value.limits), payee: payeeFrom(value.payee), expiresAt: time(value.expiresAt),
+  });
+}
+
+/** List the owner's agent connections. */
+export async function listConnections(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<readonly AccountConnection[]> {
+  const value = await call(config.identity, 'GET', '/connections', undefined, false, config.signal);
+  if (!record(value) || !Array.isArray(value.connections)) malformed();
+  return Object.freeze(value.connections.map(connectionFrom));
+}
+
+/** Read one of the owner's agent connections. */
+export async function getConnection(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly connectionId: string;
+}): Promise<AccountConnection> {
+  if (!connectionKey(config.connectionId)) throw new ConnectError('invalid_connection');
+  const value = connectionFrom(await call(config.identity, 'GET', `/connections/${config.connectionId}`, undefined, false, config.signal));
+  if (value.connectionId !== config.connectionId) malformed();
+  return value;
+}
+
+/**
+ * Approve an agent's spending permission with the owner's passkey. Resolves
+ * with the new connection and the address to return the person to, which must
+ * be on the host the reviewed request named.
+ */
+export async function grantConnection(config: AccountOperationConfig & {
+  readonly request: Pick<AccountConnectionReview, 'requestId' | 'client'>;
+}): Promise<AccountFlowResult & { readonly connectionId: string; readonly redirectUrl: string }> {
+  const { request } = config;
+  if (!record(request) || !connectionKey(request.requestId) || !record(request.client) || !hostName(request.client.redirectHost)) {
+    throw new ConnectError('invalid_connection_request');
+  }
+  let promised: string | null = null;
+  const result = await runFlow(config,
+    { flow: 'connection', prepare: '/connections/grant/prepare', complete: '/connections/grant/complete' },
+    { requestId: request.requestId },
+    (step, { connection }) => {
+      // The owner approves a permission for this request's connection, never a stop or another connection.
+      if (step !== 'grant-permission' || connection === null || (promised !== null && connection.connectionId !== promised)) {
+        throw new ConnectError('account_operation_mismatch');
+      }
+      promised = connection.connectionId;
+    });
+  const connectionId = result.outcome.connectionId;
+  const redirectUrl = result.outcome.redirectUrl;
+  if (!connectionKey(connectionId) || (promised !== null && connectionId !== promised) || !text(redirectUrl, 2048)) malformed();
+  let target: URL;
+  try { target = new URL(redirectUrl); } catch { throw new ConnectError('connection_redirect_refused'); }
+  // The agent's code goes only back to the host the owner reviewed.
+  if (target.protocol !== 'https:' || target.host.toLowerCase() !== request.client.redirectHost.toLowerCase()) {
+    throw new ConnectError('connection_redirect_refused');
+  }
+  return Object.freeze({ ...result, connectionId, redirectUrl: target.toString() });
+}
+
+/**
+ * Stop an agent connection. Dexter's servers stop signing for it when the stop
+ * is prepared; the owner's passkey then revokes the permission on chain.
+ */
+export async function revokeConnection(config: AccountOperationConfig & {
+  readonly connectionId: string;
+}): Promise<AccountFlowResult & { readonly state: 'revoked' }> {
+  const { connectionId } = config;
+  if (!connectionKey(connectionId)) throw new ConnectError('invalid_connection');
+  const result = await runFlow(config,
+    { flow: 'connection', prepare: `/connections/${connectionId}/revoke/prepare`, complete: '/connections/revoke/complete' },
+    {},
+    (step, { connection }) => {
+      if (step !== 'revoke-permission' || connection?.connectionId !== connectionId) {
+        throw new ConnectError('account_operation_mismatch');
+      }
+    });
+  if (result.outcome.connectionId !== connectionId || result.outcome.state !== 'revoked') malformed();
+  return Object.freeze({ ...result, state: 'revoked' as const });
 }
