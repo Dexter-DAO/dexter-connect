@@ -81,6 +81,7 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - A flow follows the API's `next` step until the API returns none. Don't write the number of approvals into a page.
 - `onStep` receives each step with its phase: `preparing`, `ready`, `passkey`, `sending`, `confirmed`. Word the steps you know from `step`; show `summary` for one you don't.
 - Pass `confirmStep` to hold each prepared step until the owner taps, and resolve it inside the tap handler. Browsers that want a user gesture for a passkey prompt need this when a flow has more than one approval.
+- `getAccountOverview` returns the Account with the chain in use (`network`) and the owning passkey's name and creation time. Show any network other than `mainnet` as a test network, and show the passkey before the first approval.
 - Amounts are smallest-unit strings. `parseAccountAmount` and `formatAccountAmount` convert with a token's `decimals`.
 - A send is the step `approve-send`. The first send of a token is preceded by `prepare-token`, a one-time setup with its own approval. Before either prompt the prepared `details` must match what was asked (the token for setup; the token, amount and recipient for the send), or the call fails with `account_operation_mismatch`.
 - Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.

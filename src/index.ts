@@ -67,6 +67,7 @@ export type {
 export {
   ACCOUNT_API_PATH,
   getAccount,
+  getAccountOverview,
   getAccountBalances,
   openAccount,
   sendFromAccount,
@@ -75,6 +76,8 @@ export {
 } from './accountOperations';
 export type {
   DexterAccount,
+  AccountOverview,
+  AccountPasskey,
   AccountBalances,
   AccountTokenBalance,
   AccountSendRequest,

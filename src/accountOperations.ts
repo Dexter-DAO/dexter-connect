@@ -26,6 +26,21 @@ export interface DexterAccount {
   readonly nextStep: string | null;
 }
 
+/** The passkey the session is bound to, as its owner would recognise it. */
+export interface AccountPasskey {
+  /** The label given when the passkey was created, if one was stored. */
+  readonly name: string | null;
+  /** ISO time the passkey was created. */
+  readonly createdAt: string | null;
+}
+
+export interface AccountOverview {
+  readonly account: DexterAccount | null;
+  /** Which chain the API is using. Anything but `mainnet` is a rehearsal and must be shown as one. */
+  readonly network: 'mainnet' | 'test' | null;
+  readonly passkey: AccountPasskey | null;
+}
+
 export interface AccountTokenBalance {
   readonly mint: string;
   readonly symbol: string | null;
@@ -332,6 +347,22 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
 /** Read the signed-in owner's Account, or `null` when none is open yet. */
 export async function getAccount(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<DexterAccount | null> {
   return accountFrom(await call(config.identity, 'GET', '/me', undefined, false, config.signal));
+}
+
+/**
+ * Read the Account together with what the owner should see around it: the
+ * chain in use and the passkey that owns, or is about to own, the Account.
+ * Fields the API does not send come back as `null`.
+ */
+export async function getAccountOverview(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<AccountOverview> {
+  const value = await call(config.identity, 'GET', '/me', undefined, false, config.signal);
+  const account = accountFrom(value);
+  const body = value as Record<string, unknown>;
+  const network = body.network === 'mainnet' ? 'mainnet' : text(body.network, 40) ? 'test' : null;
+  const raw = body.passkey;
+  const created = record(raw) && text(raw.createdAt, 40) && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : null;
+  const passkey = record(raw) ? Object.freeze({ name: text(raw.name, 80) ? raw.name : null, createdAt: created }) : null;
+  return Object.freeze({ account, network, passkey });
 }
 
 /** Read the Account wallet's balances. Amounts are smallest-unit strings. */

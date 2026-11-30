@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  formatAccountAmount, getAccount, getAccountBalances, openAccount, parseAccountAmount, sendFromAccount,
+  formatAccountAmount, getAccount, getAccountBalances, getAccountOverview, openAccount, parseAccountAmount, sendFromAccount,
   type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
@@ -68,6 +68,17 @@ describe('reading the Account', () => {
     expect(calls[0]).toMatchObject({
       url: 'https://api.dexter.cash/api/account/v1/me', method: 'GET', auth: 'Bearer token-abc',
     });
+  });
+
+  it('reads the chain and the owning passkey beside the Account, and treats any chain but mainnet as a test', async () => {
+    replies.push(json({ account: null, network: 'local-validator', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' } }));
+    expect(await getAccountOverview({ identity })).toEqual({
+      account: null, network: 'test', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' },
+    });
+    replies.push(json({ account: null, network: 'mainnet' }));
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: 'mainnet', passkey: null });
+    replies.push(json({ account: null }));
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: null, passkey: null });
   });
 
   it('refuses an expired session before any request', async () => {
