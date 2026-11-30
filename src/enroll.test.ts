@@ -13,6 +13,6 @@ describe('createWallet (closed)', () => {
 
   it('uses the code and message the hosted /connect page sends', () => {
     expect(DEXTER_WALLET_CLOSED_CODE).toBe('dexter_wallet_closed');
-    expect(DEXTER_WALLET_CLOSED_MESSAGE).toBe("Dexter Wallets are closed. Your Dexter Account works at dexter.cash; this app can't use it yet.");
+    expect(DEXTER_WALLET_CLOSED_MESSAGE).toBe("Dexter Wallet is now Dexter Account. Your Account works at dexter.cash; this app can't use it yet.");
   });
 });

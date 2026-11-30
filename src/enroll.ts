@@ -66,7 +66,7 @@ export interface CreateWalletResult {
 /** The code every SDK and the hosted page use for closed wallet creation. */
 export const DEXTER_WALLET_CLOSED_CODE = 'dexter_wallet_closed';
 export const DEXTER_WALLET_CLOSED_MESSAGE =
-  "Dexter Wallets are closed. Your Dexter Account works at dexter.cash; this app can't use it yet.";
+  "Dexter Wallet is now Dexter Account. Your Account works at dexter.cash; this app can't use it yet.";
 
 /** Always rejects with `dexter_wallet_closed`. Use enrollAccountIdentity for new users. */
 export async function createWallet(config: CreateWalletConfig = {}): Promise<CreateWalletResult> {
