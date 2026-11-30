@@ -262,7 +262,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
       {passkeyHint && !accountReady && <p className="dx-cwp__hint" id={`${nameInputId}-hint`}>{props.passkeyHintText ?? 'Your device will ask for a passkey.'}</p>}
       {showName === 'on-request' && resolvedTransport === 'inline' && (
         <details className="dx-cwp__naming">
-          <summary>Name this {credentialOnly ? 'passkey' : account ? 'account' : 'wallet'}</summary>
+          <summary>Name this {credentialOnly || account ? 'passkey' : 'wallet'}</summary>
           {nameField}
         </details>
       )}
