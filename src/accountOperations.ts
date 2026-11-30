@@ -125,7 +125,7 @@ export interface AccountConnectionDetails {
   readonly limits: AccountConnectionLimits | null;
   readonly payee: { readonly name: string | null; readonly address: string } | null;
   readonly client: AccountConnectionClient | null;
-  readonly state: 'active' | 'stopped' | 'revoked' | null;
+  readonly state: 'pending' | 'active' | 'stopped' | 'revoked' | null;
 }
 
 /** One approval, as the page should show it. */
@@ -353,7 +353,7 @@ function payeeFrom(value: unknown): AccountConnectionDetails['payee'] {
   return Object.freeze({ name: (value.name as string | null | undefined) ?? null, address: value.address });
 }
 
-const CONNECTION_STATES = ['active', 'stopped', 'revoked'] as const;
+const CONNECTION_STATES = ['pending', 'active', 'stopped', 'revoked'] as const;
 const connectionState = (value: unknown) =>
   (CONNECTION_STATES as readonly unknown[]).includes(value) ? value as AccountConnectionDetails['state'] : null;
 
@@ -704,8 +704,11 @@ export interface AccountConnection {
   readonly client: AccountConnectionClient;
   readonly limits: AccountConnectionLimits;
   readonly spent30Days: AccountAmount | null;
-  /** `stopped`: Dexter's servers no longer sign for it; `revoked`: the permission is gone on chain. */
-  readonly state: 'active' | 'stopped' | 'revoked';
+  /**
+   * `pending`: an approval that did not finish (stop it to abandon it); `stopped`: Dexter's servers no
+   * longer sign for it; `revoked`: the permission is gone on chain.
+   */
+  readonly state: 'pending' | 'active' | 'stopped' | 'revoked';
   readonly createdAt: string | null;
   readonly stoppedAt: string | null;
   readonly revokedAt: string | null;

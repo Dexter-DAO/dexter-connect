@@ -109,6 +109,7 @@ await revokeConnection({ identity, connectionId, confirmStep, onStep });
 
 - The API holds every figure (per payment, per 30 days, how long). Show what it returns, and write no amount into a page.
 - `grantConnection` refuses to prompt for anything but `grant-permission`, and refuses a redirect to any host but the one the request named (`connection_redirect_refused`).
+- A connection is `pending` (an approval that didn't finish; stop it to abandon it), `active`, `stopped` or `revoked`.
 - `revokeConnection`: Dexter's servers stop signing for the connection when the stop is prepared (`connection.state` is `stopped` in the step view). The passkey approval then revokes the permission on chain, and the result's state is `revoked`.
 - A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
 
