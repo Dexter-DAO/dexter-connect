@@ -79,7 +79,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck
-          npm test -- --maxWorkers=2 --minWorkers=1
+          npm test -- --maxWorkers=2
           npm run build
 
       - name: Pack once and record the archive
