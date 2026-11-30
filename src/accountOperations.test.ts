@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  AccountOperationUnsettledError, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
   openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
@@ -89,7 +89,7 @@ describe('reading the Account', () => {
   it('reads where one operation stands', async () => {
     replies.push(json({ operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: 'sig9', next: null }));
     expect(await getAccountOperation({ identity, operationId: 'op_9' })).toEqual({
-      operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: 'sig9', next: null,
+      operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: 'sig9', next: null, outcome: {},
     });
     expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/operations/op_9');
     replies.push(json({ operationId: 'op_9', flow: 'send', step: 'approve-send', status: 'confirmed', signature: null }));
@@ -285,7 +285,7 @@ describe('sending', () => {
 
   it('approves once and returns the signature', async () => {
     replies.push(json(prepared('approve-send', { details })), json({ status: 'confirmed', signature: 'sig9', next: null }));
-    expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'] });
+    expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'], outcome: {} });
     expect(calls[0].body).toEqual(send);
   });
 
@@ -358,7 +358,7 @@ describe('sending', () => {
   it('carries on when the status says the step landed', async () => {
     replies.push(json(prepared('approve-send', { details })), json({ error: 'wrong_step' }, 409),
       sendState('confirmed', { signature: 'sig9' }));
-    expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'] });
+    expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'], outcome: {} });
   });
 
   it('reports a failure only when the status says nothing landed', async () => {
@@ -375,7 +375,7 @@ describe('sending', () => {
     replies.push(json(prepared('approve-send', { details })), json({ status: 'confirmed', signature: 'sig9', next: null }));
     const result = sendFromAccount({ identity, send, signal: controller.signal,
       onStep: view => { if (view.phase === 'sending') controller.abort(); } });
-    expect(await result).toEqual({ signatures: ['sig9'] });
+    expect(await result).toEqual({ signatures: ['sig9'], outcome: {} });
   });
 
   it('never takes a send as confirmed without the signature of what it sent', async () => {
@@ -414,5 +414,86 @@ describe('amounts', () => {
     expect(parseAccountAmount('0', 6)).toBeNull();
     expect(parseAccountAmount('abc', 6)).toBeNull();
     expect(parseAccountAmount('', 6)).toBeNull();
+  });
+});
+
+describe('agent connections', () => {
+  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC' });
+  const limits = { perPayment: usdc('1000000'), per30Days: usdc('25000000'), days: 30 };
+  const review = {
+    requestId: 'req_1', client: { name: 'ChatGPT', kind: 'chatgpt' as const, redirectHost: 'chatgpt.com' },
+    scope: 'account.payments', limits, payee: { name: 'Test seller', address: WALLET }, expiresAt: '2026-12-02T20:00:00Z',
+  };
+  const grantStep = (extra: Record<string, unknown> = {}) => prepared('grant-permission', {
+    details: { connectionId: 'conn_1', limits, payee: review.payee, client: review.client }, ...extra,
+  });
+
+  it('reads a request for review, with the figures the API sent', async () => {
+    replies.push(json(review));
+    const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+    expect(read.limits.perPayment.amount).toBe('1000000');
+    expect(read.client).toEqual({ name: 'ChatGPT', kind: 'chatgpt', redirectHost: 'chatgpt.com' });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/requests/req_1');
+    await expect(getConnectionRequest({ identity, requestId: '../me' })).rejects.toMatchObject({ code: 'invalid_connection_request' });
+  });
+
+  it('approves a permission with one passkey and returns the redirect on the reviewed host', async () => {
+    replies.push(json(grantStep()), json({
+      operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1',
+      redirectUrl: 'https://chatgpt.com/connector/oauth/callback?code=abc&state=s',
+    }));
+    const steps: string[] = [];
+    const result = await grantConnection({ identity, request: review, onStep: view => steps.push(`${view.step}:${view.phase}`) });
+    expect(result).toMatchObject({ signatures: ['sigG'], connectionId: 'conn_1', redirectUrl: 'https://chatgpt.com/connector/oauth/callback?code=abc&state=s' });
+    expect(calls[0].body).toEqual({ requestId: 'req_1' });
+    expect(calls[1].url).toBe('https://api.dexter.cash/api/account/v1/connections/grant/complete');
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+    expect(steps).toContain('grant-permission:passkey');
+  });
+
+  it('refuses to send the person to any host but the one they reviewed', async () => {
+    replies.push(json(grantStep()), json({
+      operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1',
+      redirectUrl: 'https://evil.example/callback?code=abc',
+    }));
+    await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
+  });
+
+  it('refuses to prompt for anything but a grant during a grant', async () => {
+    replies.push(json(prepared('revoke-permission', { details: { connectionId: 'conn_1' } })));
+    await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('stops a connection, then revokes it on chain with one passkey', async () => {
+    replies.push(
+      json(prepared('revoke-permission', { details: { connectionId: 'conn_1', state: 'stopped' } })),
+      json({ operationId: 'op_revoke-permission', status: 'confirmed', signature: 'sigR', next: null, connectionId: 'conn_1', state: 'revoked' }),
+    );
+    const views: Array<string | null | undefined> = [];
+    const result = await revokeConnection({ identity, connectionId: 'conn_1', onStep: view => views.push(view.connection?.state) });
+    expect(result).toMatchObject({ signatures: ['sigR'], state: 'revoked' });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/conn_1/revoke/prepare');
+    expect(views[0]).toBe('stopped');
+  });
+
+  it('refuses a stop prepared for another connection', async () => {
+    replies.push(json(prepared('revoke-permission', { details: { connectionId: 'conn_2' } })));
+    await expect(revokeConnection({ identity, connectionId: 'conn_1' })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('lists and reads connections', async () => {
+    const connection = { connectionId: 'conn_1', client: { name: 'ChatGPT', kind: 'chatgpt' }, limits,
+      spent30Days: usdc('3000000'), state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
+    replies.push(json({ connections: [connection] }), json(connection));
+    expect((await listConnections({ identity }))[0].state).toBe('active');
+    expect((await getConnection({ identity, connectionId: 'conn_1' })).spent30Days?.amount).toBe('3000000');
+  });
+
+  it('leaves a grant unsettled when its reply is lost and the record still says sending', async () => {
+    replies.push(json(grantStep()), new TypeError('network'), new TypeError('network'),
+      json({ operationId: 'op_grant-permission', flow: 'connection', step: 'grant-permission', status: 'sending', signature: null, next: null }));
+    await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'account_operation_unsettled', flow: 'connection' });
   });
 });
