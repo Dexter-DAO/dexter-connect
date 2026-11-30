@@ -113,11 +113,26 @@ export interface AccountAmount {
  */
 export interface AccountConnectionLimits {
   readonly perPayment: AccountAmount;
-  /** Refills: what the agent spent more than 30 days ago no longer counts. */
-  readonly per30Days: AccountAmount;
+  /** What the chain enforces beyond each payment: a total, or an amount that refills each period. */
+  readonly budget: AccountConnectionBudget;
   /** `null`: until the owner stops it. */
   readonly endsAt: string | null;
 }
+
+/**
+ * `total`: up to this much in all; when it is used, the owner is asked to
+ * approve more. `refilling`: up to `amount` each `periodSeconds`. Pages word
+ * them differently, and never show a period for a total. `remaining` is the
+ * chain's read, `null` before there is a connection.
+ */
+export type AccountConnectionBudget =
+  | { readonly kind: 'total'; readonly total: AccountAmount; readonly remaining: AccountAmount | null }
+  | { readonly kind: 'refilling'; readonly periodSeconds: number; readonly amount: AccountAmount;
+      readonly remaining: AccountAmount | null; readonly refillsAt: string | null };
+
+/** The budget's ceiling: the total, or the amount each period. */
+export const budgetCeiling = (budget: AccountConnectionBudget): AccountAmount =>
+  budget.kind === 'total' ? budget.total : budget.amount;
 
 /**
  * The app asking, known by the host it returns to. `name` is set only when
@@ -352,9 +367,27 @@ function limitsFrom(value: unknown): AccountConnectionLimits {
   const endsAt = value.endsAt === null || value.endsAt === undefined ? null : time(value.endsAt);
   if (endsAt === null && value.endsAt !== null && value.endsAt !== undefined) malformed();
   const perPayment = amountFrom(value.perPayment);
-  const per30Days = amountFrom(value.per30Days);
-  if (perPayment.mint !== per30Days.mint) malformed();
-  return Object.freeze({ perPayment, per30Days, endsAt });
+  const budget = budgetFrom(value.budget);
+  if (budgetCeiling(budget).mint !== perPayment.mint) malformed();
+  return Object.freeze({ perPayment, budget, endsAt });
+}
+
+function budgetFrom(value: unknown): AccountConnectionBudget {
+  if (!record(value)) malformed();
+  const remaining = value.remaining === null || value.remaining === undefined ? null : amountFrom(value.remaining);
+  if (value.kind === 'total') {
+    const total = amountFrom(value.total);
+    if (remaining && remaining.mint !== total.mint) malformed();
+    return Object.freeze({ kind: 'total' as const, total, remaining });
+  }
+  if (value.kind === 'refilling') {
+    if (typeof value.periodSeconds !== 'number' || !Number.isInteger(value.periodSeconds) || value.periodSeconds < 60) malformed();
+    const amount = amountFrom(value.amount);
+    if (remaining && remaining.mint !== amount.mint) malformed();
+    const refillsAt = value.refillsAt === null || value.refillsAt === undefined ? null : time(value.refillsAt);
+    return Object.freeze({ kind: 'refilling' as const, periodSeconds: value.periodSeconds, amount, remaining, refillsAt });
+  }
+  return malformed();
 }
 
 const time = (value: unknown) => text(value, 40) && !Number.isNaN(Date.parse(value as string)) ? value as string : null;
@@ -495,6 +528,33 @@ function confirmedFrom(value: unknown, flow: Flow): Confirmed {
     outcome: outcomeFrom(value) };
 }
 
+const STILL_SENDING_WAIT_MS = 90_000;
+const STILL_SENDING_EVERY_MS = 1_500;
+
+/**
+ * A connection's `complete` may answer `sending` when the step is on its way
+ * but not yet read back (a grant waits for the chain before its redirect).
+ * Follow the operation's record until it settles, for a bounded time; past
+ * that the step stays unsettled, the same as a lost reply.
+ */
+async function landed(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
+  value: unknown): Promise<Confirmed> {
+  // A send that answers `sending` stays unsettled at once: its page says so and offers Check again.
+  if (flow !== 'connection' || !record(value) || value.status !== 'sending') return confirmedFrom(value, flow);
+  const until = Date.now() + STILL_SENDING_WAIT_MS;
+  while (Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, STILL_SENDING_EVERY_MS));
+    let state: AccountOperationState;
+    try { state = await getAccountOperation({ identity: config.identity, operationId }); }
+    catch { continue; }
+    if (state.status === 'confirmed' && state.signature) {
+      return { signature: state.signature, next: state.next, outcome: state.outcome };
+    }
+    if (state.status === 'failed' || state.status === 'expired') throw new ConnectError('account_operation_failed');
+  }
+  throw new AccountOperationUnsettledError(operationId, flow, step);
+}
+
 /**
  * `complete` failed after the assertion went out. Only the API's record can
  * say whether the step landed: a confirmed step carries on, a failed or
@@ -554,7 +614,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       config.onStep?.({ ...view, phase: 'sending' });
       let result: Confirmed;
       try {
-        result = confirmedFrom(await complete(config, route, {
+        result = await landed(config, flow, prepared.step, prepared.operationId, await complete(config, route, {
           operationId: prepared.operationId,
           assertion: {
             credentialId: credential.id,
@@ -563,7 +623,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
             signature: credential.response.signature,
             userHandle: credential.response.userHandle ?? null,
           },
-        }), flow);
+        }));
       } catch (cause) {
         result = await settle(config, flow, prepared.step, prepared.operationId, cause);
       }
@@ -736,7 +796,6 @@ export interface AccountConnection {
   readonly connectionId: string;
   readonly client: AccountConnectionClient;
   readonly limits: AccountConnectionLimits;
-  readonly spent30Days: AccountAmount | null;
   /**
    * `pending`: an approval that did not finish (stop it to abandon it); `stopped`: Dexter's servers no
    * longer sign for it; `revoked`: the permission is gone on chain.
@@ -754,7 +813,6 @@ function connectionFrom(value: unknown): AccountConnection {
   if (state === null) malformed();
   return Object.freeze({
     connectionId: value.connectionId, client: clientFrom(value.client), limits: limitsFrom(value.limits),
-    spent30Days: value.spent30Days === null || value.spent30Days === undefined ? null : amountFrom(value.spent30Days),
     state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt), revokedAt: time(value.revokedAt),
   });
 }
@@ -792,24 +850,26 @@ export async function getConnection(config: Pick<AccountOperationConfig, 'identi
 /** The limits the owner approves: amounts in the request's smallest units, and an end or none. */
 export interface AccountConnectionTerms {
   readonly perPayment: string;
-  readonly per30Days: string;
+  /** The budget's ceiling (its total, or its amount each period); the API decides the kind. */
+  readonly budget: string;
   /** `null`: until the owner stops it. */
   readonly endsAt: string | null;
 }
 
 function termsFrom(terms: AccountConnectionTerms): AccountConnectionTerms {
-  if (!record(terms) || !units(terms.perPayment) || !units(terms.per30Days) ||
-      BigInt(terms.perPayment) <= 0n || BigInt(terms.per30Days) <= 0n ||
-      BigInt(terms.perPayment) > BigInt(terms.per30Days)) {
+  if (!record(terms) || !units(terms.perPayment) || !units(terms.budget) ||
+      BigInt(terms.perPayment) <= 0n || BigInt(terms.budget) <= 0n ||
+      BigInt(terms.perPayment) > BigInt(terms.budget)) {
     throw new ConnectError('invalid_connection_limits');
   }
   let endsAt: string | null = null;
   if (terms.endsAt !== null) {
     const at = typeof terms.endsAt === 'string' ? Date.parse(terms.endsAt) : Number.NaN;
     if (Number.isNaN(at) || at <= Date.now()) throw new ConnectError('invalid_connection_limits');
-    endsAt = new Date(at).toISOString();
+    // The chain keeps whole seconds.
+    endsAt = new Date(Math.floor(at / 1000) * 1000).toISOString();
   }
-  return Object.freeze({ perPayment: terms.perPayment, per30Days: terms.per30Days, endsAt });
+  return Object.freeze({ perPayment: terms.perPayment, budget: terms.budget, endsAt });
 }
 
 const sameEnd = (a: string | null, b: string | null) =>
@@ -832,13 +892,13 @@ export async function grantConnection(config: AccountOperationConfig & {
   }
   const mint = request.limits.perPayment.mint;
   const terms = termsFrom(config.terms ?? {
-    perPayment: request.limits.perPayment.amount, per30Days: request.limits.per30Days.amount, endsAt: request.limits.endsAt,
+    perPayment: request.limits.perPayment.amount, budget: budgetCeiling(request.limits.budget).amount, endsAt: request.limits.endsAt,
   });
   let promised: string | null = null;
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/grant/prepare', complete: '/connections/grant/complete' },
     { requestId: request.requestId, limits: {
-      perPayment: { amount: terms.perPayment }, per30Days: { amount: terms.per30Days }, endsAt: terms.endsAt,
+      perPayment: { amount: terms.perPayment }, budget: { amount: terms.budget }, endsAt: terms.endsAt,
     } },
     (step, { connection }) => {
       // The owner approves a permission for this request's connection, never a stop or another connection.
@@ -847,8 +907,9 @@ export async function grantConnection(config: AccountOperationConfig & {
       }
       // And exactly the limits they chose, in the request's token, before any passkey prompt.
       const limits = connection.limits;
-      if (limits === null || limits.perPayment.mint !== mint || limits.per30Days.mint !== mint ||
-          limits.perPayment.amount !== terms.perPayment || limits.per30Days.amount !== terms.per30Days ||
+      if (limits === null || limits.perPayment.mint !== mint || budgetCeiling(limits.budget).mint !== mint ||
+          limits.budget.kind !== request.limits.budget.kind ||
+          limits.perPayment.amount !== terms.perPayment || budgetCeiling(limits.budget).amount !== terms.budget ||
           !sameEnd(limits.endsAt, terms.endsAt)) {
         throw new ConnectError('account_operation_mismatch');
       }
@@ -896,11 +957,11 @@ export async function revokeConnection(config: AccountOperationConfig & {
 export interface AccountConnectionApproval {
   readonly approvalId: string;
   readonly connectionId: string;
-  /** `payment`: this one payment is over the per-payment limit; `budget`: it would go over the 30-day budget. */
+  /** `payment`: this one payment is over the per-payment limit; `budget`: it would go past the budget. */
   readonly kind: 'payment' | 'budget';
   readonly amount: AccountAmount;
   readonly payee: { readonly host: string | null; readonly name: string | null; readonly address: string } | null;
-  /** For `budget`: the 30-day budget the API proposes so this payment fits. */
+  /** For `budget`: the budget ceiling the API proposes so this payment fits. */
   readonly newBudget: AccountAmount | null;
   readonly expiresAt: string | null;
   readonly state: 'waiting' | 'approved' | 'declined' | 'expired';
@@ -942,27 +1003,28 @@ export async function getConnectionApproval(config: Pick<AccountOperationConfig,
 
 /**
  * Approve a waiting payment with the owner's passkey. For a `budget` approval,
- * `per30Days` (smallest units) sets the new 30-day budget; left out, the API's
- * proposed budget applies.
+ * `budget` (smallest units) sets the new ceiling (a new total, or a new amount
+ * each period); left out, the API's proposed budget applies.
  */
 export async function approveConnectionPayment(config: AccountOperationConfig & {
   readonly connectionId: string;
   readonly approvalId: string;
-  readonly per30Days?: string;
+  readonly budget?: string;
 }): Promise<AccountFlowResult & { readonly approvalId: string }> {
-  const { connectionId, approvalId, per30Days } = config;
+  const { connectionId, approvalId, budget } = config;
   if (!connectionKey(connectionId) || !connectionKey(approvalId)) throw new ConnectError('invalid_connection_approval');
-  if (per30Days !== undefined && (!units(per30Days) || BigInt(per30Days) <= 0n)) throw new ConnectError('invalid_connection_limits');
+  if (budget !== undefined && (!units(budget) || BigInt(budget) <= 0n)) throw new ConnectError('invalid_connection_limits');
   const result = await runFlow(config,
     { flow: 'connection', prepare: `/connections/${connectionId}/approvals/${approvalId}/prepare`,
       complete: '/connections/approvals/complete' },
-    per30Days === undefined ? { decision: 'approve' } : { decision: 'approve', per30Days: { amount: per30Days } },
+    budget === undefined ? { decision: 'approve' } : { decision: 'approve', budget: { amount: budget } },
     (step, { connection }) => {
       if ((step !== 'approve-payment' && step !== 'raise-budget') || connection?.connectionId !== connectionId) {
         throw new ConnectError('account_operation_mismatch');
       }
       // A raised budget must be the one the owner chose.
-      if (step === 'raise-budget' && per30Days !== undefined && connection.limits?.per30Days.amount !== per30Days) {
+      if (step === 'raise-budget' && budget !== undefined &&
+          (!connection.limits || budgetCeiling(connection.limits.budget).amount !== budget)) {
         throw new ConnectError('account_operation_mismatch');
       }
     });

@@ -77,6 +77,7 @@ export {
   grantConnection,
   revokeConnection,
   connectionClientLabel,
+  budgetCeiling,
   getConnectionApproval,
   approveConnectionPayment,
   declineConnectionPayment,
@@ -108,6 +109,7 @@ export type {
   AccountConnectionReview,
   AccountConnection,
   AccountConnectionTerms,
+  AccountConnectionBudget,
   AccountConnectionApproval,
 } from './accountOperations';
 export {
