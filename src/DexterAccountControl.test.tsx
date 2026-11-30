@@ -201,7 +201,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(view.container.querySelector('h3 a')).not.toBeNull();
   });
 
-  it('shows welcome only on creation and returns to entry without starting a ceremony', async () => {
+  it('shows welcome only on creation with equal Sign in and Create choices', async () => {
     const c = connection();
     view = await render(<DexterAccountControl connection={c}/>);
     await open();
@@ -212,15 +212,22 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(view.container.querySelector('[role="dialog"]')?.getAttribute('aria-labelledby')).toBe(heading.id);
     expect(document.activeElement).toBe(heading);
     const create = button('Create my account');
-    expect(document.getElementById(create.getAttribute('aria-describedby')!)?.textContent).toBe('Your device will ask for a passkey.');
+    const signIn = button('Sign in');
+    const hint = 'Either way, your device asks for a passkey.';
+    expect(document.getElementById(create.getAttribute('aria-describedby')!)?.textContent).toBe(hint);
+    expect(document.getElementById(signIn.getAttribute('aria-describedby')!)?.textContent).toBe(hint);
+    expect(signIn.closest('.dx-cwp__choices')).toBe(create.closest('.dx-cwp__choices'));
+    expect(view.container.textContent).not.toContain('Sign in instead');
     expect(view.container.querySelector('details')?.open).toBe(false);
-    await click(button('Sign in instead'));
-    expect(document.activeElement).toBe(button('Connect Dexter'));
-    await click(button('Create an account'));
     await click(button('Close'));
     expect(document.activeElement).toBe(button('Open Dexter account'));
     expect(creation).not.toHaveBeenCalled();
     expect(c.connect).not.toHaveBeenCalled();
+    await open();
+    await click(button('Create an account'));
+    await click(button('Sign in'));
+    expect(c.connect).toHaveBeenCalledOnce();
+    expect(credentials.enroll).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('leaves the next focus or reopened menu alone after late sign-in (reopen=%s)', async reopen => {
@@ -240,9 +247,8 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     else expect(document.activeElement).toBe(field);
   });
 
-  it('finishes a newly created account through its targeted host sign-in', async () => {
-    const handle = 'AAAAAAAAAAAAAAAAAAAAAA';
-    creation.mockResolvedValue({ handle, vault: { userHandle: handle } });
+  it('creates a Dexter Account, never a closed Vault wallet, and says where it works', async () => {
+    credentials.enroll.mockResolvedValue({ profile: 'account-identity-v1' });
     const c = connection();
     view = await render(<DexterAccountControl connection={c}/>);
     await open();
@@ -250,28 +256,10 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     await click(view.container.querySelector('summary'));
     await typeText(view.container.querySelector('input'), 'Branch');
     await click(button('Create my account'));
-    expect(creation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Branch', agentDelegation: 'deferred', spendPolicy: undefined }));
-    await click(button('Finish signing in'));
-    expect(c.connect).toHaveBeenCalledExactlyOnceWith({ userHandle: handle });
-  });
-
-  it.each(['Switch account', 'Disconnect Dexter'])('clears unfinished creation after %s', async action => {
-    const handle = 'AAAAAAAAAAAAAAAAAAAAAA';
-    creation.mockResolvedValue({ handle, vault: { userHandle: handle } });
-    const c = connection();
-    view = await render(<DexterAccountControl connection={c}/>);
-    await open();
-    await click(button('Create an account'));
-    await click(button('Create my account'));
-    const ready = connection(true);
-    const walletOnly = { ...ready, model: { ...ready.model, permissions: { ...ready.model.permissions, accountContentVisible: false } } };
-    await view.rerender(<DexterAccountControl connection={walletOnly}/>);
-    expect(button('Finish signing in')).toBeTruthy();
-    await click(button('Account settings'));
-    await click(button(action));
-    await view.rerender(<DexterAccountControl connection={connection()}/>);
-    if (action === 'Disconnect Dexter') await open();
-    expect(view.container.textContent).not.toContain('Finish signing in');
+    expect(credentials.enroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Branch' }));
+    expect(creation).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("Your Dexter Account is ready. It works at dexter.cash; this app can't use it yet.");
+    expect(c.connect).not.toHaveBeenCalled();
   });
 
   it('lets a wallet-only connection finish host sign-in with its exact account', async () => {

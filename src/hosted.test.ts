@@ -14,7 +14,7 @@ const missingVaultRecovery = vi.hoisted(() => ({
 }));
 
 vi.mock('./relay', () => relay);
-vi.mock('./enroll', () => enrollment);
+vi.mock('./enroll', async (original) => ({ ...await original<typeof import('./enroll')>(), ...enrollment }));
 vi.mock('./recover', () => recovery);
 vi.mock('./accountIdentity', () => accountIdentity);
 vi.mock('./missingVaultRecovery', () => missingVaultRecovery);
@@ -103,29 +103,14 @@ describe('hosted ceremony entry', () => {
     );
   });
 
-  it('passes only hosted creation inputs to the pinned inline ceremony', async () => {
-    const spendPolicy = {
-      spendLimitAtomic: '20000000',
-      sessionTtlSeconds: '2592000',
-    };
-    enrollment.createWallet.mockResolvedValue({ handle: 'wallet-handle' });
-
-    await runHostedCeremony({
+  it('refuses hosted wallet creation with dexter_wallet_closed', async () => {
+    await expect(runHostedCeremony({
       operation: 'create',
       name: 'Branch Wallet',
-      spendPolicy,
-      agentDelegation: 'configure-now',
+      agentDelegation: 'deferred',
       walletStore: 'provisional',
-    });
-
-    expect(enrollment.createWallet).toHaveBeenCalledWith({
-      apiBase: 'https://api.dexter.cash',
-      transport: 'inline',
-      walletStore: 'provisional',
-      name: 'Branch Wallet',
-      spendPolicy,
-      agentDelegation: 'configure-now',
-    });
+    })).rejects.toMatchObject({ code: 'dexter_wallet_closed' });
+    expect(enrollment.createWallet).not.toHaveBeenCalled();
   });
 
   it('keeps recovery provisional and forwards immediate-mode intent', async () => {

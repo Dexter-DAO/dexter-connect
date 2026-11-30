@@ -252,3 +252,14 @@ export type {
   BoundedX402Authorization,
   BoundedX402StagedReceipt,
 } from './agentAuthority';
+
+// Sign caller-supplied Account challenge bytes (e.g. S1's authority digest) and
+// return the raw WebAuthn assertion. @dexterai/account/browser composes this.
+export { signAccountChallenge } from './accountChallenge';
+export type {
+  SignAccountChallengeConfig,
+  SignAccountChallengeResult,
+  AccountChallengeAssertion,
+  AccountConnectionRequest,
+  AccountPrincipalContext,
+} from './accountChallenge';

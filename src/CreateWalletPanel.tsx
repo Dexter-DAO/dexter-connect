@@ -46,6 +46,16 @@ export interface CreateWalletPanelProps {
   terminology?: 'wallet' | 'account';
   /** Hide when the containing panel already carries Dexter's mark. */
   withMark?: boolean;
+  /**
+   * Account wording only: fired with the new Account when the host has no
+   * credential handler. Dexter Wallet is now Dexter Account, so account wording always
+   * enrolls an Account; without either handler the panel says where it works.
+   */
+  onAccountCreated?: (result: AccountIdentityResult) => void;
+  /** An equal-weight second choice shown beside the create button (e.g. Sign in). */
+  secondaryAction?: { label: string; onClick: () => void; disabled?: boolean };
+  /** Replaces the passkey hint under the buttons. */
+  passkeyHintText?: string;
 }
 
 const FINE_PRINT =
@@ -66,6 +76,8 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
   } = props;
   const account = terminology === 'account';
   const credentialOnly = !!props.onCredentialCreated;
+  const { secondaryAction } = props;
+  const [accountReady, setAccountReady] = useState(false);
   useEffect(ensureConsentStyles, []);
   useEffect(ensureDexterButtonStyles, []);
   const nameInputId = useId();
@@ -87,7 +99,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
 
   const hosted = resolvedTransport === 'popup';
   const ownerOnly = credentialOnly || agentDelegation === 'deferred';
-  const passkeyHint = account && ownerOnly && resolvedTransport === 'inline';
+  const passkeyHint = Boolean(secondaryAction) || (account && ownerOnly && resolvedTransport === 'inline');
   const policy =
     resolvedTransport === 'inline' && !ownerOnly
       ? authoredPolicy(value ?? '')
@@ -119,9 +131,12 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
     setRunning(true);
     setPhase(null);
     try {
-      if (props.onCredentialCreated) {
+      if (props.onCredentialCreated || account) {
+        // Dexter Wallet is now Dexter Account; account wording always creates an Account.
         const result = await enrollAccountIdentity({ name: hosted ? undefined : name.trim() || undefined, apiBase, transport, onPhase: setPhase });
-        props.onCredentialCreated(result);
+        if (props.onCredentialCreated) props.onCredentialCreated(result);
+        else if (props.onAccountCreated) props.onAccountCreated(result);
+        else setAccountReady(true);
         return;
       }
       const result = await createWallet({
@@ -198,26 +213,56 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
         </p>
       )}
 
-      <DexterButton
-        block
-        withMark={withMark}
-        className="dx-cwp__cta"
-        aria-describedby={passkeyHint ? `${nameInputId}-hint` : undefined}
-        loading={running}
-        loadingLabel={phase ? ceremonyPhaseLabel(phase) : 'Creating…'}
-        disabled={!canContinue || resolvedTransport === 'unknown'}
-        onClick={handleCreate}
-      >
-        {error
-          ? 'Retry'
-          : hosted
-            ? account ? 'Continue to Dexter' : 'Continue to Dexter Wallet'
-            : account ? (ownerOnly ? 'Create my account' : 'Create account') : 'Create your Dexter Wallet'}
-      </DexterButton>
-      {passkeyHint && <p className="dx-cwp__hint" id={`${nameInputId}-hint`}>Your device will ask for a passkey.</p>}
+      {accountReady ? (
+        <p className="dx-cwp__status" role="status" aria-live="polite">
+          Your Dexter Account is ready. It works at dexter.cash; this app can't use it yet.
+        </p>
+      ) : secondaryAction ? (
+        <div className="dx-cwp__choices">
+          <button
+            type="button"
+            className="dx-cwp__secondary"
+            aria-describedby={`${nameInputId}-hint`}
+            disabled={running || secondaryAction.disabled}
+            onClick={secondaryAction.onClick}
+          >
+            {secondaryAction.label}
+          </button>
+          <DexterButton
+            block
+            withMark={withMark}
+            className="dx-cwp__cta"
+            aria-describedby={passkeyHint ? `${nameInputId}-hint` : undefined}
+            loading={running}
+            loadingLabel={phase ? ceremonyPhaseLabel(phase) : 'Creating…'}
+            disabled={!canContinue || resolvedTransport === 'unknown'}
+            onClick={handleCreate}
+          >
+            {error ? 'Retry' : account ? 'Create my account' : 'Create your Dexter Wallet'}
+          </DexterButton>
+        </div>
+      ) : (
+        <DexterButton
+          block
+          withMark={withMark}
+          className="dx-cwp__cta"
+          aria-describedby={passkeyHint ? `${nameInputId}-hint` : undefined}
+          loading={running}
+          loadingLabel={phase ? ceremonyPhaseLabel(phase) : 'Creating…'}
+          disabled={!canContinue || resolvedTransport === 'unknown'}
+          onClick={handleCreate}
+        >
+          {error
+            ? 'Retry'
+            : hosted
+              ? account ? 'Continue to Dexter' : 'Continue to Dexter Wallet'
+              : account ? (ownerOnly ? 'Create my account' : 'Create account') : 'Create your Dexter Wallet'}
+        </DexterButton>
+      )}
+      {passkeyHint && !accountReady && <p className="dx-cwp__hint" id={`${nameInputId}-hint`}>{props.passkeyHintText ?? 'Your device will ask for a passkey.'}</p>}
       {showName === 'on-request' && resolvedTransport === 'inline' && (
         <details className="dx-cwp__naming">
-          <summary>Name this {credentialOnly ? 'passkey' : account ? 'account' : 'wallet'}</summary>
+          <summary>Name this {credentialOnly || account ? 'passkey' : 'wallet'}</summary>
           {nameField}
         </details>
       )}
