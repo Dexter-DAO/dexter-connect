@@ -59,7 +59,7 @@ export interface AccountOperationDetails {
   readonly to: string;
 }
 
-export type AccountStepPhase = 'preparing' | 'passkey' | 'sending' | 'confirmed';
+export type AccountStepPhase = 'preparing' | 'ready' | 'passkey' | 'sending' | 'confirmed';
 
 /** One approval, as the page should show it. */
 export interface AccountStepView {
@@ -78,6 +78,13 @@ export interface AccountOperationConfig {
   /** The Account session from `enrollAccountIdentity` or `signInAccountIdentity`. */
   readonly identity: AccountIdentityResult;
   readonly onStep?: (view: AccountStepView) => void;
+  /**
+   * Hold each prepared step until the owner taps. Resolve it inside the tap's
+   * own handler: browsers that require a user gesture for a passkey prompt
+   * then see the prompt as coming from that tap. Reject to cancel. Without
+   * it, the prompt follows the prepare directly.
+   */
+  readonly confirmStep?: (view: AccountStepView) => Promise<void>;
   readonly signal?: AbortSignal;
 }
 
@@ -271,6 +278,12 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
         step: prepared.step, summary: prepared.summary, stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, signature: null,
       };
+      if (config.confirmStep) {
+        config.onStep?.({ ...view, phase: 'ready' });
+        try { await config.confirmStep({ ...view, phase: 'ready' }); }
+        catch { throw new ConnectError('user_cancelled'); }
+        cancelled(config.signal);
+      }
       config.onStep?.({ ...view, phase: 'passkey' });
       let credential;
       try { credential = await startAuthentication({ optionsJSON: { ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials] } }); }

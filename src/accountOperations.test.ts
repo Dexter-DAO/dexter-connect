@@ -151,6 +151,32 @@ describe('opening an Account', () => {
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
 
+  it('holds each step for the owner when the page asks to confirm', async () => {
+    replies.push(
+      json({ account: null }), json(prepared('create-account')),
+      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }),
+      json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'ready', nextStep: null } }),
+    );
+    const phases: string[] = [];
+    let release = () => {};
+    const done = openAccount({
+      identity, onStep: view => phases.push(view.phase),
+      confirmStep: () => new Promise<void>(resolve => { release = resolve; }),
+    });
+    await vi.waitFor(() => expect(phases).toContain('ready'));
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    release();
+    await done;
+    expect(phases).toEqual(['preparing', 'ready', 'passkey', 'sending', 'confirmed']);
+  });
+
+  it('treats a declined step as cancelled', async () => {
+    replies.push(json({ account: null }), json(prepared('create-account')));
+    await expect(openAccount({ identity, confirmStep: () => Promise.reject(new Error('no')) }))
+      .rejects.toMatchObject({ code: 'user_cancelled' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
   it('repeats complete once with the same operation when the reply is lost', async () => {
     replies.push(
       json({ account: null }), json(prepared('create-account')), new TypeError('network'),
