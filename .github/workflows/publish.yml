@@ -1,0 +1,284 @@
+name: Publish connect package
+
+# Publishes @dexterai/connect to npm through npm Trusted Publishing (GitHub OIDC).
+# No npm token exists anywhere: npm trusts only this workflow file running in the
+# connect-npm-production environment of Dexter-DAO/dexter-connect.
+# Release: bump package.json on main, then push the tag v<version> at that main commit.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connect-npm-production
+  cancel-in-progress: false
+
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+  NPM_CONFIG_USERCONFIG: /dev/null
+
+jobs:
+  build:
+    name: Test, build, and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      filename: ${{ steps.package.outputs.filename }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      integrity: ${{ steps.package.outputs.integrity }}
+      version: ${{ steps.context.outputs.version }}
+      dist_tag: ${{ steps.context.outputs.dist_tag }}
+      vault_version: ${{ steps.context.outputs.vault_version }}
+    steps:
+      - name: Use isolated npm configuration
+        run: echo "NPM_CONFIG_GLOBALCONFIG=$RUNNER_TEMP/connect-empty-global.npmrc" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Use the pinned npm publisher
+        run: npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+
+      - name: Check tag, version, and main ancestry
+        id: context
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_TYPE" = tag
+          git -c credential.helper= fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_REF^{commit}")"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const p = JSON.parse(readFileSync('package.json', 'utf8'));
+          assert.equal(process.env.GITHUB_REPOSITORY, 'Dexter-DAO/dexter-connect');
+          assert.equal(p.name, '@dexterai/connect');
+          assert.match(p.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+          assert.equal(process.env.GITHUB_REF_NAME, `v${p.version}`);
+          assert.equal(p.repository?.url, 'git+https://github.com/Dexter-DAO/dexter-connect.git');
+          const vault = p.devDependencies['@dexterai/vault'];
+          assert.match(vault, /^\d+\.\d+\.\d+$/);
+          appendFileSync(process.env.GITHUB_OUTPUT,
+            `version=${p.version}\ndist_tag=${p.version.includes('-') ? 'next' : 'latest'}\nvault_version=${vault}\n`);
+          NODE
+
+      - name: Install, typecheck, test, and build
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test -- --maxWorkers=2
+          npm run build
+
+      - name: Pack once and record the archive
+        id: package
+        env:
+          PACKAGE_DIR: ${{ runner.temp }}/connect-package
+          RELEASE_VERSION: ${{ steps.context.outputs.version }}
+          RELEASE_DIST_TAG: ${{ steps.context.outputs.dist_tag }}
+        run: |
+          mkdir -p "$PACKAGE_DIR"
+          npm pack --ignore-scripts --pack-destination "$PACKAGE_DIR" --json > "$PACKAGE_DIR/pack.json"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+          import { join, basename } from 'node:path';
+          import { execFileSync } from 'node:child_process';
+          const [p] = JSON.parse(readFileSync(join(process.env.PACKAGE_DIR, 'pack.json'), 'utf8'));
+          assert.equal(p.name, '@dexterai/connect');
+          assert.equal(p.version, process.env.RELEASE_VERSION);
+          assert.equal(basename(p.filename), p.filename);
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          const packed = new Set(p.files.map((f) => f.path));
+          for (const [sub, entry] of Object.entries(pkg.exports)) {
+            for (const target of Object.values(entry)) {
+              assert.ok(packed.has(target.replace(/^\.\//, '')), `export ${sub} -> ${target} missing from archive`);
+            }
+          }
+          const bytes = readFileSync(join(process.env.PACKAGE_DIR, p.filename));
+          const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+          assert.equal(integrity, p.integrity);
+          const sha256 = createHash('sha256').update(bytes).digest('hex');
+          const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          const artifact = `connect-package-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`;
+          writeFileSync(join(process.env.PACKAGE_DIR, 'release.json'), JSON.stringify({
+            name: p.name, version: p.version, filename: p.filename, sourceCommit,
+            distTag: process.env.RELEASE_DIST_TAG, integrity, sha256,
+          }, null, 2) + '\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,
+            `artifact=${artifact}\nfilename=${p.filename}\nsha256=${sha256}\nintegrity=${integrity}\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            `Package: ${p.name}@${p.version}\n\nSource: ${sourceCommit}\n\nTag: ${process.env.RELEASE_DIST_TAG}\n\nSHA-256: ${sha256}\n\nThe protected job publishes this archive.\n`);
+          NODE
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v4
+        id: upload
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/connect-package/*.tgz
+            ${{ runner.temp }}/connect-package/release.json
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: false
+
+  publish:
+    name: Publish the tested archive
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: connect-npm-production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PACKAGE_FILENAME: ${{ needs.build.outputs.filename }}
+      EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+      EXPECTED_INTEGRITY: ${{ needs.build.outputs.integrity }}
+      RELEASE_VERSION: ${{ needs.build.outputs.version }}
+      RELEASE_DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+      VAULT_VERSION: ${{ needs.build.outputs.vault_version }}
+    steps:
+      - name: Use isolated npm configuration
+        run: |
+          echo "NPM_CONFIG_GLOBALCONFIG=$RUNNER_TEMP/connect-empty-global.npmrc" >> "$GITHUB_ENV"
+          echo "PACKAGE_DIR=$RUNNER_TEMP/connect-package" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - run: npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/connect-package
+          merge-multiple: true
+
+      - name: Verify archive and detect an identical previous publication
+        id: registry
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { join, basename } from 'node:path';
+          assert.equal(basename(process.env.PACKAGE_FILENAME), process.env.PACKAGE_FILENAME);
+          const bytes = readFileSync(join(process.env.PACKAGE_DIR, process.env.PACKAGE_FILENAME));
+          assert.equal(createHash('sha256').update(bytes).digest('hex'), process.env.EXPECTED_SHA256);
+          assert.equal(`sha512-${createHash('sha512').update(bytes).digest('base64')}`, process.env.EXPECTED_INTEGRITY);
+          const response = await fetch(`https://registry.npmjs.org/@dexterai%2fconnect/${encodeURIComponent(process.env.RELEASE_VERSION)}`, { headers: { 'cache-control': 'no-cache' } });
+          if (response.status === 404) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n');
+          } else {
+            assert.equal(response.status, 200, `Registry check failed: ${response.status}`);
+            const published = await response.json();
+            assert.equal(published.dist?.integrity, process.env.EXPECTED_INTEGRITY, 'Existing version has different package bytes');
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=false\n');
+          }
+          NODE
+
+      - name: Publish the tested tarball with GitHub OIDC
+        if: steps.registry.outputs.publish == 'true'
+        shell: bash
+        working-directory: ${{ runner.temp }}/connect-package
+        run: |
+          set -euo pipefail
+          test -z "${NPM_TOKEN:-}"
+          test -z "${NODE_AUTH_TOKEN:-}"
+          test -n "$ACTIONS_ID_TOKEN_REQUEST_URL"
+          test -n "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          npm publish "$PACKAGE_FILENAME" --ignore-scripts --access public --provenance \
+            --registry https://registry.npmjs.org --strict-ssl=true --tag "$RELEASE_DIST_TAG"
+
+      - name: Verify published integrity and distribution tag
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { setTimeout } from 'node:timers/promises';
+          let lastError;
+          // npm may accept the publication before registry processing finishes.
+          for (let attempt = 0; attempt < 40; attempt++) {
+            try {
+              const response = await fetch('https://registry.npmjs.org/@dexterai%2fconnect', {
+                headers: { 'cache-control': 'no-cache' },
+                signal: AbortSignal.timeout(10000),
+              });
+              assert.equal(response.status, 200);
+              const registry = await response.json();
+              const published = registry.versions?.[process.env.RELEASE_VERSION];
+              assert.equal(published?.dist?.integrity, process.env.EXPECTED_INTEGRITY);
+              assert.equal(registry['dist-tags']?.[process.env.RELEASE_DIST_TAG], process.env.RELEASE_VERSION);
+              assert.ok(published.dist.attestations, 'Provenance attestation missing');
+              lastError = undefined;
+              break;
+            } catch (error) { lastError = error; }
+            if (attempt < 39) {
+              console.log(`Waiting for npm registry processing (${attempt + 1}/40).`);
+              await setTimeout(15000);
+            }
+          }
+          if (lastError) throw lastError;
+          NODE
+
+      - name: Test a fresh installation from the registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          consumer="$RUNNER_TEMP/connect-registry-consumer"
+          mkdir "$consumer"
+          printf '{"private":true,"type":"module"}\n' > "$consumer/package.json"
+          npm install --prefix "$consumer" --ignore-scripts --no-audit --no-fund \
+            "@dexterai/connect@$RELEASE_VERSION" "@dexterai/vault@$VAULT_VERSION" react
+          cd "$consumer"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+          const installed = lock.packages['node_modules/@dexterai/connect'];
+          assert.equal(installed.version, process.env.RELEASE_VERSION);
+          assert.equal(installed.integrity, process.env.EXPECTED_INTEGRITY);
+          const root = await import('@dexterai/connect');
+          assert.ok(Object.keys(root).length > 0, 'root export is empty');
+          const server = await import('@dexterai/connect/server');
+          assert.ok(Object.keys(server).length > 0, 'server export is empty');
+          NODE
+          echo "Published @dexterai/connect@$RELEASE_VERSION to $RELEASE_DIST_TAG with provenance; registry integrity and fresh-install checks passed." >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Record the GitHub release
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release if it does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes)
+          if [[ "$RELEASE_DIST_TAG" == next ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"
