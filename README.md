@@ -104,7 +104,7 @@ import {
 
 const review = await getConnectionRequest({ identity, requestId });   // client, starting limits, payee
 const label = connectionClientLabel(review.client);                   // "ChatGPT" if verified, else "chatgpt.example"
-const terms = { perPayment: '200000000', per30Days: '2000000000', endsAt: null }; // what the owner chose
+const terms = { perPayment: '200000000', budget: '2000000000', endsAt: null };  // what the owner chose
 const { redirectUrl } = await grantConnection({ identity, request: review, terms, confirmStep, onStep });
 window.location.assign(redirectUrl);                                  // only ever on review.client.host
 
@@ -113,17 +113,18 @@ await revokeConnection({ identity, connectionId, confirmStep, onStep });
 
 // An agent went over a limit; its link opens /account/agents/{connectionId}/approve/{approvalId}.
 const waiting = await getConnectionApproval({ identity, connectionId, approvalId });
-await approveConnectionPayment({ identity, connectionId, approvalId, confirmStep, onStep }); // or per30Days for a budget
+await approveConnectionPayment({ identity, connectionId, approvalId, confirmStep, onStep }); // or budget: a new ceiling
 await declineConnectionPayment({ identity, connectionId, approvalId });
 ```
 
-- The request carries starting limits (per payment, per 30 days, and `endsAt`, which is `null` for "until stopped"). The owner may change them, with no maximum. Pass the owner's choice as `terms` in smallest units. Left out, the starting figures apply.
-- The 30-day limit refills: what an agent spent more than 30 days ago no longer counts.
-- `grantConnection` checks that the prepared grant has exactly the owner's limits, in the request's token, before any passkey prompt. It refuses any step but `grant-permission`, and any redirect to a host other than `client.host` (`connection_redirect_refused`). Limits that make no sense, such as zero, a per-payment limit above the 30-day limit, or an end in the past, are refused before any request (`invalid_connection_limits`).
+- The request carries starting limits: per payment, a `budget`, and `endsAt` (`null` for "until stopped"). The owner may change the amounts and the end, with no maximum. Pass the owner's choice as `terms` in smallest units, with `budget` as the ceiling. Left out, the starting figures apply. End dates are rounded down to the whole second, because the chain keeps seconds.
+- `budget.kind` says what the chain enforces. `total` is up to `total` in all, and the owner is asked to approve more when it's used. `refilling` is up to `amount` every `periodSeconds`. The kind comes from the API. Word them differently, and never show a period for a total. `remaining` is the chain's read, and it's `null` on a request. `budgetCeiling(budget)` gives the ceiling either way.
+- When a grant's `complete` answers `sending`, connect follows `/operations/:id` for up to 90 seconds until it confirms with the redirect. Past that the step is unsettled. A send's `sending` stays unsettled at once.
+- `grantConnection` checks that the prepared grant has exactly the owner's limits, in the request's token, before any passkey prompt. It refuses any step but `grant-permission`, and any redirect to a host other than `client.host` (`connection_redirect_refused`). Limits that make no sense, such as zero, a per-payment limit above the budget, or an end in the past, are refused before any request (`invalid_connection_limits`).
 - `client` is `{ host, verified, name, kind }`. `name` is set only when Dexter has verified the host, and an unverified app's claimed name is dropped. Use `connectionClientLabel` to name the app.
 - A connection is `pending` (an approval that didn't finish; stop it to abandon it), `active`, `stopped` or `revoked`.
 - `revokeConnection`: Dexter's servers stop signing for the connection when the stop is prepared (`connection.state` is `stopped` in the step view). The passkey approval then revokes the permission on chain, and the result's state is `revoked`.
-- Over a limit: an approval is `payment` (this payment is over the per-payment limit) or `budget` (it would go over the 30-day budget, and `newBudget` is the API's proposal). One passkey approves it (`approve-payment` or `raise-budget`). A raise is checked against the owner's `per30Days` before the prompt.
+- Over a limit: an approval is `payment` (this payment is over the per-payment limit) or `budget` (it would go past the budget, and `newBudget` is the API's proposed ceiling). One passkey approves it (`approve-payment` or `raise-budget`). A raise is checked against the owner's `budget` before the prompt.
 - A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
 
 ## Interrupted wallet setup
