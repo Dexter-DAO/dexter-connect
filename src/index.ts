@@ -61,6 +61,37 @@ export type {
   SignInAccountIdentityConfig,
   EnrollAccountIdentityConfig,
 } from './accountIdentity';
+// Dexter Account operations. One approval step for every surface: the API
+// prepares an exact operation, the owner approves it with the session's
+// passkey, and the flow follows the API's `next` until it is finished.
+export {
+  ACCOUNT_API_PATH,
+  getAccount,
+  getAccountOverview,
+  getAccountBalances,
+  getAccountOperation,
+  AccountOperationUnsettledError,
+  openAccount,
+  sendFromAccount,
+  formatAccountAmount,
+  parseAccountAmount,
+} from './accountOperations';
+export type {
+  DexterAccount,
+  AccountOverview,
+  AccountPasskey,
+  AccountBalances,
+  AccountTokenBalance,
+  AccountSendRequest,
+  AccountOperationDetails,
+  AccountStepPhase,
+  AccountStepView,
+  AccountOperationConfig,
+  AccountFlowResult,
+  AccountUnsettled,
+  AccountOperationStatus,
+  AccountOperationState,
+} from './accountOperations';
 export {
   WALLET_ACCOUNT_BINDING_PATH,
   walletBindingCandidate,

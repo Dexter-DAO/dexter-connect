@@ -62,6 +62,34 @@ returns only the ordinary identity result to the requesting app.
 These exports need the matching API identity profile and hosted page. Source
 checks do not establish package publication or production availability.
 
+## Dexter Account operations (unreleased)
+
+An Account session opens and uses a Dexter Account through one approval step.
+The API prepares one exact operation, the owner approves it with the passkey
+the session is bound to, and the API sends the transaction. The page never
+talks to a chain.
+
+```ts
+import { getAccount, getAccountBalances, openAccount, sendFromAccount } from '@dexterai/connect';
+
+const account = await openAccount({ identity, onStep: view => render(view) });
+const balances = await getAccountBalances({ identity });
+await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
+```
+
+- `identity` is the result of `enrollAccountIdentity` or `signInAccountIdentity`. Its token is the only credential sent.
+- A flow follows the API's `next` step until the API returns none. Don't write the number of approvals into a page.
+- `onStep` receives each step with its phase: `preparing`, `ready`, `passkey`, `sending`, `confirmed`. Word the steps you know from `step`; show `summary` for one you don't.
+- Pass `confirmStep` to hold each prepared step until the owner taps, and resolve it inside the tap handler. Browsers that want a user gesture for a passkey prompt need this when a flow has more than one approval.
+- `getAccountOverview` returns the Account with the chain in use (`network`) and the owning passkey's name and creation time. Show any network other than `mainnet` as a test network, and show the passkey before the first approval.
+- Amounts are smallest-unit strings. `parseAccountAmount` and `formatAccountAmount` convert with a token's `decimals`.
+- A send is the step `approve-send`. The first send of a token is preceded by `prepare-token`, a one-time setup with its own approval. Before either prompt the prepared `details` must match what was asked (the token for setup; the token, amount and recipient for the send), or the call fails with `account_operation_mismatch`.
+- Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.
+- A lost reply to `complete` is repeated once with the same operation; the API answers a repeat with the first result. `openAccount` can be called again after any interruption.
+- Once an approval has gone out, the step may land even if the reply never comes. Any failure of `complete` is checked against the API's record of the operation. A confirmed step carries on. A step the API records as failed, still prepared or expired throws its error, and only then has nothing been sent. Anything else throws `AccountOperationUnsettledError`, which carries `operationId`. Don't say nothing was sent, and don't offer the same send again. Read the outcome with `getAccountOperation({ identity, operationId })`. `getAccountOverview` returns `unsettled` after a reload or a new sign-in.
+- The caller's `signal` stops a flow up to the approval. After that the flow waits for the API's answer, so leaving the page can't turn an unknown outcome into a reported failure.
+- `statement` is the kit's own text for what the passkey signs, when the API sends it.
+
 ## Interrupted wallet setup
 
 `createWallet()` retains the original passkey when setup is interrupted. Calling
