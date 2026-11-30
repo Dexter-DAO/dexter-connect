@@ -1,6 +1,6 @@
 // @dexterai/connect: createWallet (closed)
 //
-// Dexter Wallets are closed to new creation: the Vault initialize route answers
+// Dexter Wallet is now Dexter Account; new wallet creation is closed. The Vault initialize route answers
 // 503 while the Account replaces it. createWallet keeps its signature so existing
 // callers compile, and fails at once with one typed code, before opening any
 // window or passkey prompt. New users enroll a Dexter Account with

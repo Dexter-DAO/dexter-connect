@@ -48,7 +48,7 @@ export interface CreateWalletPanelProps {
   withMark?: boolean;
   /**
    * Account wording only: fired with the new Account when the host has no
-   * credential handler. Dexter Wallets are closed, so account wording always
+   * credential handler. Dexter Wallet is now Dexter Account, so account wording always
    * enrolls an Account; without either handler the panel says where it works.
    */
   onAccountCreated?: (result: AccountIdentityResult) => void;
@@ -132,7 +132,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
     setPhase(null);
     try {
       if (props.onCredentialCreated || account) {
-        // Dexter Wallets are closed; account wording always creates an Account.
+        // Dexter Wallet is now Dexter Account; account wording always creates an Account.
         const result = await enrollAccountIdentity({ name: hosted ? undefined : name.trim() || undefined, apiBase, transport, onPhase: setPhase });
         if (props.onCredentialCreated) props.onCredentialCreated(result);
         else if (props.onAccountCreated) props.onAccountCreated(result);
