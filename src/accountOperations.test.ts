@@ -309,6 +309,18 @@ describe('sending', () => {
     expect(error).toMatchObject({ code: 'account_operation_unsettled', operationId: 'op_approve-send', flow: 'send', step: 'approve-send' });
   });
 
+  it('leaves a send unsettled when complete answers that it is still sending', async () => {
+    replies.push(json(prepared('approve-send', { details })),
+      json({ operationId: 'op_approve-send', status: 'sending', signature: null, next: null }, 202), sendState('sending'));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_unsettled' });
+  });
+
+  it('stays unsettled while the chain cannot be read', async () => {
+    replies.push(json(prepared('approve-send', { details })), json({ error: 'wrong_step' }, 409),
+      json({ error: 'chain_unavailable' }, 502));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_unsettled' });
+  });
+
   it('stays unsettled when the status cannot be read either', async () => {
     replies.push(json(prepared('approve-send', { details })), new TypeError('network'), new TypeError('network'),
       json({ error: 'not_found' }, 404));
