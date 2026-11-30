@@ -215,6 +215,34 @@ describe('opening an Account', () => {
     expect(calls[3].body).toEqual(calls[2].body);
   });
 
+  it('holds both approvals at sign-up with lazy opening, and treats a held Account as open', async () => {
+    replies.push(
+      json({ account: null }),
+      json(prepared('create-account', { stepsRemaining: 2 })),
+      json({ operationId: 'op_create-account', status: 'confirmed', signature: null, next: 'bind-wallet' }),
+      json(prepared('bind-wallet')),
+      json({ operationId: 'op_bind-wallet', status: 'confirmed', signature: null, next: null }),
+      json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'held', nextStep: null } }),
+    );
+    const phases: string[] = [];
+    const account = await openAccount({ identity, onStep: view => phases.push(`${view.step}:${view.phase}`) });
+    expect(account).toEqual({ principal: PRINCIPAL, wallet: WALLET, status: 'held', nextStep: null });
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(2);
+    expect(phases).toContain('bind-wallet:confirmed');
+    replies.push(json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'held', nextStep: null } }));
+    await openAccount({ identity });
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles a held setup step through the status read', async () => {
+    replies.push(
+      json({ account: null }), json(prepared('create-account')), new TypeError('network'), new TypeError('network'),
+      json({ operationId: 'op_create-account', flow: 'setup', step: 'create-account', status: 'confirmed', signature: null, next: null }),
+      json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'held', nextStep: null } }),
+    );
+    expect((await openAccount({ identity })).status).toBe('held');
+  });
+
   it('finishes when prepare says nothing is left to approve', async () => {
     replies.push(
       json({ account: { principal: PRINCIPAL, wallet: null, status: 'setting-up', nextStep: 'bind-wallet' } }),
@@ -348,6 +376,12 @@ describe('sending', () => {
     const result = sendFromAccount({ identity, send, signal: controller.signal,
       onStep: view => { if (view.phase === 'sending') controller.abort(); } });
     expect(await result).toEqual({ signatures: ['sig9'] });
+  });
+
+  it('never takes a send as confirmed without the signature of what it sent', async () => {
+    replies.push(json(prepared('approve-send', { details })), json({ status: 'confirmed', signature: null, next: null }),
+      sendState('confirmed', { signature: null }));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_unsettled' });
   });
 
   it('passes the kit statement through for the page to show', async () => {

@@ -62,7 +62,7 @@ returns only the ordinary identity result to the requesting app.
 These exports need the matching API identity profile and hosted page. Source
 checks do not establish package publication or production availability.
 
-## Dexter Account operations (unreleased)
+## Dexter Account operations
 
 An Account session opens and uses a Dexter Account through one approval step.
 The API prepares one exact operation, the owner approves it with the passkey
@@ -89,6 +89,8 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - Once an approval has gone out, the step may land even if the reply never comes. Any failure of `complete` is checked against the API's record of the operation. A confirmed step carries on. A step the API records as failed, still prepared or expired throws its error, and only then has nothing been sent. Anything else throws `AccountOperationUnsettledError`, which carries `operationId`. Don't say nothing was sent, and don't offer the same send again. Read the outcome with `getAccountOperation({ identity, operationId })`. `getAccountOverview` returns `unsettled` after a reload or a new sign-in.
 - The caller's `signal` stops a flow up to the approval. After that the flow waits for the API's answer, so leaving the page can't turn an unknown outcome into a reported failure.
 - `statement` is the kit's own text for what the passkey signs, when the API sends it.
+- With lazy opening, sign-up's approvals are checked and held, not sent. Each setup step can be confirmed with `signature: null`, and the Account's status is then `held`: its address takes money at once and it opens on the chain by itself on the first money or the first action. Show a `held` Account exactly like a `ready` one; `openAccount` returns it without prompting. A send is never taken as confirmed without the signature of what it sent.
+- The first action on a held Account finishes the opening inside that request, so it can take a minute. Connect sets no timeout of its own on these requests.
 
 ## Interrupted wallet setup
 
