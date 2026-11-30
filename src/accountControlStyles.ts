@@ -59,6 +59,43 @@ export const ACCOUNT_CONTROL_CSS = ".dx-account-control,.dx-account-panel,.dx-ac
   letter-spacing: -.01em;
 }
 .dx-account-creation .dx-cwp__cta:hover:enabled { filter: brightness(1.045); }
+.dx-account-creation .dx-cwp__choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+.dx-account-creation .dx-cwp__choices .dx-cwp__cta { width: 100%; min-width: 0; }
+.dx-account-creation .dx-cwp__secondary {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  margin: 0;
+  padding: 12px 22px;
+  border: 1px solid #2b1b12;
+  border-radius: 2px;
+  background: #2b1b12;
+  box-shadow: inset 0 1px 0 #ffffff1f, 0 1px 0 #2b1b1226;
+  color: #fff8f1;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -.01em;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 140ms;
+}
+.dx-account-creation .dx-cwp__secondary:hover:enabled { background: #3d2a1f; }
+.dx-account-creation .dx-cwp__secondary:active:enabled,
+.dx-account-creation .dx-cwp__cta:active:enabled { transform: translateY(1px); }
+.dx-account-creation .dx-cwp__choices + .dx-cwp__hint { margin-top: 8px; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .dx-account-creation .dx-cwp__secondary { transition: none; }
+  .dx-account-creation .dx-cwp__secondary:active:enabled,
+  .dx-account-creation .dx-cwp__cta:active:enabled { transform: none; }
+}
 .dx-account-creation .dx-cwp__hint,
 .dx-account-creation .dx-cwp__status,
 .dx-account-creation .dx-cwp__hosted {

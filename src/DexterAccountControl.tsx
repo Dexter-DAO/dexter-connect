@@ -199,6 +199,12 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
               <h2 id={`${id}-title`} tabIndex={-1} ref={welcomeTitle}>Welcome to Dexter</h2>
               <p className="dx-welcome-intro">Use your account across the apps you connect. You choose what your agents can do.</p>
               <CreateWalletPanel agentDelegation="deferred" terminology="account" showName="on-request" withMark={false}
+                secondaryAction={{
+                  label: 'Sign in',
+                  disabled: busy,
+                  onClick: () => { setCreateOpen(false); void run(credentialEntry ? 'credential' : 'connect'); },
+                }}
+                passkeyHintText="Either way, your device asks for a passkey."
                 onCredentialCreated={credentialEntry ? result => {
                   credentialEntry.accept(result); setCreateOpen(false); dismiss();
                 } : undefined}
@@ -208,7 +214,6 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
                   setError('Sign in with the passkey you created to finish setting up your account.');
                 } : undefined}
                 onCreated={(result) => { setCreatedHandle(result.handle); setCreateOpen(false); }}/>
-              <button type="button" className="dx-welcome-link" onClick={() => setCreateOpen(false)}>Sign in instead</button>
             </div>
             <footer className="dx-welcome-terms">By creating an account, you agree to the{' '}
               <a href="https://dexter.cash/terms" target="_blank" rel="noreferrer">Terms of Service</a> and acknowledge the{' '}

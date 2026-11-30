@@ -6,7 +6,7 @@
 // dispatcher instead. It pins the API and transport, checks the browser origin,
 // and preserves provisional Wallet results for an off-origin opener.
 
-import { createWallet, type CreateWalletResult } from './enroll';
+import { DEXTER_WALLET_CLOSED_CODE, DEXTER_WALLET_CLOSED_MESSAGE, type CreateWalletResult } from './enroll';
 import { recoverWallet } from './recover';
 import {
   runHostedMissingVaultRecoveryProof as runMissingVaultRecoveryProof,
@@ -172,17 +172,8 @@ export async function runHostedCeremony(
         request.onPhase,
       ));
     case 'create':
-      return (await createWallet({
-        apiBase: DEXTER_API_BASE,
-        transport: 'inline',
-        ...persistence,
-        ...(request.name !== undefined ? { name: request.name } : {}),
-        ...(request.spendPolicy !== undefined ? { spendPolicy: request.spendPolicy } : {}),
-        ...(request.agentDelegation !== undefined
-          ? { agentDelegation: request.agentDelegation }
-          : {}),
-        ...(request.onPhase !== undefined ? { onPhase: request.onPhase } : {}),
-      }));
+      // Wallet creation is closed; the hosted page offers Account sign-up instead.
+      throw new ConnectError(DEXTER_WALLET_CLOSED_CODE, DEXTER_WALLET_CLOSED_MESSAGE);
     case 'recover':
       return (await recoverWallet({
         apiBase: DEXTER_API_BASE,
