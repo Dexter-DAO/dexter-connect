@@ -281,6 +281,17 @@ function bearer(identity: AccountIdentityResult): string {
   return session.accessToken;
 }
 
+function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new ConnectError('user_cancelled'));
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new ConnectError('user_cancelled'));
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then(value => { signal.removeEventListener('abort', stop); resolve(value); },
+      cause => { signal.removeEventListener('abort', stop); reject(cause); });
+  });
+}
+
 function cancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ConnectError('user_cancelled');
 }
@@ -596,7 +607,8 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
-        try { await config.confirmStep({ ...view, phase: 'ready' }); }
+        // Waiting for the person's tap ends when the page lets go, so the next approval isn't locked out.
+        try { await untilAborted(config.confirmStep({ ...view, phase: 'ready' }), config.signal); }
         catch { throw new ConnectError('user_cancelled'); }
         cancelled(config.signal);
       }

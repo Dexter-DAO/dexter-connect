@@ -555,6 +555,20 @@ describe('agent connections', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('lets the next approval start when the page drops one that waits for a tap', async () => {
+    const controller = new AbortController();
+    replies.push(json(grantStep()));
+    const first = grantConnection({ identity, request: review, signal: controller.signal, confirmStep: () => new Promise<void>(() => {}) });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ code: 'user_cancelled' });
+    replies.push(json(grantStep()), json({
+      operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1',
+      redirectUrl: 'https://chatgpt.com/cb?code=abc',
+    }));
+    expect(await grantConnection({ identity, request: review })).toMatchObject({ connectionId: 'conn_1' });
+  });
+
   it('leaves a grant unsettled when its reply is lost and the record still says sending', async () => {
     replies.push(json(grantStep()), new TypeError('network'), new TypeError('network'),
       json({ operationId: 'op_grant-permission', flow: 'connection', step: 'grant-permission', status: 'sending', signature: null, next: null }));
