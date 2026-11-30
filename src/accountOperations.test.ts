@@ -219,13 +219,40 @@ describe('sending', () => {
   const details = { ...send, symbol: 'USDC', decimals: 6 };
 
   it('approves once and returns the signature', async () => {
-    replies.push(json(prepared('send', { details })), json({ status: 'confirmed', signature: 'sig9' }));
+    replies.push(json(prepared('approve-send', { details })), json({ status: 'confirmed', signature: 'sig9', next: null }));
     expect(await sendFromAccount({ identity, send })).toEqual({ signatures: ['sig9'] });
     expect(calls[0].body).toEqual(send);
   });
 
+  it('sets a token up first when the API asks, then approves the send', async () => {
+    replies.push(
+      json(prepared('prepare-token', { stepsRemaining: 2, details: { mint: MINT, symbol: 'USDC', decimals: 6 } })),
+      json({ status: 'confirmed', signature: 'sig8', next: 'approve-send' }),
+      json(prepared('approve-send', { details })),
+      json({ status: 'confirmed', signature: 'sig9', next: null }),
+    );
+    const steps: string[] = [];
+    const result = await sendFromAccount({ identity, send, onStep: view => { if (view.phase === 'passkey') steps.push(view.step); } });
+    expect(result.signatures).toEqual(['sig8', 'sig9']);
+    expect(steps).toEqual(['prepare-token', 'approve-send']);
+  });
+
+  it('refuses a token setup for another token, or one that names an amount', async () => {
+    replies.push(json(prepared('prepare-token', { details: { mint: WALLET, symbol: 'X', decimals: 6 } })));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    replies.push(json(prepared('prepare-token', { details })));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('refuses a send step that carries no details', async () => {
+    replies.push(json(prepared('approve-send')));
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
   it('refuses to prompt when the API prepared something else', async () => {
-    replies.push(json(prepared('send', { details: { ...details, amount: '9900000' } })));
+    replies.push(json(prepared('approve-send', { details: { ...details, amount: '9900000' } })));
     await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });

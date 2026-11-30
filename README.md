@@ -82,7 +82,7 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - `onStep` receives each step with its phase: `preparing`, `ready`, `passkey`, `sending`, `confirmed`. Word the steps you know from `step`; show `summary` for one you don't.
 - Pass `confirmStep` to hold each prepared step until the owner taps, and resolve it inside the tap handler. Browsers that want a user gesture for a passkey prompt need this when a flow has more than one approval.
 - Amounts are smallest-unit strings. `parseAccountAmount` and `formatAccountAmount` convert with a token's `decimals`.
-- Before a send prompt, the prepared `details` must equal what was asked, or the call fails with `account_operation_mismatch`.
+- A send is the step `approve-send`. The first send of a token is preceded by `prepare-token`, a one-time setup with its own approval. Before either prompt the prepared `details` must match what was asked (the token for setup; the token, amount and recipient for the send), or the call fails with `account_operation_mismatch`.
 - Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.
 - A lost reply to `complete` is repeated once with the same operation; the API answers a repeat with the first result. `openAccount` can be called again after any interruption.
 

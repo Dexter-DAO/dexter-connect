@@ -50,13 +50,17 @@ export interface AccountSendRequest {
   readonly to: string;
 }
 
-/** What the API actually prepared for a send. Shown to the owner before the prompt. */
+/**
+ * What the API actually prepared. Shown to the owner before the prompt.
+ * `approve-send` carries the amount and recipient; `prepare-token`, the
+ * one-time setup of a token for sending, carries the token only.
+ */
 export interface AccountOperationDetails {
   readonly mint: string;
   readonly symbol: string | null;
   readonly decimals: number;
-  readonly amount: string;
-  readonly to: string;
+  readonly amount: string | null;
+  readonly to: string | null;
 }
 
 export type AccountStepPhase = 'preparing' | 'ready' | 'passkey' | 'sending' | 'confirmed';
@@ -188,13 +192,16 @@ function accountFrom(value: unknown): DexterAccount | null {
 
 function detailsFrom(value: unknown): AccountOperationDetails | null {
   if (value === undefined || value === null) return null;
-  if (!record(value) || !(value.mint === 'SOL' || address(value.mint)) || !units(value.amount) ||
-      !address(value.to) || typeof value.decimals !== 'number' || !Number.isInteger(value.decimals) ||
+  const absent = (field: unknown) => field === undefined || field === null;
+  if (!record(value) || !(value.mint === 'SOL' || address(value.mint)) ||
+      !(absent(value.amount) || units(value.amount)) || !(absent(value.to) || address(value.to)) ||
+      typeof value.decimals !== 'number' || !Number.isInteger(value.decimals) ||
       value.decimals < 0 || value.decimals > 18 ||
       (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
   return Object.freeze({
     mint: value.mint as string, symbol: (value.symbol as string | null | undefined) ?? null,
-    decimals: value.decimals, amount: value.amount, to: value.to,
+    decimals: value.decimals, amount: (value.amount as string | null | undefined) ?? null,
+    to: (value.to as string | null | undefined) ?? null,
   });
 }
 
@@ -264,7 +271,7 @@ async function complete(config: AccountOperationConfig, flow: Flow, body: unknow
 }
 
 async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown,
-  check?: (details: AccountOperationDetails | null) => void): Promise<AccountFlowResult> {
+  check?: (step: string, details: AccountOperationDetails | null) => void): Promise<AccountFlowResult> {
   assertApprovalContext();
   if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
   approvalInProgress = true;
@@ -273,7 +280,7 @@ async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
       const prepared = await prepare(config, flow, body);
-      check?.(prepared.details);
+      check?.(prepared.step, prepared.details);
       const view = {
         step: prepared.step, summary: prepared.summary, stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, signature: null,
@@ -366,7 +373,11 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   return account;
 }
 
-/** Send from the Account wallet. The owner approves one exact amount and recipient. */
+/**
+ * Send from the Account wallet. The owner approves one exact amount and
+ * recipient (`approve-send`). The first send of a token is preceded by its
+ * one-time setup (`prepare-token`), which is its own approval.
+ */
 export async function sendFromAccount(config: AccountOperationConfig & {
   readonly send: AccountSendRequest;
 }): Promise<AccountFlowResult> {
@@ -376,9 +387,12 @@ export async function sendFromAccount(config: AccountOperationConfig & {
     throw new ConnectError('invalid_account_send');
   }
   const request = { mint: send.mint, amount: send.amount, to: send.to };
-  return runFlow(config, 'send', request, details => {
-    // The owner is about to approve what the API prepared. It must be what was asked.
-    if (!details || details.mint !== request.mint || details.amount !== request.amount || details.to !== request.to) {
+  return runFlow(config, 'send', request, (step, details) => {
+    // The owner is about to approve what the API prepared. It must be what was asked:
+    // the same token for its one-time setup, and the exact amount and recipient for the send.
+    const sameToken = details !== null && details.mint === request.mint;
+    if (step === 'prepare-token' ? !sameToken || details.amount !== null || details.to !== null
+      : !sameToken || details.amount !== request.amount || details.to !== request.to) {
       throw new ConnectError('account_operation_mismatch');
     }
   });
