@@ -1,0 +1,394 @@
+// Dexter Account operations: the one approval step every surface uses.
+//
+// The API prepares one exact on-chain operation and returns a 32-byte
+// challenge. The owner approves it with the passkey their Account session is
+// bound to, and the API sends the transaction. This module never talks to a
+// chain and never decides how many approvals a flow takes: it follows the
+// API's `next` until the API says the flow is finished.
+
+import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
+import type { AccountIdentityResult } from './accountIdentity';
+import { base64urlToBytes, bytesToBase64url } from './base64';
+import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
+import { ConnectError } from './types';
+
+export const ACCOUNT_API_PATH = '/api/account/v1';
+
+/** A flow may not ask for more approvals than this in one run. */
+const MAX_STEPS = 8;
+/** `prepare` waits for the chain itself; these are extra tries after it gives up. */
+const NOT_READY_RETRIES = 2;
+
+export interface DexterAccount {
+  readonly principal: string;
+  readonly wallet: string | null;
+  readonly status: 'ready' | 'setting-up';
+  readonly nextStep: string | null;
+}
+
+export interface AccountTokenBalance {
+  readonly mint: string;
+  readonly symbol: string | null;
+  readonly decimals: number;
+  /** Smallest unit, as a decimal string. */
+  readonly amount: string;
+}
+
+export interface AccountBalances {
+  readonly wallet: string;
+  readonly sol: { readonly lamports: string };
+  readonly tokens: readonly AccountTokenBalance[];
+  readonly slot: number;
+  readonly commitment: string;
+}
+
+export interface AccountSendRequest {
+  /** A mint address, or `SOL`. */
+  readonly mint: string;
+  /** Smallest unit, as a decimal string. */
+  readonly amount: string;
+  readonly to: string;
+}
+
+/** What the API actually prepared for a send. Shown to the owner before the prompt. */
+export interface AccountOperationDetails {
+  readonly mint: string;
+  readonly symbol: string | null;
+  readonly decimals: number;
+  readonly amount: string;
+  readonly to: string;
+}
+
+export type AccountStepPhase = 'preparing' | 'passkey' | 'sending' | 'confirmed';
+
+/** One approval, as the page should show it. */
+export interface AccountStepView {
+  /** The API's name for the step. The page words the steps it knows. */
+  readonly step: string;
+  /** The API's wording, for a step the page does not know yet. */
+  readonly summary: string;
+  readonly stepsRemaining: number | null;
+  readonly details: AccountOperationDetails | null;
+  readonly phase: AccountStepPhase;
+  /** Set once the step is confirmed. */
+  readonly signature: string | null;
+}
+
+export interface AccountOperationConfig {
+  /** The Account session from `enrollAccountIdentity` or `signInAccountIdentity`. */
+  readonly identity: AccountIdentityResult;
+  readonly onStep?: (view: AccountStepView) => void;
+  readonly signal?: AbortSignal;
+}
+
+export interface AccountFlowResult {
+  /** Transaction signatures, one per approved step, in order. */
+  readonly signatures: readonly string[];
+}
+
+interface PreparedStep {
+  readonly operationId: string;
+  readonly step: string;
+  readonly summary: string;
+  readonly stepsRemaining: number | null;
+  readonly details: AccountOperationDetails | null;
+  readonly publicKey: {
+    readonly challenge: string;
+    readonly rpId: typeof DEXTER_RP_ID;
+    readonly allowCredentials: readonly [{ readonly type: 'public-key'; readonly id: string }];
+    readonly userVerification: 'required';
+    readonly timeout: number;
+  };
+}
+
+type Flow = 'setup' | 'send';
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const text = (value: unknown, max = 200): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= max;
+const address = (value: unknown): value is string =>
+  typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+const units = (value: unknown): value is string =>
+  typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value);
+
+function malformed(): never {
+  throw new ConnectError('account_response_malformed');
+}
+
+function bearer(identity: AccountIdentityResult): string {
+  const session = identity?.session;
+  if (!session || session.tokenType !== 'Bearer' || !text(session.accessToken, 8192)) {
+    throw new ConnectError('account_session_required');
+  }
+  if (session.expiresAt * 1000 <= Date.now()) throw new ConnectError('account_session_expired');
+  return session.accessToken;
+}
+
+function cancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ConnectError('user_cancelled');
+}
+
+async function call(identity: AccountIdentityResult, method: 'GET' | 'POST', path: string,
+  body: unknown, uncertain: boolean, signal?: AbortSignal): Promise<unknown> {
+  const token = bearer(identity);
+  let response: Response;
+  try {
+    response = await fetch(`${DEXTER_API_BASE}${ACCOUNT_API_PATH}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/json', Authorization: `Bearer ${token}`,
+        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+      credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
+    });
+  } catch {
+    cancelled(signal);
+    // A lost reply to `complete` does not say whether the transaction went out.
+    throw new ConnectError(uncertain ? 'account_operation_uncertain' : 'account_unavailable');
+  }
+  let parsed: unknown;
+  try { parsed = await response.json(); }
+  catch {
+    throw new ConnectError(response.ok
+      ? (uncertain ? 'account_operation_uncertain' : 'account_response_malformed')
+      : `http_${response.status}`);
+  }
+  if (!response.ok) {
+    const code = record(parsed) && text(parsed.error, 80) ? parsed.error : `http_${response.status}`;
+    const message = record(parsed) && text(parsed.message, 400) ? parsed.message : undefined;
+    throw new ConnectError(code, message);
+  }
+  return parsed;
+}
+
+function accountFrom(value: unknown): DexterAccount | null {
+  if (!record(value) || !('account' in value)) malformed();
+  const account = value.account;
+  if (account === null) return null;
+  if (!record(account) || !address(account.principal) ||
+      (account.wallet !== null && account.wallet !== undefined && !address(account.wallet)) ||
+      (account.status !== 'ready' && account.status !== 'setting-up') ||
+      (account.nextStep !== null && account.nextStep !== undefined && !text(account.nextStep, 80))) malformed();
+  return Object.freeze({
+    principal: account.principal, wallet: (account.wallet as string | null | undefined) ?? null,
+    status: account.status, nextStep: (account.nextStep as string | null | undefined) ?? null,
+  });
+}
+
+function detailsFrom(value: unknown): AccountOperationDetails | null {
+  if (value === undefined || value === null) return null;
+  if (!record(value) || !(value.mint === 'SOL' || address(value.mint)) || !units(value.amount) ||
+      !address(value.to) || typeof value.decimals !== 'number' || !Number.isInteger(value.decimals) ||
+      value.decimals < 0 || value.decimals > 18 ||
+      (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
+  return Object.freeze({
+    mint: value.mint as string, symbol: (value.symbol as string | null | undefined) ?? null,
+    decimals: value.decimals, amount: value.amount, to: value.to,
+  });
+}
+
+function preparedFrom(value: unknown, identity: AccountIdentityResult): PreparedStep {
+  if (!record(value) || !text(value.operationId) || !text(value.step, 80) ||
+      typeof value.summary !== 'string' || value.summary.length > 300 || !record(value.publicKey)) malformed();
+  const options = value.publicKey;
+  let challenge: Uint8Array;
+  try { challenge = base64urlToBytes(String(options.challenge)); } catch { malformed(); }
+  const allowed = options.allowCredentials;
+  // The approval must be the session's own passkey, for this site, with user
+  // verification. Anything else would not be accepted on chain, so refuse it
+  // before the owner is prompted.
+  if (challenge.length !== 32 || bytesToBase64url(challenge) !== options.challenge ||
+      options.rpId !== DEXTER_RP_ID || options.userVerification !== 'required' ||
+      !Array.isArray(allowed) || allowed.length !== 1 || !record(allowed[0]) ||
+      allowed[0].type !== 'public-key' || allowed[0].id !== identity.credential.credentialId) {
+    throw new ConnectError('account_challenge_refused');
+  }
+  const timeout = typeof options.timeout === 'number' && options.timeout >= 10_000 && options.timeout <= 600_000
+    ? options.timeout : 120_000;
+  const remaining = value.stepsRemaining;
+  return Object.freeze({
+    operationId: value.operationId, step: value.step, summary: value.summary,
+    stepsRemaining: typeof remaining === 'number' && Number.isInteger(remaining) && remaining >= 0 ? remaining : null,
+    details: detailsFrom(value.details),
+    publicKey: Object.freeze({
+      challenge: options.challenge as string, rpId: DEXTER_RP_ID,
+      allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
+      userVerification: 'required', timeout,
+    }),
+  });
+}
+
+function assertApprovalContext(): void {
+  if (typeof window === 'undefined' || window.top !== window.self ||
+      window.location.origin !== 'https://dexter.cash') {
+    throw new ConnectError('hosted_ceremony_origin_required');
+  }
+  if (!browserSupportsWebAuthn()) throw new ConnectError('webauthn_unsupported');
+}
+
+let approvalInProgress = false;
+
+async function prepare(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<PreparedStep> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return preparedFrom(await call(config.identity, 'POST', `/${flow}/prepare`, body, false, config.signal),
+        config.identity);
+    } catch (cause) {
+      if (!(cause instanceof ConnectError) || cause.code !== 'chain_not_ready' || attempt >= NOT_READY_RETRIES) throw cause;
+      cancelled(config.signal);
+    }
+  }
+}
+
+async function complete(config: AccountOperationConfig, flow: Flow, body: unknown): Promise<unknown> {
+  try {
+    return await call(config.identity, 'POST', `/${flow}/complete`, body, true, config.signal);
+  } catch (cause) {
+    if (!(cause instanceof ConnectError) || cause.code !== 'account_operation_uncertain') throw cause;
+    cancelled(config.signal);
+    // The API stores each operation's result and answers a repeat with the
+    // first result, so asking once more cannot send the transaction twice.
+    return call(config.identity, 'POST', `/${flow}/complete`, body, true, config.signal);
+  }
+}
+
+async function runFlow(config: AccountOperationConfig, flow: Flow, body: unknown,
+  check?: (details: AccountOperationDetails | null) => void): Promise<AccountFlowResult> {
+  assertApprovalContext();
+  if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
+  approvalInProgress = true;
+  const signatures: string[] = [];
+  try {
+    for (let count = 0; count < MAX_STEPS; count += 1) {
+      cancelled(config.signal);
+      const prepared = await prepare(config, flow, body);
+      check?.(prepared.details);
+      const view = {
+        step: prepared.step, summary: prepared.summary, stepsRemaining: prepared.stepsRemaining,
+        details: prepared.details, signature: null,
+      };
+      config.onStep?.({ ...view, phase: 'passkey' });
+      let credential;
+      try { credential = await startAuthentication({ optionsJSON: { ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials] } }); }
+      catch (cause) {
+        throw new ConnectError(cause instanceof Error &&
+          (cause.name === 'NotAllowedError' || cause.name === 'AbortError') ? 'user_cancelled' : 'webauthn_failed');
+      }
+      if (credential.id !== config.identity.credential.credentialId) {
+        throw new ConnectError('account_credential_mismatch');
+      }
+      cancelled(config.signal);
+      config.onStep?.({ ...view, phase: 'sending' });
+      const result = await complete(config, flow, {
+        operationId: prepared.operationId,
+        assertion: {
+          credentialId: credential.id,
+          authenticatorData: credential.response.authenticatorData,
+          clientDataJSON: credential.response.clientDataJSON,
+          signature: credential.response.signature,
+          userHandle: credential.response.userHandle ?? null,
+        },
+      });
+      if (!record(result) || result.status !== 'confirmed' || !text(result.signature)) malformed();
+      signatures.push(result.signature);
+      config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
+      const next = result.next;
+      if (next === null || next === undefined) return Object.freeze({ signatures: Object.freeze(signatures) });
+      if (!text(next, 80)) malformed();
+      config.onStep?.({
+        step: next, summary: '', stepsRemaining: null, details: null, signature: null, phase: 'preparing',
+      });
+    }
+    throw new ConnectError('account_flow_too_long');
+  } finally {
+    approvalInProgress = false;
+  }
+}
+
+/** Read the signed-in owner's Account, or `null` when none is open yet. */
+export async function getAccount(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<DexterAccount | null> {
+  return accountFrom(await call(config.identity, 'GET', '/me', undefined, false, config.signal));
+}
+
+/** Read the Account wallet's balances. Amounts are smallest-unit strings. */
+export async function getAccountBalances(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<AccountBalances> {
+  const value = await call(config.identity, 'GET', '/balances', undefined, false, config.signal);
+  if (!record(value) || !address(value.wallet) || !record(value.sol) || !units(value.sol.lamports) ||
+      !Array.isArray(value.tokens) || typeof value.slot !== 'number' || typeof value.commitment !== 'string') malformed();
+  const tokens = value.tokens.map((token: unknown) => {
+    if (!record(token) || !address(token.mint) || !units(token.amount) ||
+        typeof token.decimals !== 'number' || !Number.isInteger(token.decimals) ||
+        token.decimals < 0 || token.decimals > 18 ||
+        (token.symbol !== null && token.symbol !== undefined && !text(token.symbol, 20))) malformed();
+    return Object.freeze({
+      mint: token.mint, symbol: (token.symbol as string | null | undefined) ?? null,
+      decimals: token.decimals, amount: token.amount,
+    });
+  });
+  return Object.freeze({
+    wallet: value.wallet, sol: Object.freeze({ lamports: value.sol.lamports }),
+    tokens: Object.freeze(tokens), slot: value.slot, commitment: value.commitment,
+  });
+}
+
+/**
+ * Open the owner's Account, or finish opening it. Each step the API asks for
+ * is one passkey approval; the API decides how many there are. Resolves with
+ * the Account once it is ready. Safe to call again after an interruption.
+ */
+export async function openAccount(config: AccountOperationConfig): Promise<DexterAccount> {
+  const existing = await getAccount(config);
+  if (existing?.status === 'ready') return existing;
+  config.onStep?.({
+    step: existing?.nextStep ?? 'create-account', summary: '', stepsRemaining: null, details: null,
+    signature: null, phase: 'preparing',
+  });
+  await runFlow(config, 'setup', {});
+  const account = await getAccount(config);
+  if (!account) malformed();
+  return account;
+}
+
+/** Send from the Account wallet. The owner approves one exact amount and recipient. */
+export async function sendFromAccount(config: AccountOperationConfig & {
+  readonly send: AccountSendRequest;
+}): Promise<AccountFlowResult> {
+  const { send } = config;
+  if (!record(send) || !(send.mint === 'SOL' || address(send.mint)) || !units(send.amount) ||
+      send.amount === '0' || !address(send.to)) {
+    throw new ConnectError('invalid_account_send');
+  }
+  const request = { mint: send.mint, amount: send.amount, to: send.to };
+  return runFlow(config, 'send', request, details => {
+    // The owner is about to approve what the API prepared. It must be what was asked.
+    if (!details || details.mint !== request.mint || details.amount !== request.amount || details.to !== request.to) {
+      throw new ConnectError('account_operation_mismatch');
+    }
+  });
+}
+
+/** Turn a smallest-unit amount into a plain decimal string, without rounding. */
+export function formatAccountAmount(amount: string, decimals: number): string {
+  if (!units(amount) || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new ConnectError('invalid_account_amount');
+  }
+  if (decimals === 0) return amount;
+  const padded = amount.padStart(decimals + 1, '0');
+  const fraction = padded.slice(-decimals).replace(/0+$/, '');
+  return fraction ? `${padded.slice(0, -decimals)}.${fraction}` : padded.slice(0, -decimals);
+}
+
+/** Turn what a person typed ("2.5") into a smallest-unit string, or `null` if it is not an amount. */
+export function parseAccountAmount(input: string, decimals: number): string | null {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
+  const match = /^([0-9]{0,20})(?:\.([0-9]*))?$/.exec(typeof input === 'string' ? input.trim() : '');
+  if (!match || (match[1] === '' && !match[2])) return null;
+  const fraction = match[2] ?? '';
+  if (fraction.length > decimals) return null;
+  const value = BigInt(`${match[1] || '0'}${fraction.padEnd(decimals, '0')}`);
+  return value > 0n && value < (1n << 64n) ? value.toString() : null;
+}

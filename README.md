@@ -62,6 +62,29 @@ returns only the ordinary identity result to the requesting app.
 These exports need the matching API identity profile and hosted page. Source
 checks do not establish package publication or production availability.
 
+## Dexter Account operations (unreleased)
+
+An Account session opens and uses a Dexter Account through one approval step.
+The API prepares one exact operation, the owner approves it with the passkey
+the session is bound to, and the API sends the transaction. The page never
+talks to a chain.
+
+```ts
+import { getAccount, getAccountBalances, openAccount, sendFromAccount } from '@dexterai/connect';
+
+const account = await openAccount({ identity, onStep: view => render(view) });
+const balances = await getAccountBalances({ identity });
+await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
+```
+
+- `identity` is the result of `enrollAccountIdentity` or `signInAccountIdentity`. Its token is the only credential sent.
+- A flow follows the API's `next` step until the API returns none. Don't write the number of approvals into a page.
+- `onStep` receives each step with its phase: `preparing`, `passkey`, `sending`, `confirmed`. Word the steps you know from `step`; show `summary` for one you don't.
+- Amounts are smallest-unit strings. `parseAccountAmount` and `formatAccountAmount` convert with a token's `decimals`.
+- Before a send prompt, the prepared `details` must equal what was asked, or the call fails with `account_operation_mismatch`.
+- Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.
+- A lost reply to `complete` is repeated once with the same operation; the API answers a repeat with the first result. `openAccount` can be called again after any interruption.
+
 ## Interrupted wallet setup
 
 `createWallet()` retains the original passkey when setup is interrupted. Calling
