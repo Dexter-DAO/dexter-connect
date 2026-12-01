@@ -77,7 +77,7 @@ describe('account portfolio read from the Dexter Account', () => {
 });
 
 describe('summarizing Account balances', () => {
-  const summarize = (value: ReturnType<typeof balances>) => summarizeAccountBalances(value as AccountBalances);
+  const summarize = (value: ReturnType<typeof balances>) => summarizeAccountBalances(value as unknown as AccountBalances);
 
   it('shows an empty Account as an actual zero', () => {
     expect(summarize(balances([]))).toMatchObject({ amount: '$0.00', partial: false });
