@@ -136,6 +136,10 @@ await closeTab({ identity, tabId, confirmStep, onStep });
 - `canClose` is true only for an open Tab whose API says it can be closed.
 - `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`. A `sending` answer is followed on `/operations/:id`, as for connections.
 
+### Token names
+
+Every amount, balance and send detail carries the token's `name` (from its on-chain metadata) and `verified` (Jupiter's verified list or Dexter's listed tokens). Missing fields read as unverified. `tokenLabel(token)` gives the words: a verified token by its name, and the page adds a tick. Otherwise it gives the name, or "an unnamed token", and the page marks it "· unverified" in calm text, not a warning. The mint never goes in the sentence; show it behind a tap.
+
 ## Deprecated Wallet and Vault functions
 
 These still call the old Vault or Wallet routes. They stay exported only until

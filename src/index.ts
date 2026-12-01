@@ -82,6 +82,7 @@ export {
   approveConnectionPayment,
   declineConnectionPayment,
   listTabs,
+  tokenLabel,
   closeTab,
   openAccount,
   sendFromAccount,

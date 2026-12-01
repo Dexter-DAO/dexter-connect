@@ -60,6 +60,10 @@ export interface AccountOverview {
 export interface AccountTokenBalance {
   readonly mint: string;
   readonly symbol: string | null;
+  /** The token's own name from its on-chain metadata, as the kit read it; `null` when it has none. */
+  readonly name: string | null;
+  /** On Jupiter's verified list or Dexter's listed tokens. Only then may a page tick the name. */
+  readonly verified: boolean;
   readonly decimals: number;
   /** Smallest unit, as a decimal string. */
   readonly amount: string;
@@ -89,6 +93,10 @@ export interface AccountSendRequest {
 export interface AccountOperationDetails {
   readonly mint: string;
   readonly symbol: string | null;
+  /** The token's own name from its on-chain metadata, as the kit read it; `null` when it has none. */
+  readonly name: string | null;
+  /** On Jupiter's verified list or Dexter's listed tokens. Only then may a page tick the name. */
+  readonly verified: boolean;
   readonly decimals: number;
   readonly amount: string | null;
   readonly to: string | null;
@@ -105,6 +113,10 @@ export interface AccountAmount {
   readonly mint: string;
   readonly decimals: number;
   readonly symbol: string | null;
+  /** The token's own name from its on-chain metadata, as the kit read it; `null` when it has none. */
+  readonly name: string | null;
+  /** On Jupiter's verified list or Dexter's listed tokens. Only then may a page tick the name. */
+  readonly verified: boolean;
 }
 
 /**
@@ -356,7 +368,7 @@ function detailsFrom(value: unknown): AccountOperationDetails | null {
       value.decimals < 0 || value.decimals > 18 ||
       (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
   return Object.freeze({
-    mint: value.mint as string, symbol: (value.symbol as string | null | undefined) ?? null,
+    mint: value.mint as string, symbol: (value.symbol as string | null | undefined) ?? null, ...namingFrom(value),
     decimals: value.decimals, amount: (value.amount as string | null | undefined) ?? null,
     to: (value.to as string | null | undefined) ?? null,
   });
@@ -368,12 +380,28 @@ const isFlowName = (value: unknown): value is AccountFlowName =>
 const connectionKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
+/** A token's name and whether Dexter vouches for it. Missing fields read as unverified. */
+function namingFrom(value: Record<string, unknown>): { name: string | null; verified: boolean } {
+  return { name: text(value.name, 64) ? value.name.trim() || null : null, verified: value.verified === true };
+}
+
+/**
+ * How a page names a token, per CREDIT SEAT 2's ruling: a verified token by
+ * its name (the page adds a tick); otherwise the name, or "an unnamed token",
+ * which the page marks unverified. The mint is never part of the sentence.
+ */
+export function tokenLabel(token: { readonly name: string | null; readonly symbol: string | null; readonly verified: boolean }):
+  { readonly text: string; readonly verified: boolean } {
+  const name = token.name ?? token.symbol;
+  return { text: name ?? 'an unnamed token', verified: token.verified && name !== null };
+}
+
 function amountFrom(value: unknown): AccountAmount {
   if (!record(value) || !units(value.amount) || !address(value.mint) || typeof value.decimals !== 'number' ||
       !Number.isInteger(value.decimals) || value.decimals < 0 || value.decimals > 18 ||
       (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
   return Object.freeze({ amount: value.amount, mint: value.mint, decimals: value.decimals,
-    symbol: (value.symbol as string | null | undefined) ?? null });
+    symbol: (value.symbol as string | null | undefined) ?? null, ...namingFrom(value) });
 }
 
 function limitsFrom(value: unknown): AccountConnectionLimits {
@@ -713,7 +741,7 @@ export async function getAccountBalances(config: Pick<AccountOperationConfig, 'i
         token.decimals < 0 || token.decimals > 18 ||
         (token.symbol !== null && token.symbol !== undefined && !text(token.symbol, 20))) malformed();
     return Object.freeze({
-      mint: token.mint, symbol: (token.symbol as string | null | undefined) ?? null,
+      mint: token.mint, symbol: (token.symbol as string | null | undefined) ?? null, ...namingFrom(token),
       decimals: token.decimals, amount: token.amount,
     });
   });

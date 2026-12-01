@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, tokenLabel, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
   openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
@@ -114,7 +114,7 @@ describe('reading the Account', () => {
       tokens: [{ mint: MINT, symbol: 'USDC', decimals: 6, amount: '2500000' }],
     }));
     const balances = await getAccountBalances({ identity });
-    expect(balances.tokens[0]).toEqual({ mint: MINT, symbol: 'USDC', decimals: 6, amount: '2500000' });
+    expect(balances.tokens[0]).toEqual({ mint: MINT, symbol: 'USDC', name: null, verified: false, decimals: 6, amount: '2500000' });
   });
 });
 
@@ -418,7 +418,7 @@ describe('amounts', () => {
 });
 
 describe('agent connections', () => {
-  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC' });
+  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC', name: 'USD Coin', verified: true });
   const total = (amount: string, remaining: string | null = null) =>
     ({ kind: 'total' as const, total: usdc(amount), remaining: remaining ? usdc(remaining) : null });
   const limits = { perPayment: usdc('50000000'), budget: total('500000000'), endsAt: null };
@@ -620,7 +620,7 @@ describe('agent connections', () => {
 });
 
 describe('tabs', () => {
-  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC' });
+  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC', name: 'USD Coin', verified: true });
   const TAB = '7xTabAddressBase58aaaaaaaaaaaaaaaaaaaaa';
   const seller = { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET };
   const open = { tabId: TAB, seller, cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z',
@@ -654,5 +654,13 @@ describe('tabs', () => {
     await expect(closeTab({ identity, tabId: TAB })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
     await expect(closeTab({ identity, tabId: '../me' })).rejects.toMatchObject({ code: 'invalid_tab' });
+  });
+});
+
+describe('token names', () => {
+  it('names a verified token, and leaves anything else to be marked unverified', () => {
+    expect(tokenLabel({ name: 'USD Coin', symbol: 'USDC', verified: true })).toEqual({ text: 'USD Coin', verified: true });
+    expect(tokenLabel({ name: 'BONK2', symbol: null, verified: false })).toEqual({ text: 'BONK2', verified: false });
+    expect(tokenLabel({ name: null, symbol: null, verified: true })).toEqual({ text: 'an unnamed token', verified: false });
   });
 });

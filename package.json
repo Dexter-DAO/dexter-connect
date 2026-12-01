@@ -1,6 +1,6 @@
 {
   "name": "@dexterai/connect",
-  "version": "0.40.0",
+  "version": "0.40.1",
   "description": "Connect apps and agents to a self-custodial Dexter Account with passkey identity, owner-approved agent connections, hosted signing, and verifiable sessions.",
   "repository": {
     "type": "git",
