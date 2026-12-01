@@ -81,6 +81,8 @@ export {
   getConnectionApproval,
   approveConnectionPayment,
   declineConnectionPayment,
+  listTabs,
+  closeTab,
   openAccount,
   sendFromAccount,
   formatAccountAmount,
@@ -111,6 +113,9 @@ export type {
   AccountConnectionTerms,
   AccountConnectionBudget,
   AccountConnectionApproval,
+  AccountTab,
+  AccountTabSeller,
+  AccountTabCloseDetails,
 } from './accountOperations';
 export {
   WALLET_ACCOUNT_BINDING_PATH,

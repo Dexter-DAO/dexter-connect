@@ -123,6 +123,19 @@ await declineConnectionPayment({ identity, connectionId, approvalId });
 - Over a limit: an approval is `payment` (this payment is over the per-payment limit) or `budget` (it would go past the budget, and `newBudget` is the API's proposed ceiling). One passkey approves it (`approve-payment` or `raise-budget`). A raise is checked against the owner's `budget` before the prompt.
 - A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
 
+### Tabs
+
+```ts
+import { listTabs, closeTab } from '@dexterai/connect';
+
+const tabs = await listTabs({ identity });       // open, closing and recently ended
+await closeTab({ identity, tabId, confirmStep, onStep });
+```
+
+- A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done, and the unused part then comes back to the Account. Show `closing` with that time.
+- `canClose` is true only for an open Tab whose API says it can be closed.
+- `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`. A `sending` answer is followed on `/operations/:id`, as for connections.
+
 ## Deprecated Wallet and Vault functions
 
 These still call the old Vault or Wallet routes. They stay exported only until

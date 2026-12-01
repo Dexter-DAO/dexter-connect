@@ -97,7 +97,7 @@ export interface AccountOperationDetails {
 export type AccountStepPhase = 'preparing' | 'ready' | 'passkey' | 'sending' | 'confirmed';
 
 /** The operations an Account approval belongs to. */
-export type AccountFlowName = 'setup' | 'send' | 'connection';
+export type AccountFlowName = 'setup' | 'send' | 'connection' | 'tab';
 
 /** An amount in a token's smallest unit, with what it takes to show it. */
 export interface AccountAmount {
@@ -166,6 +166,8 @@ export interface AccountStepView {
   readonly details: AccountOperationDetails | null;
   /** Set for a connection's approval or stop. */
   readonly connection: AccountConnectionDetails | null;
+  /** Set for closing a Tab. */
+  readonly tab: AccountTabCloseDetails | null;
   readonly phase: AccountStepPhase;
   /** Set once the step is confirmed. */
   readonly signature: string | null;
@@ -237,6 +239,7 @@ interface PreparedStep {
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   readonly connection: AccountConnectionDetails | null;
+  readonly tab: AccountTabCloseDetails | null;
   readonly publicKey: {
     readonly challenge: string;
     readonly rpId: typeof DEXTER_RP_ID;
@@ -360,7 +363,7 @@ function detailsFrom(value: unknown): AccountOperationDetails | null {
 }
 
 const isFlowName = (value: unknown): value is AccountFlowName =>
-  value === 'setup' || value === 'send' || value === 'connection';
+  value === 'setup' || value === 'send' || value === 'connection' || value === 'tab';
 
 const connectionKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -468,8 +471,9 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
     operationId: value.operationId, step: value.step, summary: value.summary,
     statement: text(value.statement, 1000) ? value.statement : null,
     stepsRemaining: typeof remaining === 'number' && Number.isInteger(remaining) && remaining >= 0 ? remaining : null,
-    details: flow === 'connection' ? null : detailsFrom(value.details),
+    details: flow === 'connection' || flow === 'tab' ? null : detailsFrom(value.details),
     connection: flow === 'connection' ? connectionDetailsFrom(value.details) : null,
+    tab: flow === 'tab' ? tabCloseFrom(value.details) : null,
     publicKey: Object.freeze({
       challenge: options.challenge as string, rpId: DEXTER_RP_ID,
       allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
@@ -524,7 +528,7 @@ type Confirmed = { signature: string | null; next: string | null; outcome: Reado
 /** The string fields a step's answer carries beyond its signature (a connection's id, state or redirect). */
 function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, string>> {
   const outcome: Record<string, string> = {};
-  for (const key of ['connectionId', 'state', 'redirectUrl'] as const) {
+  for (const key of ['connectionId', 'state', 'redirectUrl', 'tabId', 'closeAt'] as const) {
     if (text(value[key], 2048)) outcome[key] = value[key] as string;
   }
   return Object.freeze(outcome);
@@ -551,7 +555,7 @@ const STILL_SENDING_EVERY_MS = 1_500;
 async function landed(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
   value: unknown): Promise<Confirmed> {
   // A send that answers `sending` stays unsettled at once: its page says so and offers Check again.
-  if (flow !== 'connection' || !record(value) || value.status !== 'sending') return confirmedFrom(value, flow);
+  if ((flow !== 'connection' && flow !== 'tab') || !record(value) || value.status !== 'sending') return confirmedFrom(value, flow);
   const until = Date.now() + STILL_SENDING_WAIT_MS;
   while (Date.now() < until) {
     await new Promise(resolve => setTimeout(resolve, STILL_SENDING_EVERY_MS));
@@ -587,7 +591,7 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
 }
 
 async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: unknown,
-  check?: (step: string, prepared: { details: AccountOperationDetails | null; connection: AccountConnectionDetails | null }) => void,
+  check?: (step: string, prepared: { details: AccountOperationDetails | null; connection: AccountConnectionDetails | null; tab: AccountTabCloseDetails | null }) => void,
 ): Promise<AccountFlowResult> {
   const { flow } = route;
   assertApprovalContext();
@@ -599,11 +603,11 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       cancelled(config.signal);
       const prepared = await prepare(config, route, body);
       if (prepared === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
-      check?.(prepared.step, { details: prepared.details, connection: prepared.connection });
+      check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab });
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
-        details: prepared.details, connection: prepared.connection, signature: null,
+        details: prepared.details, connection: prepared.connection, tab: prepared.tab, signature: null,
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
@@ -644,7 +648,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       const next = result.next;
       if (next === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: result.outcome });
       config.onStep?.({
-        step: next, summary: '', statement: null, stepsRemaining: null, details: null, connection: null,
+        step: next, summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
         signature: null, phase: 'preparing',
       });
     }
@@ -728,7 +732,7 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   const existing = await getAccount(config);
   if (existing?.status === 'ready' || existing?.status === 'held') return existing;
   config.onStep?.({
-    step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null,
+    step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
     signature: null, phase: 'preparing',
   });
   await runFlow(config, SETUP_ROUTE, {});
@@ -1055,4 +1059,113 @@ export async function declineConnectionPayment(config: Pick<AccountOperationConf
     {}, false, config.signal);
   if (!record(value) || value.state !== 'declined') malformed();
   return Object.freeze({ state: 'declined' as const });
+}
+
+// ---- Tabs ------------------------------------------------------------------
+// The owner's open Tabs with sellers, and closing one. A close takes effect
+// after a grace period: until `closeAt` the seller can still bill work already
+// done, and the unused part then comes back to the Account.
+
+/** A seller the Account has a Tab with. */
+export interface AccountTabSeller {
+  readonly host: string | null;
+  readonly name: string | null;
+  readonly address: string;
+}
+
+/** One of the owner's Tabs. */
+export interface AccountTab {
+  readonly tabId: string;
+  readonly seller: AccountTabSeller;
+  readonly cap: AccountAmount;
+  readonly used: AccountAmount;
+  readonly opensAt: string | null;
+  readonly endsAt: string | null;
+  readonly state: 'open' | 'closing' | 'ended';
+  /** Set while closing: when it was asked for, when it takes effect, and what had been billed then. */
+  readonly close: { readonly requestedAt: string | null; readonly closeAt: string; readonly billedAtRequest: AccountAmount | null } | null;
+  /** Set when an agent connection opened the Tab. */
+  readonly connectionId: string | null;
+  readonly canClose: boolean;
+}
+
+/** What closing a Tab does, as the API prepared it. */
+export interface AccountTabCloseDetails {
+  readonly tabId: string;
+  readonly seller: AccountTabSeller | null;
+  readonly used: AccountAmount | null;
+  readonly returning: AccountAmount | null;
+  readonly closeAt: string | null;
+}
+
+const tabKey = (value: unknown): value is string =>
+  typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+
+function sellerFrom(value: unknown): AccountTabSeller {
+  if (!record(value) || !address(value.address) ||
+      (value.host !== null && value.host !== undefined && !hostName(value.host)) ||
+      (value.name !== null && value.name !== undefined && !text(value.name, 80))) malformed();
+  return Object.freeze({ host: value.host ? (value.host as string).toLowerCase() : null,
+    name: (value.name as string | null | undefined) ?? null, address: value.address });
+}
+
+const optionalAmount = (value: unknown) => value === null || value === undefined ? null : amountFrom(value);
+
+function tabFrom(value: unknown): AccountTab {
+  if (!record(value) || !tabKey(value.tabId) || (value.state !== 'open' && value.state !== 'closing' && value.state !== 'ended')) malformed();
+  let close: AccountTab['close'] = null;
+  if (value.close !== null && value.close !== undefined) {
+    const c = value.close;
+    const closeAt = record(c) ? time(c.closeAt) : null;
+    if (!record(c) || closeAt === null) malformed();
+    close = Object.freeze({ requestedAt: time(c.requestedAt), closeAt, billedAtRequest: optionalAmount(c.billedAtRequest) });
+  }
+  if (value.state === 'closing' && close === null) malformed();
+  const cap = amountFrom(value.cap);
+  const used = amountFrom(value.used);
+  if (cap.mint !== used.mint) malformed();
+  return Object.freeze({
+    tabId: value.tabId, seller: sellerFrom(value.seller), cap, used,
+    opensAt: time(value.opensAt), endsAt: time(value.endsAt), state: value.state as AccountTab['state'], close,
+    connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
+    canClose: record(value.actions) && value.actions.canClose === true && value.state === 'open',
+  });
+}
+
+function tabCloseFrom(value: unknown): AccountTabCloseDetails {
+  if (!record(value) || !tabKey(value.tabId)) malformed();
+  return Object.freeze({
+    tabId: value.tabId,
+    seller: value.seller === null || value.seller === undefined ? null : sellerFrom(value.seller),
+    used: optionalAmount(value.used), returning: optionalAmount(value.returning), closeAt: time(value.closeAt),
+  });
+}
+
+/** The owner's Tabs: open, closing, and recently ended. */
+export async function listTabs(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<readonly AccountTab[]> {
+  const value = await call(config.identity, 'GET', '/tabs', undefined, false, config.signal);
+  const items = Array.isArray(value) ? value : record(value) && Array.isArray(value.tabs) ? value.tabs : malformed();
+  return Object.freeze(items.map(tabFrom));
+}
+
+/**
+ * Close a Tab with one passkey approval. The close takes effect at `closeAt`:
+ * until then the seller can bill work already done, and the unused part then
+ * returns to the Account.
+ */
+export async function closeTab(config: AccountOperationConfig & {
+  readonly tabId: string;
+}): Promise<AccountFlowResult & { readonly tabId: string; readonly closeAt: string | null; readonly state: 'closing' }> {
+  const { tabId } = config;
+  if (!tabKey(tabId)) throw new ConnectError('invalid_tab');
+  const result = await runFlow(config,
+    { flow: 'tab', prepare: `/tabs/${tabId}/close/prepare`, complete: `/tabs/${tabId}/close/complete` },
+    {},
+    (step, { tab }) => {
+      // The owner approves closing this Tab and nothing else.
+      if (step !== 'close-tab' || tab?.tabId !== tabId) throw new ConnectError('account_operation_mismatch');
+    });
+  if (result.outcome.tabId !== undefined && result.outcome.tabId !== tabId) malformed();
+  const closeAt = result.outcome.closeAt && !Number.isNaN(Date.parse(result.outcome.closeAt)) ? result.outcome.closeAt : null;
+  return Object.freeze({ ...result, tabId, closeAt, state: 'closing' as const });
 }
