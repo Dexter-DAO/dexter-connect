@@ -47,6 +47,7 @@ export interface AnonServerPolicy {
  * `verify` → POST /verify { credential, userHandle }. NOTE: the SDK hands us the
  *   COMPACT 64-byte signature; dexter-api's WebAuthn verifier wants DER, so we
  *   re-encode compact → DER here (compactSignatureToDer).
+ * @deprecated Vault-operation signing policy for `createPasskeySigner`. Dexter Account operations need none. To be removed.
  */
 export function createAnonServerPolicy(apiBase?: string): AnonServerPolicy {
   const base = resolveDexterApiBase(apiBase);

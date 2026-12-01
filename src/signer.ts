@@ -83,6 +83,7 @@ class HostedPopupPasskeySigner implements PasskeySignerWithPublicKey {
  * @param vault    the Wallet returned by a verified Dexter ceremony
  * @param apiBase  compatibility-only; omitted or exactly https://api.dexter.cash
  * @param opts.__assertion  test-only injected assertion (skips real WebAuthn)
+ * @deprecated Signs Vault program operations. Dexter Account operations are approved with the passkey inside `openAccount`, `sendFromAccount` and `grantConnection`. To be removed.
  */
 export function createPasskeySigner(
   vault: ConnectVault,

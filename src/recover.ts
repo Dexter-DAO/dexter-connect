@@ -47,6 +47,9 @@ const ANON_SIGN_BASE = '/api/passkey-anon/sign';
 // navigator.credentials.get() (see immediate.ts).
 primeImmediateSupport();
 
+/**
+ * @deprecated Dexter Wallet sign-in. Use `signInAccountIdentity` for the Dexter Account. Kept until dexter-fe's pages move; to be removed.
+ */
 export async function recoverWallet(config: RecoverWalletConfig = {}): Promise<RecoverOutcome> {
   let apiBase: string;
   let walletStore: WalletStoreMode;

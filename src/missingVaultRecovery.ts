@@ -30,6 +30,7 @@ const INDEXTER_RECOVERY_ORIGIN = 'https://indexter.cash';
  *
  * Call directly from a user click. The trusted popup opens synchronously; the
  * account-authenticated challenge fetch begins only after it exists.
+ * @deprecated Vault-only repair. A Dexter Account needs no Vault row; use `signInAccountIdentity` and `openAccount`. To be removed.
  */
 export async function recoverMissingVaultForAccount(
   config: MissingVaultRecoveryConfig,
@@ -80,7 +81,10 @@ function requireIndexterRecoveryOpener(): void {
   }
 }
 
-/** First-party hosted proof. It is intentionally not a generic ceremony dispatcher. */
+/** First-party hosted proof. It is intentionally not a generic ceremony dispatcher.
+ *
+ * @deprecated Vault-only repair. A Dexter Account needs no Vault row; use `signInAccountIdentity` and `openAccount`. Kept until dexter-fe's hosted page moves; to be removed.
+ */
 export async function runHostedMissingVaultRecoveryProof(
   options: unknown,
 ): Promise<AuthenticationResponseJSON> {

@@ -50,8 +50,14 @@ beforeEach(() => {
 });
 
 describe('CreateWalletPanel — creation choices', () => {
-  it('creates the owner Wallet by default without an allowance choice', async () => {
+  it('uses Dexter Account wording by default', async () => {
     const { container } = await render(<CreateWalletPanel transport="inline" />);
+    expect(cta(container).textContent).toBe('Create my account');
+    expect(container.textContent).not.toMatch(/Dexter Wallet/);
+  });
+
+  it('creates the owner Wallet by default without an allowance choice', async () => {
+    const { container } = await render(<CreateWalletPanel terminology="wallet" transport="inline" />);
     expect(cta(container).textContent).toMatch(/Create your Dexter Wallet/i);
     expect(container.querySelector('.dx-allow')).toBeNull();
     expect(container.querySelector('.dx-cwp__fine')).toBeNull();
@@ -61,7 +67,7 @@ describe('CreateWalletPanel — creation choices', () => {
 
   it('zero is not consent: custom "0" leaves the CTA disabled', async () => {
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="configure-now" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="configure-now" />,
     );
     await click(radio(container, 'Custom'));
     await type(container.querySelector('input[inputmode="decimal"]'), '0');
@@ -70,7 +76,7 @@ describe('CreateWalletPanel — creation choices', () => {
 
   it('a valid authored amount enables the CTA', async () => {
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="configure-now" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="configure-now" />,
     );
     await click(radio(container, '$20'));
     expect(cta(container).disabled).toBe(false);
@@ -78,7 +84,7 @@ describe('CreateWalletPanel — creation choices', () => {
 
   it('owner-only mode needs no allowance and enables creation immediately', async () => {
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="deferred" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="deferred" />,
     );
     expect(container.querySelector('.dx-allow')).toBeNull();
     expect(container.querySelector('.dx-cwp__fine')).toBeNull();
@@ -89,7 +95,7 @@ describe('CreateWalletPanel — creation choices', () => {
 
 describe('CreateWalletPanel — composition', () => {
   it('renders the name field for the default owner Wallet', async () => {
-    const { container } = await render(<CreateWalletPanel transport="inline" />);
+    const { container } = await render(<CreateWalletPanel terminology="wallet" transport="inline" />);
     expect(container.textContent).toContain('Name your wallet');
     expect(container.textContent).not.toContain('What agents may spend automatically, per 30 days');
     const name = container.querySelector('input[maxlength="40"]') as HTMLInputElement | null;
@@ -99,7 +105,7 @@ describe('CreateWalletPanel — composition', () => {
 
   it('renders the allowance controls only for explicit configure-now creation', async () => {
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="configure-now" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="configure-now" />,
     );
     expect(container.textContent).toContain('What agents may spend automatically, per 30 days');
     expect(container.textContent).toContain(
@@ -109,7 +115,7 @@ describe('CreateWalletPanel — composition', () => {
 
   it('hides the name field when showName is false', async () => {
     const { container } = await render(
-      <CreateWalletPanel showName={false} transport="inline" />,
+      <CreateWalletPanel terminology="wallet" showName={false} transport="inline" />,
     );
     expect(container.textContent).not.toContain('Name your wallet');
   });
@@ -120,7 +126,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
     createWallet.mockResolvedValue(OK);
     const onCreated = vi.fn();
     const { container } = await render(
-      <CreateWalletPanel
+      <CreateWalletPanel terminology="wallet"
         onCreated={onCreated}
         apiBase="https://api.dexter.cash"
         transport="inline"
@@ -143,7 +149,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
 
   it('defaults the name to "Dexter Wallet" when blank', async () => {
     createWallet.mockResolvedValue(OK);
-    const { container } = await render(<CreateWalletPanel transport="inline" />);
+    const { container } = await render(<CreateWalletPanel terminology="wallet" transport="inline" />);
     await click(cta(container));
     await flush();
     expect(createWallet.mock.calls[0][0].name).toBe('Dexter Wallet');
@@ -152,7 +158,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
   it('creates owner-only without inventing a spend policy', async () => {
     createWallet.mockResolvedValue(OK);
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="deferred" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="deferred" />,
     );
 
     await click(cta(container));
@@ -170,7 +176,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
     createWallet.mockRejectedValue(new ConnectError('initialize_failed', 'boom'));
     const onError = vi.fn();
     const { container } = await render(
-      <CreateWalletPanel
+      <CreateWalletPanel terminology="wallet"
         onError={onError}
         transport="inline"
         agentDelegation="configure-now"
@@ -196,7 +202,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
     let resolve!: (r: CreateWalletResult) => void;
     createWallet.mockImplementation(() => new Promise<CreateWalletResult>((r) => (resolve = r)));
     const { container } = await render(
-      <CreateWalletPanel transport="inline" agentDelegation="configure-now" />,
+      <CreateWalletPanel terminology="wallet" transport="inline" agentDelegation="configure-now" />,
     );
     await click(radio(container, '$20'));
     await click(cta(container)); // starts ceremony
@@ -208,7 +214,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
 
   it('makes the hosted Dexter window the sole allowance author off-origin', async () => {
     createWallet.mockResolvedValue(OK);
-    const { container } = await render(<CreateWalletPanel transport="popup" />);
+    const { container } = await render(<CreateWalletPanel terminology="wallet" transport="popup" />);
 
     expect(container.querySelector('.dx-allow')).toBeNull();
     expect(container.textContent).toContain('Finish setup in Dexter Wallet.');
@@ -231,7 +237,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
   it('tells the hosted window to defer agent authority without allowance copy', async () => {
     createWallet.mockResolvedValue(OK);
     const { container } = await render(
-      <CreateWalletPanel transport="popup" agentDelegation="deferred" />,
+      <CreateWalletPanel terminology="wallet" transport="popup" agentDelegation="deferred" />,
     );
 
     expect(container.textContent).toContain('Finish setup in Dexter Wallet.');
@@ -247,7 +253,7 @@ describe('CreateWalletPanel — ceremony flow', () => {
 
 it('shows the confirmed-absence restart guidance without another automatic ceremony', async () => {
   createWallet.mockRejectedValueOnce(new ConnectError('enrollment_not_saved', 'Wallet setup was not saved. Start again to create your wallet.'));
-  const {container} = await render(<CreateWalletPanel transport="inline" />);
+  const {container} = await render(<CreateWalletPanel terminology="wallet" transport="inline" />);
   await click(cta(container));
   await flush();
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Wallet setup was not saved. Start again to create your wallet.');

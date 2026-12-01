@@ -29,6 +29,11 @@ function connection(ready = false): UseDexterConnection {
     connect: vi.fn(), useAnotherDexterWallet: vi.fn(), retry: vi.fn(), disconnectDexter: vi.fn(), removeFromThisDevice: vi.fn(),
   };
 }
+const accountIdentity = {
+  profile: 'account-identity-v1' as const,
+  session: { accessToken: 'token-abc', expiresAt: 2_000_000_000, expiresIn: 600, tokenType: 'Bearer' as const },
+  credential: { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId: 'Y3JlZGVudGlhbC1pZA', publicKey: 'A'.repeat(44) },
+};
 function button(label: string): HTMLButtonElement {
   const found = Array.from(view!.container.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label);
   if (!found) throw new Error(`Missing button ${label}`);
@@ -82,13 +87,15 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
 
   it('provides balance and money actions by default and keeps connection actions under the gear', async () => {
     const c = connection(true);
-    view = await render(<DexterAccountControl connection={c}/>);
+    view = await render(<DexterAccountControl connection={c} accountIdentity={accountIdentity}/>);
     expect(balance).not.toHaveBeenCalled();
     await open();
+    expect(balance).toHaveBeenCalledWith(accountIdentity);
     expect(view.container.textContent).toContain('$236.00');
-    expect(view.container.querySelector('a[href^="https://dexter.cash/wallet/withdraw?"]')?.textContent).toBe('Send');
-    expect(view.container.querySelector('a[href^="https://dexter.cash/wallet/withdraw?"]')?.getAttribute('href')).toContain('dexter_account=AAAAAAAAAAAAAAAAAAAAAA');
-    expect(view.container.querySelector('a[href^="https://dexter.cash/wallet/deposit?"]')?.textContent).toBe('Receive');
+    const money = Array.from(view.container.querySelectorAll('.dx-account-moneyActions a'));
+    expect(money.map(a => a.textContent)).toEqual(['Send', 'Receive']);
+    for (const a of money) expect(a.getAttribute('href')).toBe('https://dexter.cash/account?dexter_account=AAAAAAAAAAAAAAAAAAAAAA');
+    for (const a of Array.from(view.container.querySelectorAll('a'))) expect(a.getAttribute('href')).not.toContain('/wallet');
     expect(view.container.textContent).not.toContain('Switch account');
     await click(button('Account settings'));
     await click(button('Switch account'));
@@ -99,6 +106,21 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(c.removeFromThisDevice).not.toHaveBeenCalled();
   });
 
+  it('reads no balance for the default summary without an Account session', async () => {
+    view = await render(<DexterAccountControl connection={connection(true)}/>);
+    await open();
+    expect(balance).toHaveBeenCalledWith(null);
+  });
+
+  it('shows the Account balance to a passkey-only owner when the host passes the Account session', async () => {
+    const access = { signedIn: true, loading: false, accept: vi.fn(), clear: vi.fn() };
+    view = await render(<DexterAccountControl connection={connection()} credentialAccess={access} accountIdentity={accountIdentity}/>);
+    await open();
+    expect(balance).toHaveBeenCalledWith(accountIdentity);
+    expect(view.container.textContent).toContain('$236.00');
+    expect(view.container.querySelector('.dx-account-balance')?.getAttribute('href')).toBe('https://dexter.cash/account?dexter_account=AAAAAAAAAAAAAAAAAAAAAA');
+  });
+
   it('opens the selected wallet from the account name using the host link adapter', async () => {
     const c = connection(true);
     view = await render(<DexterAccountControl connection={c} LinkComponent={props => <a {...props} data-host-link="true"/>}/>);
@@ -106,7 +128,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     const link = view.container.querySelector('h3 a')!;
     expect(link.textContent).toBe('BranchWallet');
     expect(link.getAttribute('data-host-link')).toBe('true');
-    expect(link.getAttribute('href')).toBe('https://dexter.cash/wallet?section=money&dexter_account=AAAAAAAAAAAAAAAAAAAAAA');
+    expect(link.getAttribute('href')).toBe('https://dexter.cash/account?dexter_account=AAAAAAAAAAAAAAAAAAAAAA');
     await click(link);
     expect(button('Open Dexter account').getAttribute('aria-expanded')).toBe('false');
   });

@@ -53,6 +53,7 @@ primeImmediateSupport();
  *
  * Relays to dexter-api's ANON router — a first-time third-party user has no
  * Supabase session, so the Supabase-gated router would 401.
+ * @deprecated Dexter Wallet sign-in. Use `signInAccountIdentity` for the Dexter Account. To be removed.
  */
 export async function passkeyLogin(
   config: PasskeyLoginConfig = {},

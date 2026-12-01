@@ -193,6 +193,7 @@ export async function runHostedCeremony(
  * Run only the account-bound missing-Vault proof supplied by an opener after
  * the exact popup handshake. API/session binding and completion stay in the
  * opener; this page receives no account token.
+ * @deprecated Vault-only repair. A Dexter Account needs no Vault row; use `signInAccountIdentity` and `openAccount`. Kept until dexter-fe's hosted page moves; to be removed.
  */
 export async function runHostedMissingVaultRecoveryProof(
   options: unknown,
