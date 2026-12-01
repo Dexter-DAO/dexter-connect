@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ensureDexterButtonStyles } from '../DexterButton';
-import { ensureWalletKitStyles } from '../walletKitStyles';
 import { ensureConsentStyles } from '../consentStyles';
 
 // Injected-style contract: components must CONSUME tokens with fallbacks
@@ -18,14 +17,12 @@ describe('dx-* theming contract', () => {
     // ensure* checks for its style id and re-injects when absent — the head
     // was just cleared above, so these run against a clean slate every time.
     ensureDexterButtonStyles();
-    ensureWalletKitStyles();
     ensureConsentStyles();
   });
 
   it('never declares --dx tokens on component classes', () => {
     const all =
       styleText('dexter-connect-button-styles') +
-      styleText('dexter-connect-wallet-kit-styles') +
       styleText('dexter-connect-consent-styles');
     expect(all).not.toMatch(/--dx-(ember|ember-2|fg|radius|danger)\s*:/);
   });
@@ -33,7 +30,6 @@ describe('dx-* theming contract', () => {
   it('consumes every token with a fallback', () => {
     const all =
       styleText('dexter-connect-button-styles') +
-      styleText('dexter-connect-wallet-kit-styles') +
       styleText('dexter-connect-consent-styles');
     expect(all).toMatch(/var\(--dx-ember\s*,\s*#f26c18\)/);
     expect(all).toMatch(/var\(--dx-ember-2\s*,\s*#ba3a00\)/);

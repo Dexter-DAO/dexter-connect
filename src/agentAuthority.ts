@@ -557,6 +557,9 @@ export function buildBoundedX402BootstrapRequest(input: {
   }) as BoundedX402BootstrapRequest;
 }
 
+/**
+ * @deprecated Vault-only. Use `grantConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
+ */
 export async function beginAgentAuthority(input: {
   ownerAccessToken: string;
   operationId: string;
@@ -636,6 +639,9 @@ export async function beginAgentAuthority(input: {
   };
 }
 
+/**
+ * @deprecated Vault-only. Use `grantConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
+ */
 export async function stageAgentAuthority(input: {
   ownerAccessToken: string;
   authorization: AgentAuthorityAuthorization;
@@ -692,6 +698,9 @@ export async function stageAgentAuthority(input: {
   return payload as unknown as AgentAuthorityStagedReceipt;
 }
 
+/**
+ * @deprecated Vault-only. Use `grantConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
+ */
 export async function beginBoundedX402Authority(input: {
   accessToken: string;
   operationId: string;
@@ -708,6 +717,9 @@ export async function beginBoundedX402Authority(input: {
   }) as unknown as Promise<BoundedX402Authorization>;
 }
 
+/**
+ * @deprecated Vault-only. Use `grantConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
+ */
 export async function stageBoundedX402Authority(input: {
   accessToken: string;
   authorization: BoundedX402Authorization;

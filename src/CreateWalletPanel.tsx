@@ -42,7 +42,7 @@ export interface CreateWalletPanelProps {
   agentDelegation?: AgentDelegationMode;
   /** Extra className composed after the brand classes. */
   className?: string;
-  /** Account wording for the shared account control; wallet remains compatible. */
+  /** Dexter Account wording by default. `'wallet'` is kept for old hosts and is deprecated. */
   terminology?: 'wallet' | 'account';
   /** Hide when the containing panel already carries Dexter's mark. */
   withMark?: boolean;
@@ -71,7 +71,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
     showName = true,
     agentDelegation = 'deferred',
     className,
-    terminology = 'wallet',
+    terminology = 'account',
     withMark = true,
   } = props;
   const account = terminology === 'account';

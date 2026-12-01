@@ -19,6 +19,11 @@ export interface DexterAccountControlProps {
   connection: UseDexterConnection;
   /** Provide an independent sign-in for people without a connected wallet. */
   credentialAccess?: { signedIn: boolean; loading: boolean; accept: (result: AccountIdentityResult) => void; clear: () => void };
+  /**
+   * The owner's Dexter Account session. The default balance reads this
+   * Account; without it the default summary shows no balance.
+   */
+  accountIdentity?: AccountIdentityResult | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Shown only after the connection verifies account access. */
@@ -37,7 +42,7 @@ export interface DexterAccountControlProps {
 
 /** Branded account entry with canonical connection, balance and settings. */
 export function DexterAccountControl({ connection: dexter, open: controlledOpen,
-  onOpenChange, credentialAccess, profile, navigation, items = [], LinkComponent = AccountLink,
+  onOpenChange, credentialAccess, accountIdentity = null, profile, navigation, items = [], LinkComponent = AccountLink,
   renderSummary, formatError = accountConnectionError, className = '', triggerClassName = '', styleNonce,
 }: DexterAccountControlProps) {
   const [ownOpen, setOwnOpen] = useState(false);
@@ -76,7 +81,9 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
   const canOpenWallet = dexter.model.stage === 'ready' && permissions.walletDataVisible;
   const finishCreation = Boolean(createdHandle && !permissions.accountContentVisible);
   const needsConnection = ['connect', 'repair', 'offline', 'error'].includes(dexter.model.stage);
-  const links = resolveAccountNavigation(navigation, dexter.activeWallet);
+  const showSummary = canOpenWallet || accountIdentity !== null;
+  const links = resolveAccountNavigation(navigation,
+    dexter.activeWallet ?? (accountIdentity ? { userHandle: accountIdentity.credential.userHandle } : null));
   const headerWallet = canOpenWallet && !busy && dexter.activeWallet?.userHandle ? dexter.activeWallet : null;
   const close = () => changeOpen.current(false);
   const dismiss = () => { close(); trigger.current?.focus(); };
@@ -185,7 +192,7 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
           <span className="dx-welcome-brand"><AccountWordmark/>Account</span>
           <button type="button" className="dx-welcome-link" onClick={dismiss}>Close</button>
         </header> : <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>
-          {headerWallet && links.money ? <LinkComponent href={links.money.href} onClick={close} title="Open wallet">{title}</LinkComponent> : title}
+          {headerWallet && links.money ? <LinkComponent href={links.money.href} onClick={close} title="Open account">{title}</LinkComponent> : title}
         </h3>
           {(checking || email) && <p>{checking ? 'Opening your account...' : email}</p>}
           {headerWallet?.receiveAddress && <ReceiveAddressCopy
@@ -234,8 +241,8 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
               {credentialEntry && <button type="button" className="dx-account-create" onClick={() => void run('connect')} disabled={busy}>Use an existing wallet</button>}
               {canCreate && !finishCreation && <button type="button" className="dx-account-create" onClick={() => setCreateOpen(true)} disabled={busy}>Create an account</button>}
             </div>}
-            {canOpenWallet && <div key={`${dexter.activeWallet?.userHandle ?? 'account'}:${dexter.activeWallet?.vaultPda ?? ''}`}>
-              {renderSummary ? renderSummary(close) : <DefaultSummary connection={dexter} navigation={links} LinkComponent={LinkComponent} onNavigate={close} styleNonce={styleNonce}/>}
+            {showSummary && <div key={`${dexter.activeWallet?.userHandle ?? 'account'}:${accountIdentity?.credential.userHandle ?? ''}`}>
+              {renderSummary ? renderSummary(close) : <DefaultSummary accountIdentity={accountIdentity} navigation={links} LinkComponent={LinkComponent} onNavigate={close} styleNonce={styleNonce}/>}
             </div>}
             {(canOpenWallet || permissions.accountContentVisible) && <nav className="dx-account-destinations" aria-label="Your account">
               {canOpenWallet && (['activity', 'agents'] as const).map(key => {
@@ -300,9 +307,11 @@ function ReceiveAddressCopy({ address }: { address: string }) {
   </div>;
 }
 
-function DefaultSummary({ connection, ...props }: Pick<DexterAccountControlProps, 'connection' | 'navigation' | 'LinkComponent' | 'styleNonce'> & { onNavigate: () => void }) {
-  const balance = useAccountPortfolio(connection.activeWallet);
-  return <DexterAccountSummary {...balance} {...props}/>;
+function DefaultSummary({ accountIdentity, ...props }: Pick<DexterAccountControlProps, 'navigation' | 'LinkComponent' | 'styleNonce'> & {
+  accountIdentity: AccountIdentityResult | null; onNavigate: () => void;
+}) {
+  const { amount, partial, loading, refresh } = useAccountPortfolio(accountIdentity);
+  return <DexterAccountSummary amount={amount} partial={partial} loading={loading} refresh={refresh} {...props}/>;
 }
 
 function AccountIcon({ kind }: { kind: 'activity' | 'agents' | 'settings' }) {

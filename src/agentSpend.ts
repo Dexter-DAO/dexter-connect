@@ -455,6 +455,7 @@ export interface RevokeAgentSpendResult {
  * @param apiOrigin     Compatibility-only: must be https://api.dexter.cash.
  * @param credentialId  The wallet's passkey credential id (base64url), to make
  *                      the assertion a direct biometric, not an account picker.
+ * @deprecated Vault-only. Use `revokeConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
  */
 export async function revokeAgentSpend(
   id: AgentSpendIdentity,
@@ -549,6 +550,7 @@ export interface EnableAgentSpendResult {
  * @param vaultPda      The vault PDA, base58 string.
  * @param apiOrigin     Compatibility-only: must be https://api.dexter.cash.
  * @param credentialId  The wallet's passkey credential id (base64url).
+ * @deprecated Vault-only. Use `grantConnection` from the Dexter Account operations. Kept until dexter-fe's pages move to the Dexter Account; to be removed.
  */
 export async function enableAgentSpend(
   id: AgentSpendIdentity,

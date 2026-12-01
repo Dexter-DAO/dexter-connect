@@ -1,52 +1,25 @@
-import type { DexterWalletView } from './useDexterConnection';
+import type { AccountIdentityResult } from './accountIdentity';
+import { getAccountBalances, type AccountBalances } from './accountOperations';
 
-const PORTFOLIO_URL = 'https://api.dexter.cash/api/passkey-vault-anon/portfolio';
+/** The panel stops waiting for a balance read after this long. */
 const REQUEST_TIMEOUT_MS = 12_000;
-const MAX_RESPONSE_BYTES = 256 * 1024;
-const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/**
+ * USDC mints counted at one dollar per token: mainnet and the devnet mint the
+ * Account API uses on a test network. Nothing else is priced in the browser.
+ */
+const DOLLAR_MINTS: ReadonlySet<string> = new Set([
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
+]);
 
 export interface AccountPortfolio {
+  /** Dollar value of the Account's USDC, formatted, or `null` when nothing priced is held. */
   readonly amount: string | null;
+  /** True when the Account also holds SOL or tokens that are not counted in `amount`. */
   readonly partial: boolean;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function decimal(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 384
-    && /^(0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(value)
-    && (!value.includes('.') || !value.endsWith('0'));
-}
-
-function count(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function publicKey(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < 32 || value.length > 44) return false;
-  let decoded = 0n;
-  for (const char of value) {
-    const digit = BASE58_ALPHABET.indexOf(char);
-    if (digit < 0) return false;
-    decoded = decoded * 58n + BigInt(digit);
-  }
-  // Leading ones encode zero bytes; the remaining integer must fill exactly
-  // the rest of a 32-byte address. No optional Solana package is needed.
-  const leadingZeroes = value.match(/^1*/)?.[0].length ?? 0;
-  const payloadBytes = decoded === 0n ? 0 : Math.ceil(decoded.toString(16).length / 2);
-  return leadingZeroes + payloadBytes === 32;
-}
-
-function observedAt(value: unknown): boolean {
-  return typeof value === 'string' && value.length <= 40
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)
-    && Number.isFinite(Date.parse(value));
-}
-
-function unavailable(): Error {
-  return new Error('Account portfolio is unavailable.');
+  /** The Account balances the amount was read from; `null` until a read succeeds. */
+  readonly balances: AccountBalances | null;
 }
 
 function roundUsd(value: string, places: number): string {
@@ -72,65 +45,46 @@ function formatUsd(value: string): string {
   return `$${roundedWhole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`;
 }
 
-function parsePortfolio(body: unknown, wallet: DexterWalletView): AccountPortfolio {
-  if (!record(body) || body.ok !== true || !record(body.portfolio)) throw unavailable();
-  const p = body.portfolio;
-  if (p.schemaVersion !== 1 || p.network !== 'solana-mainnet'
-    || !publicKey(p.walletAddress) || !publicKey(p.vaultPda)
-    || !observedAt(p.observedAt) || typeof p.holdingsComplete !== 'boolean'
-    || !count(p.pricedHoldings) || !count(p.unpricedHoldings) || !count(p.omittedHoldings)
-    || !decimal(p.pricedValueUsd)
-    || !(p.portfolioValueUsd === null || decimal(p.portfolioValueUsd))) throw unavailable();
-
-  // walletAddress in Connect is the Swig control account. The portfolio is
-  // owned by receiveAddress; the API resolves it from this selected handle.
-  if ((wallet.vaultPda && p.vaultPda !== wallet.vaultPda)
-    || (wallet.receiveAddress && p.walletAddress !== wallet.receiveAddress)) throw unavailable();
-
-  const complete = p.holdingsComplete && p.unpricedHoldings === 0
-    && p.omittedHoldings === 0 && p.portfolioValueUsd !== null;
-  if ((p.pricedHoldings === 0 && p.pricedValueUsd !== '0')
-    || (complete && p.portfolioValueUsd !== p.pricedValueUsd)) throw unavailable();
-  const value = complete ? p.portfolioValueUsd as string
-    : p.pricedHoldings > 0 ? p.pricedValueUsd : null;
-  return { amount: value === null ? null : formatUsd(value), partial: !complete };
+/** Smallest units at `decimals` places as a plain decimal string. */
+function toDecimal(units: bigint, decimals: number): string {
+  if (decimals === 0) return units.toString();
+  const scale = 10n ** BigInt(decimals);
+  const fraction = (units % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return fraction ? `${units / scale}.${fraction}` : `${units / scale}`;
 }
 
-async function readBody(response: Response): Promise<unknown> {
-  const declaredSize = response.headers.get('content-length');
-  if (declaredSize && Number(declaredSize) > MAX_RESPONSE_BYTES) throw unavailable();
-  if (!response.body) throw unavailable();
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = '';
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) throw unavailable();
-      text += decoder.decode(value, { stream: true });
+/** Turn Account balances into the value the account panel shows. */
+export function summarizeAccountBalances(balances: AccountBalances): AccountPortfolio {
+  let dollars = 0n;
+  let dollarDecimals = 6;
+  let dollarHeld = false;
+  let otherHeld = BigInt(balances.sol.lamports) > 0n;
+  for (const token of balances.tokens) {
+    const amount = BigInt(token.amount);
+    if (amount === 0n) continue;
+    if (!DOLLAR_MINTS.has(token.mint)) { otherHeld = true; continue; }
+    // Both USDC mints use 6 places; align defensively if one ever differs.
+    if (token.decimals > dollarDecimals) {
+      dollars *= 10n ** BigInt(token.decimals - dollarDecimals);
+      dollarDecimals = token.decimals;
     }
-    text += decoder.decode();
-    return JSON.parse(text) as unknown;
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    dollars += amount * 10n ** BigInt(dollarDecimals - token.decimals);
+    dollarHeld = true;
   }
+  const amount = dollarHeld || !otherHeld ? formatUsd(toDecimal(dollars, dollarDecimals)) : null;
+  return Object.freeze({ amount, partial: otherHeld, balances });
 }
 
-/** Reads the selected account's portfolio without signing or moving funds. */
+/**
+ * Reads the signed-in owner's Dexter Account balances without signing or
+ * moving funds. Pass the Account session from `signInAccountIdentity` or
+ * `enrollAccountIdentity`.
+ */
 export async function fetchAccountPortfolio(
-  wallet: DexterWalletView,
-  options: { signal?: AbortSignal; fetch?: typeof fetch } = {},
+  identity: AccountIdentityResult,
+  options: { signal?: AbortSignal } = {},
 ): Promise<AccountPortfolio> {
-  if (!/^[A-Za-z0-9_-]{22}$/.test(wallet.userHandle)
-    || !wallet.vaultPda || !publicKey(wallet.vaultPda)
-    || (wallet.receiveAddress !== null && !publicKey(wallet.receiveAddress))
-    || (wallet.network !== null && wallet.network !== 'solana-mainnet')) throw unavailable();
   if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-
   const controller = new AbortController();
   let rejectBoundary!: (reason: Error) => void;
   const boundary = new Promise<never>((_, reject) => { rejectBoundary = reject; });
@@ -143,17 +97,10 @@ export async function fetchAccountPortfolio(
     controller.abort();
     rejectBoundary(new DOMException('Timed out', 'TimeoutError'));
   }, REQUEST_TIMEOUT_MS);
-
   try {
-    const response = await Promise.race([
-      (options.fetch ?? fetch)(`${PORTFOLIO_URL}?user_handle=${encodeURIComponent(wallet.userHandle)}`, {
-        cache: 'no-store', credentials: 'omit', signal: controller.signal,
-      }),
-      boundary,
-    ]);
-    if (!response.ok) throw unavailable();
-    const body = await Promise.race([readBody(response), boundary]);
-    return parsePortfolio(body, wallet);
+    // The boundary settles even if the request ignores its abort signal.
+    const balances = await Promise.race([getAccountBalances({ identity, signal: controller.signal }), boundary]);
+    return summarizeAccountBalances(balances);
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener('abort', abort);

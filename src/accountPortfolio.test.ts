@@ -1,157 +1,116 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchAccountPortfolio } from './accountPortfolio';
-import type { DexterWalletView } from './useDexterConnection';
+import type { AccountIdentityResult } from './accountIdentity';
+import { fetchAccountPortfolio, summarizeAccountBalances } from './accountPortfolio';
+import type { AccountBalances } from './accountOperations';
 
-const VAULT = 'EfPoo4wWgxKVToit7yX5VtXXBrhao4G8L7vrbKy6pump';
-const RECEIVE = 'So11111111111111111111111111111111111111112';
-const CONTROL = '11111111111111111111111111111111';
-const wallet: DexterWalletView = {
-  userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', label: 'Test account', vaultPda: VAULT,
-  walletAddress: CONTROL, swigAddress: CONTROL, receiveAddress: RECEIVE,
-  network: 'solana-mainnet',
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const DEVNET_USDC = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+const OTHER = 'GUaY2Z2aBRfyJd5hjBsyziGNq6BPaSq5fb1zJSMZNpt2';
+const WALLET = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
+
+const identity: AccountIdentityResult = {
+  profile: 'account-identity-v1',
+  session: { accessToken: 'token-abc', expiresAt: Math.floor(Date.now() / 1000) + 600, expiresIn: 600, tokenType: 'Bearer' },
+  credential: { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId: 'Y3JlZGVudGlhbC1pZA', publicKey: 'A'.repeat(44) },
 };
 
-function portfolio(overrides: Record<string, unknown> = {}) {
+function balances(tokens: Array<{ mint: string; amount: string; decimals?: number }>, lamports = '0') {
   return {
-    schemaVersion: 1, network: 'solana-mainnet', walletAddress: RECEIVE, vaultPda: VAULT,
-    observedAt: '2026-10-26T03:30:00.000Z', holdingsComplete: true,
-    pricedHoldings: 2, unpricedHoldings: 0, omittedHoldings: 0,
-    pricedValueUsd: '1.15', portfolioValueUsd: '1.15', ...overrides,
+    wallet: WALLET, sol: { lamports }, slot: 5, commitment: 'confirmed',
+    tokens: tokens.map(({ mint, amount, decimals = 6 }) => ({ mint, symbol: null, decimals, amount })),
   };
 }
 
-function fetchResponse(body: unknown): typeof fetch {
-  return vi.fn(async () => new Response(JSON.stringify(body), {
-    headers: { 'content-type': 'application/json' },
-  })) as typeof fetch;
-}
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-afterEach(() => vi.useRealTimers());
+let fetchMock: ReturnType<typeof vi.fn>;
 
-describe('account portfolio read', () => {
-  it('uses the receive address and selected handle with distinct control and asset accounts', async () => {
-    const fetch = fetchResponse({ ok: true, portfolio: portfolio() });
-    await expect(fetchAccountPortfolio(wallet, { fetch })).resolves.toEqual({ amount: '$1.15', partial: false });
-    expect(fetch).toHaveBeenCalledWith(
-      'https://api.dexter.cash/api/passkey-vault-anon/portfolio?user_handle=AAAAAAAAAAAAAAAAAAAAAA',
-      expect.objectContaining({ cache: 'no-store', credentials: 'omit', signal: expect.any(AbortSignal) }),
-    );
+beforeEach(() => {
+  fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('account portfolio read from the Dexter Account', () => {
+  it('reads the Account balances with the Account session, not the Vault portfolio route', async () => {
+    fetchMock.mockResolvedValue(json(balances([{ mint: USDC, amount: '1150000' }])));
+    const result = await fetchAccountPortfolio(identity);
+    expect(result).toMatchObject({ amount: '$1.15', partial: false });
+    expect(result.balances?.wallet).toBe(WALLET);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.dexter.cash/api/account/v1/balances');
+    expect(url).not.toContain('passkey-vault');
+    expect(init).toMatchObject({ method: 'GET', credentials: 'omit', cache: 'no-store' });
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer token-abc');
   });
 
-  it('accepts the API-resolved receive address when the selected vault has no retained receive address', async () => {
-    await expect(fetchAccountPortfolio({ ...wallet, receiveAddress: null }, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio() }),
-    })).resolves.toEqual({ amount: '$1.15', partial: false });
-  });
-
-  it('accepts a canonical 32-byte address containing leading zero bytes', async () => {
-    await expect(fetchAccountPortfolio({ ...wallet, receiveAddress: CONTROL }, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio({ walletAddress: CONTROL }) }),
-    })).resolves.toEqual({ amount: '$1.15', partial: false });
-  });
-
-  it.each(['1'.repeat(33), 'z'.repeat(44), '2'.repeat(32), '0'.repeat(32)])(
-    'rejects a matching address that does not decode to 32 bytes: %s', async (address) => {
-      const fetch = fetchResponse({ ok: true, portfolio: portfolio({ walletAddress: address }) });
-      await expect(fetchAccountPortfolio({ ...wallet, receiveAddress: address }, { fetch }))
-        .rejects.toThrow('unavailable');
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ['wrong receive address', { walletAddress: CONTROL }],
-    ['wrong selected vault', { vaultPda: CONTROL }],
-    ['wrong network', { network: 'solana-devnet' }],
-    ['missing schema', { schemaVersion: undefined }],
-    ['invalid timestamp', { observedAt: 'not a date' }],
-    ['invalid public key', { walletAddress: 'not-an-address' }],
-    ['NaN price', { pricedValueUsd: 'NaN' }],
-    ['exponential price', { portfolioValueUsd: '1e20' }],
-    ['negative price', { portfolioValueUsd: '-1' }],
-    ['noncanonical price', { pricedValueUsd: '01.15' }],
-    ['unsafe counter', { pricedHoldings: Number.MAX_SAFE_INTEGER + 1 }],
-    ['missing counter', { unpricedHoldings: undefined }],
-    ['missing completeness', { holdingsComplete: undefined }],
-    ['inconsistent complete total', { portfolioValueUsd: '9' }],
-    ['nonzero total without priced assets', { pricedHoldings: 0 }],
-  ])('rejects %s', async (_, overrides) => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio(overrides) }),
-    })).rejects.toThrow('unavailable');
-  });
-
-  it('uses the priced subtotal for a partial portfolio', async () => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio({
-        holdingsComplete: false, omittedHoldings: 3, unpricedHoldings: 2, portfolioValueUsd: null,
-      }) }),
-    })).resolves.toEqual({ amount: '$1.15', partial: true });
-  });
-
-  it('does not turn unknown holdings into a zero balance', async () => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio({
-        pricedHoldings: 0, unpricedHoldings: 1, pricedValueUsd: '0', portfolioValueUsd: null,
-      }) }),
-    })).resolves.toEqual({ amount: null, partial: true });
-  });
-
-  it('shows actual complete zero', async () => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio({
-        pricedHoldings: 0, pricedValueUsd: '0', portfolioValueUsd: '0',
-      }) }),
-    })).resolves.toEqual({ amount: '$0.00', partial: false });
-  });
-
-  it.each([
-    ['9007199254740993.995', '$9,007,199,254,740,994.00'],
-    ['1.005', '$1.01'],
-    ['0.00012345', '$0.00012'],
-    ['0.009999', '$0.01'],
-  ])('formats %s without floating-point conversion', async (value, amount) => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: fetchResponse({ ok: true, portfolio: portfolio({ pricedValueUsd: value, portfolioValueUsd: value }) }),
-    })).resolves.toEqual({ amount, partial: false });
-  });
-
-  it('rejects invalid response envelopes and HTTP failures', async () => {
-    for (const body of [{}, { ok: false, portfolio: portfolio() }, { ok: true }]) {
-      await expect(fetchAccountPortfolio(wallet, { fetch: fetchResponse(body) })).rejects.toThrow('unavailable');
-    }
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: vi.fn(async () => new Response('', { status: 503 })) as typeof fetch,
-    })).rejects.toThrow('unavailable');
-  });
-
-  it('rejects oversized responses', async () => {
-    await expect(fetchAccountPortfolio(wallet, {
-      fetch: vi.fn(async () => new Response(' '.repeat(256 * 1024 + 1))) as typeof fetch,
-    })).rejects.toThrow('unavailable');
+  it('fails when the Account API refuses the read', async () => {
+    fetchMock.mockResolvedValue(json({ error: 'unauthorized' }, 401));
+    await expect(fetchAccountPortfolio(identity)).rejects.toThrow();
   });
 
   it('stops after twelve seconds even when fetch ignores cancellation', async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
-    const fetch = vi.fn((_url: unknown, init: RequestInit) => {
+    fetchMock.mockImplementation((_url: unknown, init: RequestInit) => {
       signal = init.signal as AbortSignal;
       return new Promise<Response>(() => undefined);
-    }) as unknown as typeof globalThis.fetch;
-    const result = expect(fetchAccountPortfolio(wallet, { fetch })).rejects.toMatchObject({ name: 'TimeoutError' });
+    });
+    const result = expect(fetchAccountPortfolio(identity)).rejects.toMatchObject({ name: 'TimeoutError' });
     await vi.advanceTimersByTimeAsync(12_000);
     await result;
     expect(signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('cancels when the caller changes identity or unmounts', async () => {
+  it('cancels when the caller changes Account or unmounts', async () => {
     const controller = new AbortController();
-    const fetch = vi.fn(() => new Promise<Response>(() => undefined)) as typeof globalThis.fetch;
-    const result = expect(fetchAccountPortfolio(wallet, { fetch, signal: controller.signal }))
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    const result = expect(fetchAccountPortfolio(identity, { signal: controller.signal }))
       .rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await result;
+  });
+});
+
+describe('summarizing Account balances', () => {
+  const summarize = (value: ReturnType<typeof balances>) => summarizeAccountBalances(value as AccountBalances);
+
+  it('shows an empty Account as an actual zero', () => {
+    expect(summarize(balances([]))).toMatchObject({ amount: '$0.00', partial: false });
+  });
+
+  it('counts USDC at a dollar and marks other holdings as partial', () => {
+    expect(summarize(balances([{ mint: USDC, amount: '2500000' }], '1000000')))
+      .toMatchObject({ amount: '$2.50', partial: true });
+    expect(summarize(balances([{ mint: USDC, amount: '2500000' }, { mint: OTHER, amount: '7' }])))
+      .toMatchObject({ amount: '$2.50', partial: true });
+  });
+
+  it('ignores zero balances of other tokens', () => {
+    expect(summarize(balances([{ mint: USDC, amount: '1000000' }, { mint: OTHER, amount: '0' }])))
+      .toMatchObject({ amount: '$1.00', partial: false });
+  });
+
+  it('counts the devnet USDC mint on a test network', () => {
+    expect(summarize(balances([{ mint: DEVNET_USDC, amount: '42000000' }])))
+      .toMatchObject({ amount: '$42.00', partial: false });
+  });
+
+  it('does not turn unpriced holdings into a zero balance', () => {
+    expect(summarize(balances([{ mint: OTHER, amount: '5' }], '1'))).toMatchObject({ amount: null, partial: true });
+  });
+
+  it.each([
+    ['9007199254740993995000', '$9,007,199,254,740,994.00'],
+    ['1005000', '$1.01'],
+    ['123', '$0.00012'],
+    ['9999', '$0.01'],
+    ['1234567890000', '$1,234,567.89'],
+  ])('formats %s smallest units without floating-point conversion', (amount, formatted) => {
+    expect(summarize(balances([{ mint: USDC, amount }])).amount).toBe(formatted);
   });
 });

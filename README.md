@@ -5,7 +5,7 @@
 <h1 align="center">@dexterai/connect</h1>
 
 <p align="center">
-  <strong>Add Dexter identity, Wallet access, or governed agent authority to a web app.</strong>
+  <strong>Add passkey sign-in, the Dexter Account, and owner-approved agent connections to a web app.</strong>
 </p>
 
 <p align="center">
@@ -14,24 +14,20 @@
   <a href="https://www.w3.org/TR/webauthn-2/"><img src="https://img.shields.io/badge/auth-passkey-00FF88" alt="Passkey"></a>
 </p>
 
-## One Dexter identity
+## One Dexter Account
 
-Each signed-in person has one active Dexter identity and one canonical Dexter
-Wallet. A full connection returns the Wallet and account session from the same
-passkey ceremony. Connect asks the Dexter API to verify that exact pair before
-the app receives account-owned data or actions.
+Each person has one Dexter Account, owned by their passkey. A passkey sign-in
+returns an Account session; every money step on the Account is one passkey
+approval through the shared approval step in this package. Dexter Wallet is now
+Dexter Account: the older Wallet and Vault functions are deprecated and listed
+under [Deprecated Wallet and Vault functions](#deprecated-wallet-and-vault-functions).
 
-The browser may remember earlier Wallet passkeys for recovery. That roster stays
-inside Connect. The product action is **Use another Dexter Wallet**, which runs a
-fresh passkey ceremony and replaces the active identity only after verification.
+An agent gets no spending authority from sign-in. The owner grants each
+connection separately with `grantConnection`.
 
-Agent authority always requires a separate owner grant. Creating or connecting a
-Wallet grants no agent spending authority.
+## Account identity
 
-## Account identity without wallet creation (unreleased)
-
-The new Account integration can enroll or authenticate a passkey independently
-of the existing Wallet flow:
+Enroll or sign in with a passkey:
 
 ```ts
 import { enrollAccountIdentity, signInAccountIdentity } from '@dexterai/connect';
@@ -127,23 +123,20 @@ await declineConnectionPayment({ identity, connectionId, approvalId });
 - Over a limit: an approval is `payment` (this payment is over the per-payment limit) or `budget` (it would go past the budget, and `newBudget` is the API's proposed ceiling). One passkey approves it (`approve-payment` or `raise-budget`). A raise is checked against the owner's `budget` before the prompt.
 - A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
 
-## Interrupted wallet setup
+## Deprecated Wallet and Vault functions
 
-`createWallet()` retains the original passkey when setup is interrupted. Calling
-it again resumes that wallet, including after a page reload, and may ask the
-owner to confirm the saved passkey. The pending wallet becomes active after
-initialization succeeds. Its original name and authored allowance stay with it.
+These still call the old Vault or Wallet routes. They stay exported only until
+dexter-fe's pages move to the Dexter Account, and will then be removed. Each is
+marked `@deprecated` in its type declaration.
 
-If enrollment never reached the server and its challenge expires, a fresh
-passkey check can confirm that the saved credential has no server record.
-Connect then clears that pending setup and returns `enrollment_not_saved`.
-The next explicit Create action starts a new wallet. Network errors, generic
-404 responses, and server failures retain the pending setup for another retry.
+- `enableAgentSpend`, `revokeAgentSpend`: use `grantConnection` and `revokeConnection`.
+- `beginAgentAuthority`, `stageAgentAuthority`, `beginBoundedX402Authority`, `stageBoundedX402Authority`: use `grantConnection`.
+- `recoverMissingVaultForAccount`, `runHostedMissingVaultRecoveryProof`: a Dexter Account has no Vault row to repair; use `signInAccountIdentity` and `openAccount`.
+- `recoverWallet`, `passkeyLogin`, `createWalletAccountBindingClient`: use `signInAccountIdentity`.
+- `createPasskeySigner`, `createAnonServerPolicy`: Account operations approve with the passkey inside `openAccount`, `sendFromAccount` and `grantConnection`.
+- `fetchWithWalletIdentity`: use the Account operations, which carry the Account session.
 
-On another device, `recoverWallet()` can finish an enrolled passkey's missing
-wallet initialization after verifying that passkey. Recovery starts with zero
-agent spending allowance. Full sign-in also restores a missing wallet record
-while preserving the credential's existing account binding.
+`createWallet` already refuses with `dexter_wallet_closed`.
 
 ## Install
 
@@ -172,23 +165,35 @@ styles, and motion; it inherits the host font and respects reduced motion.
 
 ```tsx
 import { DexterAccountControl, type UseDexterConnection } from '@dexterai/connect/react';
+import type { AccountIdentityResult } from '@dexterai/connect';
 
-export function AccountEntry({ connection }: { connection: UseDexterConnection }) {
-  return <DexterAccountControl connection={connection} />;
+export function AccountEntry({ connection, identity }: {
+  connection: UseDexterConnection; identity: AccountIdentityResult | null;
+}) {
+  return <DexterAccountControl connection={connection} accountIdentity={identity} />;
 }
 ```
 
-The panel reads the selected account's portfolio while open. Partial pricing is
-labeled Priced assets. A failed read displays Balance unavailable; switching
-accounts clears the previous balance immediately. Wallet holdings are bound to
-`receiveAddress`, the asset address. `walletAddress` identifies the Swig control
-account and must not be used to match a portfolio.
+The default balance reads the Dexter Account with `getAccountBalances`, using
+the Account session passed as `accountIdentity`. It shows the Account's USDC as
+dollars. When the Account also holds SOL or other tokens, the label reads Priced
+assets; when it holds only unpriced assets, the amount is Balance unavailable.
+A failed read displays Balance unavailable; changing Account clears the previous
+balance immediately. Without `accountIdentity`, the default summary makes no
+request and shows Balance unavailable.
 
-The account name opens its wallet. A compact control beneath it copies the
-selected receive address and confirms success after the clipboard accepts it.
+From 0.39.0 the default balance no longer reads the Vault portfolio route, and
+the internal `fetchAccountPortfolio(identity)` / `useAccountPortfolio(identity)`
+take the Account session instead of the selected Wallet. Their result keeps
+`amount` and `partial` and adds `balances`, the raw `AccountBalances`.
+
+The account name opens the Dexter Account. A compact control beneath it copies
+the selected receive address and confirms success after the clipboard accepts it.
 Both remain available when an app supplies its own `renderSummary`.
 
-Destinations open Dexter by default and carry the selected account. Dexter asks
+Destinations open `https://dexter.cash/account` by default: Money, Send,
+Receive, Activity, Apps and agents, and Account settings all go there. They
+carry the selected account. Dexter asks
 for confirmation if a different account is active there. `connection.connect({ userHandle })`
 targets that account's saved credential when available and checks the returned account
 before changing sessions. A device without that saved credential uses its passkey picker.
@@ -324,7 +329,7 @@ The canonical control presents three identity actions:
 
 | Action | Effect |
 |---|---|
-| **Use another Dexter Wallet** | Runs a fresh ceremony and keeps the replacement hidden until the API verifies the pair and the host installs the matching account session |
+| **Switch account** | Runs a fresh ceremony and keeps the replacement hidden until the API verifies the pair and the host installs the matching account session |
 | **Disconnect Dexter** | Clears the host account session and active Wallet; the passkey remains on the device for a later sign-in |
 | **Remove from this device** | Requires explicit confirmation, removes the local Wallet record, and asks the browser to remove its passkey |
 
@@ -383,8 +388,9 @@ Dexter API while preserving provisional Wallet results for the opener. The root
 package continues to expose the complete identity transition rather than its
 private login and browser-roster steps.
 
-### Repair a missing Vault record
+### Repair a missing Vault record (deprecated)
 
+Deprecated: a Dexter Account has no Vault row. Kept until dexter-fe's pages move.
 Connect 0.31.0 includes `recoverMissingVaultForAccount`. Update older installations
 to use this recovery helper alongside the account panel.
 
@@ -422,8 +428,8 @@ export async function handler(req: Request) {
     return new Response('wallet identity required', { status: 403 });
   }
 
-  auth.userHandle;   // stable Dexter Wallet principal
-  auth.vaultAddress; // Wallet capability
+  auth.userHandle;   // stable passkey user handle
+  auth.vaultAddress; // legacy Vault address, when present
   auth.sub;          // account subject
   auth.claims;       // verified JWT payload
 }
@@ -432,23 +438,12 @@ export async function handler(req: Request) {
 The server entry verifies ES256 signatures against Dexter's JWKS and checks the
 issuer and audience. `verifyDexterSession` verifies a token directly.
 
-## Wallet creation and recovery
-
-`createWallet` creates an owner Wallet and passkey. Agent authority remains a
-later, explicit owner action. `recoverWallet` runs a fresh Wallet ceremony for a
-device that already holds a Dexter passkey. Product integrations should route
-full account connection through `useDexterConnection` or
-`connectDexterIdentity`, so the account and Wallet are verified together.
-
 ## Agent authority
 
-Agent integrations build, present, and stage a separate owner grant. The grant
-can include x402 payment rules or other governed actions. It is bound to the
-selected Wallet and remains revocable.
-
-Key helpers include `buildAgentAuthorityRequest`, `beginAgentAuthority`,
-`stageAgentAuthority`, and `readAgentAuthority`. The bounded x402 helpers provide
-the equivalent hosted setup path for x402-only grants.
+Agent connections on the Dexter Account use `grantConnection` (see
+[Agent connections](#agent-connections)). The Vault grant helpers
+`beginAgentAuthority`, `stageAgentAuthority` and the bounded x402 versions are
+deprecated.
 
 ## World ID
 
@@ -476,7 +471,10 @@ The server entry depends only on `jose`.
 
 MIT
 
-### Private wallet activity
+### Private wallet activity (deprecated)
+
+Deprecated: `fetchWithWalletIdentity` sends the Wallet proof to Vault routes.
+Use the Dexter Account operations instead. Kept until dexter-fe's pages move.
 
 Use the retained proof from the existing passkey ceremony for wallet activity and
 owner-operation status. The proof identifies the wallet; the server still verifies

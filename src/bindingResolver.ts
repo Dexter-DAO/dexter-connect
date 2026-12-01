@@ -149,7 +149,10 @@ export interface WalletIdentityFetchInput {
 
 /** Send the retained identity proof to Dexter without exposing its token.
  * Identity permits wallet reads; each financial action still requires its
- * own authorization. Redirects cannot forward the proof to another origin. */
+ * own authorization. Redirects cannot forward the proof to another origin.
+ *
+ * @deprecated Sends the Dexter Wallet proof to Vault routes. Use the Dexter Account operations (`getAccount`, `getAccountBalances`, `sendFromAccount`, ...), which carry the Account session. Kept until dexter-fe's pages move; to be removed.
+ */
 export async function fetchWithWalletIdentity(input: WalletIdentityFetchInput): Promise<Response> {
   const material = walletBindings.get(input.wallet);
   const active = requireActiveWalletIdentity(input.activeWallet);
@@ -267,6 +270,7 @@ function globalFetch(): BindingFetch | null {
 /**
  * Create the API adapter that resolves Wallet/account relation from two
  * independently issued proofs. It never compares browser identifiers.
+ * @deprecated Dexter Wallet/account binding. A Dexter Account session from `signInAccountIdentity` needs no binding. To be removed.
  */
 export function createWalletAccountBindingClient(
   config: WalletAccountBindingClientConfig = {},
