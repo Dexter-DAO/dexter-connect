@@ -55,6 +55,21 @@ export interface AccountOverview {
   /** Which chain the API is using. Anything but `mainnet` is a rehearsal and must be shown as one. */
   readonly network: 'mainnet' | 'test' | null;
   readonly passkey: AccountPasskey | null;
+  /** The owner's own name for themselves, from /me. `null` before the API sends it. */
+  readonly owner: AccountOwner | null;
+  /**
+   * Whether the Account can take money now. `false` while it cannot yet, so a
+   * page shows no receive details until it is. Reads as `true` when the API
+   * does not say.
+   */
+  readonly receiveReady: boolean;
+}
+
+/** Who owns the Account, as they named themselves. A company's name comes with company Accounts. */
+export interface AccountOwner {
+  /** `null` until the owner gives a name. */
+  readonly name: string | null;
+  readonly kind: 'person' | 'company';
 }
 
 export interface AccountTokenBalance {
@@ -75,6 +90,26 @@ export interface AccountBalances {
   readonly tokens: readonly AccountTokenBalance[];
   readonly slot: number;
   readonly commitment: string;
+  /**
+   * Everything the Account holds, SOL included, with the API's dollar price.
+   * Priced holdings come first, by value. Absent from an API that does not
+   * price balances yet.
+   */
+  readonly holdings?: readonly AccountHolding[];
+  /** The whole Account in dollars; `null` when any holding has no price. Absent with `holdings`. */
+  readonly totalUsd?: string | null;
+  /** The sum of the priced holdings in dollars. Absent with `holdings`. */
+  readonly pricedTotalUsd?: string | null;
+}
+
+/** One thing the Account holds, with its dollar price when the API has one. */
+export interface AccountHolding {
+  /** `mint` is `SOL` for SOL itself. */
+  readonly amount: AccountAmount;
+  /** Dollars per whole token, as a decimal string; `null` when unpriced. */
+  readonly priceUsd: string | null;
+  /** Dollars for the amount held, as a decimal string; `null` when unpriced. */
+  readonly valueUsd: string | null;
 }
 
 export interface AccountSendRequest {
@@ -180,6 +215,8 @@ export interface AccountStepView {
   readonly connection: AccountConnectionDetails | null;
   /** Set for closing a Tab. */
   readonly tab: AccountTabCloseDetails | null;
+  /** Set for stopping all agents (`revoke-permissions`): the apps this one approval revokes. */
+  readonly stopAll: AccountStopAllDetails | null;
   readonly phase: AccountStepPhase;
   /** Set once the step is confirmed. */
   readonly signature: string | null;
@@ -222,6 +259,8 @@ export interface AccountOperationState {
   readonly next: string | null;
   /** A connection's id, state or redirect, when the operation's answer carries them. */
   readonly outcome: Readonly<Record<string, string>>;
+  /** Stopping all agents: the connections this step revoked on chain. Present only when the answer carries them. */
+  readonly revoked?: readonly string[];
 }
 
 /**
@@ -252,6 +291,7 @@ interface PreparedStep {
   readonly details: AccountOperationDetails | null;
   readonly connection: AccountConnectionDetails | null;
   readonly tab: AccountTabCloseDetails | null;
+  readonly stopAll: AccountStopAllDetails | null;
   readonly publicKey: {
     readonly challenge: string;
     readonly rpId: typeof DEXTER_RP_ID;
@@ -271,6 +311,8 @@ interface FlowRoute {
 }
 const SETUP_ROUTE: FlowRoute = { flow: 'setup', prepare: '/setup/prepare', complete: '/setup/complete' };
 const SEND_ROUTE: FlowRoute = { flow: 'send', prepare: '/send/prepare', complete: '/send/complete' };
+/** The step that revokes a batch of permissions when the owner stops all agents. */
+const STOP_ALL_STEP = 'revoke-permissions';
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -311,18 +353,19 @@ function cancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ConnectError('user_cancelled');
 }
 
-async function call(identity: AccountIdentityResult, method: 'GET' | 'POST', path: string,
+async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
   body: unknown, uncertain: boolean, signal?: AbortSignal): Promise<unknown> {
   const token = bearer(identity);
+  const sendsBody = method === 'POST' || method === 'PATCH';
   let response: Response;
   try {
     response = await fetch(`${DEXTER_API_BASE}${ACCOUNT_API_PATH}${path}`, {
       method,
       headers: {
         Accept: 'application/json', Authorization: `Bearer ${token}`,
-        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        ...(sendsBody ? { 'Content-Type': 'application/json' } : {}),
       },
-      ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+      ...(sendsBody ? { body: JSON.stringify(body) } : {}),
       credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
     });
   } catch {
@@ -330,6 +373,7 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST', pat
     // A lost reply to `complete` does not say whether the transaction went out.
     throw new ConnectError(uncertain ? 'account_operation_uncertain' : 'account_unavailable');
   }
+  if (response.status === 204) return null;
   let parsed: unknown;
   try { parsed = await response.json(); }
   catch {
@@ -397,10 +441,10 @@ export function tokenLabel(token: { readonly name: string | null; readonly symbo
 }
 
 function amountFrom(value: unknown): AccountAmount {
-  if (!record(value) || !units(value.amount) || !address(value.mint) || typeof value.decimals !== 'number' ||
+  if (!record(value) || !units(value.amount) || !(value.mint === 'SOL' || address(value.mint)) || typeof value.decimals !== 'number' ||
       !Number.isInteger(value.decimals) || value.decimals < 0 || value.decimals > 18 ||
       (value.symbol !== null && value.symbol !== undefined && !text(value.symbol, 20))) malformed();
-  return Object.freeze({ amount: value.amount, mint: value.mint, decimals: value.decimals,
+  return Object.freeze({ amount: value.amount, mint: value.mint as string, decimals: value.decimals,
     symbol: (value.symbol as string | null | undefined) ?? null, ...namingFrom(value) });
 }
 
@@ -500,7 +544,9 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
     statement: text(value.statement, 1000) ? value.statement : null,
     stepsRemaining: typeof remaining === 'number' && Number.isInteger(remaining) && remaining >= 0 ? remaining : null,
     details: flow === 'connection' || flow === 'tab' ? null : detailsFrom(value.details),
-    connection: flow === 'connection' ? connectionDetailsFrom(value.details) : null,
+    // Stopping all agents names a list of connections, not one; every other connection step names one.
+    connection: flow === 'connection' && value.step !== STOP_ALL_STEP ? connectionDetailsFrom(value.details) : null,
+    stopAll: flow === 'connection' && value.step === STOP_ALL_STEP ? stopAllDetailsFrom(value.details) : null,
     tab: flow === 'tab' ? tabCloseFrom(value.details) : null,
     publicKey: Object.freeze({
       challenge: options.challenge as string, rpId: DEXTER_RP_ID,
@@ -520,11 +566,13 @@ function assertApprovalContext(): void {
 
 let approvalInProgress = false;
 
-async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown): Promise<PreparedStep | null> {
+/** The prepared step, or `null` with the API's own answer when the flow has nothing left to approve. */
+async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown)
+  : Promise<{ readonly step: PreparedStep | null; readonly answer: unknown }> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return preparedFrom(await call(config.identity, 'POST', route.prepare, body, false, config.signal),
-        config.identity, route.flow);
+      const answer = await call(config.identity, 'POST', route.prepare, body, false, config.signal);
+      return { step: preparedFrom(answer, config.identity, route.flow), answer };
     } catch (cause) {
       if (!(cause instanceof ConnectError) || cause.code !== 'chain_not_ready' || attempt >= NOT_READY_RETRIES) throw cause;
       cancelled(config.signal);
@@ -551,7 +599,19 @@ async function complete(config: AccountOperationConfig, route: FlowRoute, body: 
  * approval is checked and held, and nothing is sent until the first money.
  * A send always carries the signature of what it sent.
  */
-type Confirmed = { signature: string | null; next: string | null; outcome: Readonly<Record<string, string>> };
+type Confirmed = {
+  signature: string | null; next: string | null; outcome: Readonly<Record<string, string>>;
+  /** Stopping all agents: the connections this step revoked. */
+  revoked?: readonly string[];
+};
+
+/** A stop-all answer's `revoked` list; `undefined` when the answer has none. */
+function revokedFrom(value: Record<string, unknown>): readonly string[] | undefined {
+  if (value.revoked === undefined || value.revoked === null) return undefined;
+  if (!Array.isArray(value.revoked) || !value.revoked.every(connectionKey)) malformed();
+  return Object.freeze([...value.revoked as string[]]);
+}
+const withRevoked = (revoked: readonly string[] | undefined) => revoked === undefined ? {} : { revoked };
 
 /** The string fields a step's answer carries beyond its signature (a connection's id, state or redirect). */
 function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, string>> {
@@ -568,7 +628,7 @@ function confirmedFrom(value: unknown, flow: Flow): Confirmed {
   if (!held && !text(value.signature)) malformed();
   if (value.next !== null && value.next !== undefined && !text(value.next, 80)) malformed();
   return { signature: held ? null : value.signature as string, next: (value.next as string | null | undefined) ?? null,
-    outcome: outcomeFrom(value) };
+    outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)) };
 }
 
 const STILL_SENDING_WAIT_MS = 90_000;
@@ -591,7 +651,7 @@ async function landed(config: AccountOperationConfig, flow: Flow, step: string, 
     try { state = await getAccountOperation({ identity: config.identity, operationId }); }
     catch { continue; }
     if (state.status === 'confirmed' && state.signature) {
-      return { signature: state.signature, next: state.next, outcome: state.outcome };
+      return { signature: state.signature, next: state.next, outcome: state.outcome, ...withRevoked(state.revoked) };
     }
     if (state.status === 'failed' || state.status === 'expired') throw new ConnectError('account_operation_failed');
   }
@@ -609,7 +669,7 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
   try { state = await getAccountOperation({ identity: config.identity, operationId }); }
   catch { throw new AccountOperationUnsettledError(operationId, flow, step); }
   if (state.status === 'confirmed' && (state.signature || flow === 'setup')) {
-    return { signature: state.signature, next: state.next, outcome: state.outcome };
+    return { signature: state.signature, next: state.next, outcome: state.outcome, ...withRevoked(state.revoked) };
   }
   if (state.status === 'failed' || state.status === 'prepared' || state.status === 'expired') {
     throw cause instanceof ConnectError && cause.code !== 'account_operation_uncertain'
@@ -618,8 +678,15 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
   throw new AccountOperationUnsettledError(operationId, flow, step);
 }
 
+/** What a flow may watch beyond its signatures: the API's answer when nothing is left, and each confirmed step. */
+interface FlowWatch {
+  readonly finished?: (answer: Record<string, unknown>) => void;
+  readonly confirmed?: (step: Confirmed) => void;
+}
+
 async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: unknown,
-  check?: (step: string, prepared: { details: AccountOperationDetails | null; connection: AccountConnectionDetails | null; tab: AccountTabCloseDetails | null }) => void,
+  check?: (step: string, prepared: Pick<PreparedStep, 'details' | 'connection' | 'tab' | 'stopAll'>) => void,
+  watch?: FlowWatch,
 ): Promise<AccountFlowResult> {
   const { flow } = route;
   assertApprovalContext();
@@ -629,13 +696,16 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
   try {
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
-      const prepared = await prepare(config, route, body);
-      if (prepared === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
-      check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab });
+      const { step: prepared, answer } = await prepare(config, route, body);
+      if (prepared === null) {
+        watch?.finished?.(answer as Record<string, unknown>);
+        return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
+      }
+      check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll });
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
-        details: prepared.details, connection: prepared.connection, tab: prepared.tab, signature: null,
+        details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll, signature: null,
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
@@ -672,12 +742,13 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         result = await settle(config, flow, prepared.step, prepared.operationId, cause);
       }
       if (result.signature) signatures.push(result.signature);
+      watch?.confirmed?.(result);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
       if (next === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: result.outcome });
       config.onStep?.({
         step: next, summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
-        signature: null, phase: 'preparing',
+        stopAll: null, signature: null, phase: 'preparing',
       });
     }
     throw new ConnectError('account_flow_too_long');
@@ -708,7 +779,35 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
   const unsettled = record(pending) && text(pending.operationId) && isFlowName(pending.flow) &&
     text(pending.step, 80)
     ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
-  return Object.freeze({ account, network, passkey, unsettled });
+  return Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
+}
+
+function ownerFrom(value: unknown): AccountOwner | null {
+  if (!record(value)) return null;
+  const name = text(value.name, 200) ? value.name.trim() : '';
+  return Object.freeze({ name: name && [...name].length <= OWNER_NAME_MAX ? name : null,
+    kind: value.kind === 'company' ? 'company' as const : 'person' as const });
+}
+
+const OWNER_NAME_MAX = 80;
+
+/**
+ * Set the name the owner goes by. Dexter shows it on the Account instead of a
+ * wallet nickname. 1 to 80 characters of plain text; refused before any
+ * request otherwise (`invalid_name`). The API answers `wrong_step` (409)
+ * before the Account's opening has started.
+ */
+export async function setOwnerName(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly name: string;
+}): Promise<{ readonly owner: AccountOwner }> {
+  const name = typeof config.name === 'string' ? config.name.normalize('NFC').trim() : '';
+  if (!name || [...name].length > OWNER_NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    throw new ConnectError('invalid_name');
+  }
+  const value = await call(config.identity, 'PATCH', '/me', { ownerName: name }, false, config.signal);
+  const owner = record(value) ? ownerFrom(value.owner) : null;
+  if (owner === null) malformed();
+  return Object.freeze({ owner });
 }
 
 /** Read where one operation stands. See `AccountOperationUnsettledError`. */
@@ -726,7 +825,7 @@ export async function getAccountOperation(config: Pick<AccountOperationConfig, '
   return Object.freeze({
     operationId: value.operationId, flow: value.flow, step: value.step, status: value.status as AccountOperationStatus,
     signature: (value.signature as string | null | undefined) ?? null, next: (value.next as string | null | undefined) ?? null,
-    outcome: outcomeFrom(value),
+    outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)),
   });
 }
 
@@ -748,6 +847,108 @@ export async function getAccountBalances(config: Pick<AccountOperationConfig, 'i
   return Object.freeze({
     wallet: value.wallet, sol: Object.freeze({ lamports: value.sol.lamports }),
     tokens: Object.freeze(tokens), slot: value.slot, commitment: value.commitment,
+    ...pricedFrom(value),
+  });
+}
+
+/** A dollar figure as the API writes it: a plain non-negative decimal string. */
+const usd = (value: unknown): value is string => typeof value === 'string' && /^[0-9]{1,30}(\.[0-9]{1,30})?$/.test(value);
+const optionalUsd = (value: unknown): string | null => {
+  if (value === null || value === undefined) return null;
+  if (!usd(value)) malformed();
+  return value;
+};
+
+/** The priced holdings and totals, when the API sends them; nothing at all from an API that does not. */
+function pricedFrom(value: Record<string, unknown>): Pick<AccountBalances, 'holdings' | 'totalUsd' | 'pricedTotalUsd'> {
+  if (value.holdings === undefined || value.holdings === null) return {};
+  if (!Array.isArray(value.holdings)) malformed();
+  const holdings = value.holdings.map((holding: unknown): AccountHolding => {
+    if (!record(holding)) malformed();
+    return Object.freeze({ amount: amountFrom(holding.amount), priceUsd: optionalUsd(holding.priceUsd), valueUsd: optionalUsd(holding.valueUsd) });
+  });
+  return { holdings: Object.freeze(holdings), totalUsd: optionalUsd(value.totalUsd), pricedTotalUsd: optionalUsd(value.pricedTotalUsd) };
+}
+
+/** The ranges the portfolio history reads. */
+export type AccountPortfolioRange = '1D' | '1W' | '1M' | '3M' | '1Y' | 'MAX';
+const PORTFOLIO_RANGES: readonly AccountPortfolioRange[] = ['1D', '1W', '1M', '3M', '1Y', 'MAX'];
+
+/** One holding at one point of the history. `quantity` is in whole tokens. */
+export interface AccountPortfolioPointHolding {
+  readonly mint: string;
+  readonly symbol: string | null;
+  readonly quantity: string;
+  readonly priceUsd: string | null;
+  readonly valueUsd: string | null;
+}
+
+export interface AccountPortfolioPoint {
+  readonly at: string;
+  /** The whole Account in dollars; `null` when any holding lacked a price. */
+  readonly valueUsd: string | null;
+  /** The priced holdings in dollars; always set. */
+  readonly pricedValueUsd: string;
+  readonly holdings: readonly AccountPortfolioPointHolding[];
+}
+
+/**
+ * The Account's value over a range, evenly spaced. `partial` means the chain
+ * history was cut short (`coverage.historyComplete` false): the points then
+ * come from recorded snapshots, or there are none.
+ */
+export interface AccountPortfolioHistory {
+  readonly range: AccountPortfolioRange;
+  readonly observedAt: string | null;
+  readonly status: 'complete' | 'partial';
+  readonly coverage: {
+    readonly startAt: string | null;
+    readonly endAt: string | null;
+    readonly historyComplete: boolean;
+    readonly reason: string | null;
+  };
+  readonly points: readonly AccountPortfolioPoint[];
+  /** `unavailable` until the Account's deposits and withdrawals are told apart from gains. */
+  readonly performance: {
+    readonly status: 'available' | 'unavailable';
+    readonly changeUsd: string | null;
+    readonly reason: string | null;
+  };
+}
+
+/** Read the Account's value over `range`. The API answers `wrong_step` (409) before the Account is set up. */
+export async function getPortfolioHistory(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly range: AccountPortfolioRange;
+}): Promise<AccountPortfolioHistory> {
+  if (!PORTFOLIO_RANGES.includes(config.range)) throw new ConnectError('invalid_portfolio_range');
+  const value = await call(config.identity, 'GET', `/portfolio/history?range=${config.range}`, undefined, false, config.signal);
+  if (!record(value) || !Array.isArray(value.points) || !record(value.coverage)) malformed();
+  if (value.period !== undefined && value.period !== config.range) malformed();
+  const points = value.points.map((point: unknown): AccountPortfolioPoint => {
+    const at = record(point) ? time(point.at) : null;
+    if (!record(point) || at === null || !usd(point.pricedValueUsd) || !Array.isArray(point.holdings)) malformed();
+    const holdings = point.holdings.map((holding: unknown): AccountPortfolioPointHolding => {
+      if (!record(holding) || !(holding.mint === 'SOL' || address(holding.mint)) || !usd(holding.quantity) ||
+          (holding.symbol !== null && holding.symbol !== undefined && !text(holding.symbol, 20))) malformed();
+      return Object.freeze({ mint: holding.mint as string, symbol: (holding.symbol as string | null | undefined) ?? null,
+        quantity: holding.quantity, priceUsd: optionalUsd(holding.priceUsd), valueUsd: optionalUsd(holding.valueUsd) });
+    });
+    return Object.freeze({ at, valueUsd: optionalUsd(point.valueUsd), pricedValueUsd: point.pricedValueUsd, holdings: Object.freeze(holdings) });
+  });
+  const coverage = value.coverage;
+  const performance = record(value.performance) ? value.performance : {};
+  return Object.freeze({
+    range: config.range, observedAt: time(value.observedAt),
+    status: value.status === 'complete' ? 'complete' as const : 'partial' as const,
+    coverage: Object.freeze({ startAt: time(coverage.startAt), endAt: time(coverage.endAt),
+      historyComplete: coverage.historyComplete === true, reason: text(coverage.reason, 80) ? coverage.reason : null }),
+    points: Object.freeze(points),
+    performance: Object.freeze({
+      status: performance.status === 'available' ? 'available' as const : 'unavailable' as const,
+      changeUsd: typeof performance.changeUsd === 'string' && /^-?[0-9]{1,30}(\.[0-9]{1,30})?$/.test(performance.changeUsd)
+        ? performance.changeUsd : null,
+      reason: text(performance.reason, 80) ? performance.reason : null,
+    }),
   });
 }
 
@@ -761,7 +962,7 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   if (existing?.status === 'ready' || existing?.status === 'held') return existing;
   config.onStep?.({
     step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
-    signature: null, phase: 'preparing',
+    stopAll: null, signature: null, phase: 'preparing',
   });
   await runFlow(config, SETUP_ROUTE, {});
   const account = await getAccount(config);
@@ -847,6 +1048,13 @@ export interface AccountConnection {
   readonly state: 'pending' | 'active' | 'stopped' | 'revoked';
   readonly createdAt: string | null;
   readonly stoppedAt: string | null;
+  /**
+   * Why it stopped: `owner`, the owner stopped it (alone or with Stop all);
+   * `refresh_replayed`, Dexter stopped it because the agent's sign-in was
+   * used twice, a sign that it may have been copied. `null` while it runs, or
+   * when the API does not say.
+   */
+  readonly stoppedReason: 'owner' | 'refresh_replayed' | null;
   readonly revokedAt: string | null;
 }
 
@@ -857,7 +1065,9 @@ function connectionFrom(value: unknown): AccountConnection {
   if (state === null) malformed();
   return Object.freeze({
     connectionId: value.connectionId, client: clientFrom(value.client), limits: limitsFrom(value.limits),
-    state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt), revokedAt: time(value.revokedAt),
+    state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt),
+    stoppedReason: value.stoppedReason === 'owner' || value.stoppedReason === 'refresh_replayed' ? value.stoppedReason : null,
+    revokedAt: time(value.revokedAt),
   });
 }
 
@@ -992,6 +1202,59 @@ export async function revokeConnection(config: AccountOperationConfig & {
   return Object.freeze({ ...result, state: 'revoked' as const });
 }
 
+/** What one Stop all approval revokes, as the API prepared it. */
+export interface AccountStopAllDetails {
+  /** The apps whose permissions this approval revokes on chain. `client` is `null` when the API has none on record. */
+  readonly connections: readonly { readonly connectionId: string; readonly client: AccountConnectionClient | null }[];
+  /** How many connections Dexter's servers stopped when this step was prepared. */
+  readonly stopped: number;
+}
+
+const count = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
+  if (!record(value) || !Array.isArray(value.connections) || value.connections.length === 0 || count(value.stopped) === null) malformed();
+  const connections = value.connections.map((entry: unknown) => {
+    if (!record(entry) || !connectionKey(entry.connectionId)) malformed();
+    return Object.freeze({ connectionId: entry.connectionId,
+      client: entry.client === undefined || entry.client === null ? null : clientFrom(entry.client) });
+  });
+  if (new Set(connections.map(entry => entry.connectionId)).size !== connections.length) malformed();
+  return Object.freeze({ connections: Object.freeze(connections), stopped: value.stopped as number });
+}
+
+/**
+ * Stop every agent connection at once. Dexter's servers stop signing for all
+ * of them when the first step is prepared, before any prompt. Each passkey
+ * approval (`revoke-permissions`) then revokes a batch of their permissions
+ * on chain; the flow keeps preparing while the API says more remain. When
+ * nothing is left to revoke on chain, it finishes with no prompt at all.
+ *
+ * `stopped` is how many connections this press stopped on Dexter's servers;
+ * `revoked` lists the connections whose permissions were revoked on chain.
+ */
+export async function stopAllConnections(config: AccountOperationConfig): Promise<AccountFlowResult & {
+  readonly stopped: number;
+  readonly revoked: readonly string[];
+}> {
+  const seen: { stopped: number | null } = { stopped: null };
+  const revoked: string[] = [];
+  const result = await runFlow(config,
+    { flow: 'connection', prepare: '/connections/stop-all/prepare', complete: '/connections/revoke/complete' },
+    {},
+    (step, { stopAll }) => {
+      // The owner approves revoking the listed permissions and nothing else.
+      if (step !== STOP_ALL_STEP || stopAll === null) throw new ConnectError('account_operation_mismatch');
+      seen.stopped ??= stopAll.stopped;
+    },
+    {
+      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; },
+      confirmed: step => { for (const id of step.revoked ?? []) if (!revoked.includes(id)) revoked.push(id); },
+    });
+  return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked) });
+}
+
 // ---- Needs approval -------------------------------------------------------
 // An agent that goes over a limit is never at a dead end: the API holds the
 // payment and gives the agent a link for the owner, where one passkey approves
@@ -1115,6 +1378,11 @@ export interface AccountTab {
   /** Set when an agent connection opened the Tab. */
   readonly connectionId: string | null;
   readonly canClose: boolean;
+  /**
+   * For an ended Tab: it owes nothing and no settlement hold is in force, so
+   * the money is released. Always `false` for a Tab that has not ended.
+   */
+  readonly settled: boolean;
 }
 
 /** What closing a Tab does, as the API prepared it. */
@@ -1157,6 +1425,7 @@ function tabFrom(value: unknown): AccountTab {
     opensAt: time(value.opensAt), endsAt: time(value.endsAt), state: value.state as AccountTab['state'], close,
     connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
     canClose: record(value.actions) && value.actions.canClose === true && value.state === 'open',
+    settled: value.state === 'ended' && value.settled === true,
   });
 }
 
@@ -1196,4 +1465,93 @@ export async function closeTab(config: AccountOperationConfig & {
   if (result.outcome.tabId !== undefined && result.outcome.tabId !== tabId) malformed();
   const closeAt = result.outcome.closeAt && !Number.isNaN(Date.parse(result.outcome.closeAt)) ? result.outcome.closeAt : null;
   return Object.freeze({ ...result, tabId, closeAt, state: 'closing' as const });
+}
+
+// ---- Activity ----------------------------------------------------------------
+// What moved in and out of the Account, newest first: sends, receipts, trades,
+// Tab payments, agents' purchases. Read one page at a time with an opaque cursor.
+
+/** What an activity item was. A kind this version does not know reads as `other`. */
+export type AccountActivityKind =
+  | 'receive' | 'send' | 'trade' | 'tab_payment' | 'agent_payment' | 'carry' | 'withdraw' | 'swap_fee' | 'other';
+
+const ACTIVITY_KINDS: readonly AccountActivityKind[] =
+  ['receive', 'send', 'trade', 'tab_payment', 'agent_payment', 'carry', 'withdraw', 'swap_fee'];
+
+/** One movement on the Account. */
+export interface AccountActivityItem {
+  /** Stable across pages; use it as a list key. */
+  readonly id: string;
+  readonly at: string;
+  readonly kind: AccountActivityKind;
+  readonly direction: 'in' | 'out';
+  /** For a trade, the amount that went in to the swap. */
+  readonly amount: AccountAmount;
+  /** Who was on the other side. `host` is a seller's host for an agent's purchase; any field may be `null`. */
+  readonly counterparty: { readonly host: string | null; readonly name: string | null; readonly address: string | null };
+  /** Set when an agent connection made it. */
+  readonly connectionId: string | null;
+  readonly signature: string | null;
+  /**
+   * `settled`: read from the chain. `pending`: an agent's payment sent but not
+   * proven yet. `failed`: one that provably cannot land. A status this version
+   * does not know reads as `pending`.
+   */
+  readonly status: 'settled' | 'pending' | 'failed';
+}
+
+export interface AccountActivityPage {
+  readonly items: readonly AccountActivityItem[];
+  /** Pass back as `cursor` for the next page; `null` when there are no more. */
+  readonly next: string | null;
+}
+
+function activityItemFrom(value: unknown): AccountActivityItem {
+  const at = record(value) ? time(value.at) : null;
+  if (!record(value) || !text(value.id, 256) || at === null || typeof value.kind !== 'string' ||
+      (value.direction !== 'in' && value.direction !== 'out') || !record(value.counterparty)) malformed();
+  const party = value.counterparty;
+  if ((party.host !== null && party.host !== undefined && !hostName(party.host)) ||
+      (party.name !== null && party.name !== undefined && !text(party.name, 80)) ||
+      (party.address !== null && party.address !== undefined && !address(party.address)) ||
+      (value.signature !== null && value.signature !== undefined && !text(value.signature))) malformed();
+  return Object.freeze({
+    id: value.id, at,
+    kind: (ACTIVITY_KINDS as readonly unknown[]).includes(value.kind) ? value.kind as AccountActivityKind : 'other',
+    direction: value.direction, amount: amountFrom(value.amount),
+    counterparty: Object.freeze({ host: party.host ? (party.host as string).toLowerCase() : null,
+      name: (party.name as string | null | undefined) ?? null, address: (party.address as string | null | undefined) ?? null }),
+    connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
+    signature: (value.signature as string | null | undefined) ?? null,
+    status: value.status === 'settled' || value.status === 'failed' ? value.status : 'pending',
+  });
+}
+
+/**
+ * Read one page of the Account's activity, newest first. A page can be
+ * shorter than `limit`, even empty, while `next` is still set: the API walked
+ * chain transactions that recorded nothing for this Account. Keep paging
+ * until `next` is `null`. `connectionId` narrows it to one agent connection.
+ * `limit` is 1 to 100 (the API's default is 50).
+ */
+export async function listActivity(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly cursor?: string | null;
+  readonly connectionId?: string | null;
+  readonly limit?: number;
+}): Promise<AccountActivityPage> {
+  const { cursor, connectionId, limit } = config;
+  if ((cursor !== undefined && cursor !== null && !text(cursor, 4096)) ||
+      (connectionId !== undefined && connectionId !== null && !connectionKey(connectionId)) ||
+      (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))) {
+    throw new ConnectError('invalid_activity_request');
+  }
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  if (connectionId) query.set('connectionId', connectionId);
+  if (limit !== undefined) query.set('limit', String(limit));
+  const search = query.toString();
+  const value = await call(config.identity, 'GET', `/activity${search ? `?${search}` : ''}`, undefined, false, config.signal);
+  if (!record(value) || !Array.isArray(value.items) ||
+      (value.next !== null && value.next !== undefined && !text(value.next, 4096))) malformed();
+  return Object.freeze({ items: Object.freeze(value.items.map(activityItemFrom)), next: (value.next as string | null | undefined) ?? null });
 }

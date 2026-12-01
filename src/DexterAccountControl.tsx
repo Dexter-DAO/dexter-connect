@@ -1,9 +1,10 @@
 'use client';
 
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ConnectError } from './types';
-import { signInAccountIdentity, type AccountIdentityResult } from './accountIdentity';
+import { signInAccountIdentity, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
+import { getAccountOverview } from './accountOperations';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
@@ -15,15 +16,31 @@ import { useAccountPortfolio } from './useAccountPortfolio';
 type ConnectionAction = 'credential' | 'connect' | 'switch' | 'retry' | 'disconnect';
 
 export interface DexterAccountControlProps {
-  /** Reuse the app's canonical useDexterConnection instance. */
-  connection: UseDexterConnection;
+  /**
+   * Wallet mode: reuse the app's canonical useDexterConnection instance.
+   * Leave it out for Account mode, driven by `accountIdentity` alone.
+   */
+  connection?: UseDexterConnection;
   /** Provide an independent sign-in for people without a connected wallet. */
   credentialAccess?: { signedIn: boolean; loading: boolean; accept: (result: AccountIdentityResult) => void; clear: () => void };
   /**
    * The owner's Dexter Account session. The default balance reads this
-   * Account; without it the default summary shows no balance.
+   * Account; without it the default summary shows no balance. In Account
+   * mode, `null` means signed out.
    */
   accountIdentity?: AccountIdentityResult | null;
+  /** Account mode: the host is still reading its stored session. */
+  accountLoading?: boolean;
+  /**
+   * Account mode: the heading. Left out, the control reads the owner's name
+   * from the Account, else the passkey's name, else "Dexter Account".
+   */
+  accountName?: string | null;
+  /**
+   * Account mode: forget the stored session. Called after Sign out has ended
+   * it on Dexter's servers, and when the Account API no longer accepts it.
+   */
+  onSignOut?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Shown only after the connection verifies account access. */
@@ -40,14 +57,70 @@ export interface DexterAccountControlProps {
   styleNonce?: string;
 }
 
-/** Branded account entry with canonical connection, balance and settings. */
-export function DexterAccountControl({ connection: dexter, open: controlledOpen,
-  onOpenChange, credentialAccess, accountIdentity = null, profile, navigation, items = [], LinkComponent = AccountLink,
-  renderSummary, formatError = accountConnectionError, className = '', triggerClassName = '', styleNonce,
-}: DexterAccountControlProps) {
+/**
+ * Branded account entry. Account mode (no `connection`): the Dexter Account
+ * signed in with a passkey, its dollar balance, Send, Receive and Agents, and
+ * Sign out; signed out, Sign in and Create side by side. Wallet mode: the
+ * older wallet connection, balance and settings.
+ */
+export function DexterAccountControl(props: DexterAccountControlProps) {
+  return props.connection ? <WalletModeControl {...props} connection={props.connection}/> : <AccountModeControl {...props}/>;
+}
+
+function useOpenState(controlledOpen: boolean | undefined, onOpenChange: ((open: boolean) => void) | undefined) {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = controlledOpen ?? ownOpen;
   const setOpen = (next: boolean) => { if (controlledOpen === undefined) setOwnOpen(next); onOpenChange?.(next); };
+  return [open, setOpen] as const;
+}
+
+/** Keep the panel 16px inside the viewport whatever sits beside the trigger. Returns the shift to apply. */
+function usePanelPlacement(open: boolean, control: RefObject<HTMLDivElement | null>, panel: RefObject<HTMLElement | null>): number {
+  const [shift, setShift] = useState(0);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const position = () => {
+      if (!control.current || !panel.current) return;
+      const width = panel.current.offsetWidth;
+      const normalLeft = control.current.getBoundingClientRect().right - width;
+      const left = Math.max(16, Math.min(normalLeft, window.innerWidth - width - 16));
+      setShift(left - normalLeft);
+    };
+    position();
+    window.addEventListener('resize', position);
+    return () => window.removeEventListener('resize', position);
+  }, [open, control, panel]);
+  return shift;
+}
+
+/** Close on a press or focus outside the control, and on Escape, which returns focus to the trigger. */
+function usePanelDismissal(open: boolean, control: RefObject<HTMLDivElement | null>, trigger: RefObject<HTMLButtonElement | null>,
+  changeOpen: RefObject<(open: boolean) => void>) {
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !control.current?.contains(event.target)) changeOpen.current(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      changeOpen.current(false); trigger.current?.focus();
+    };
+    window.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', key);
+    window.addEventListener('focusin', outside);
+    return () => {
+      window.removeEventListener('pointerdown', outside);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('focusin', outside);
+    };
+  }, [open, control, trigger, changeOpen]);
+}
+
+function WalletModeControl({ connection: dexter, open: controlledOpen,
+  onOpenChange, credentialAccess, accountIdentity = null, profile, navigation, items = [], LinkComponent = AccountLink,
+  renderSummary, formatError = accountConnectionError, className = '', triggerClassName = '', styleNonce,
+}: DexterAccountControlProps & { connection: UseDexterConnection }) {
+  const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<ConnectionAction | null>(null);
   const [error, setError] = useState('');
@@ -55,7 +128,6 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
   const [credentialNeedsSignIn, setCredentialNeedsSignIn] = useState(false);
   const [createdHandle, setCreatedHandle] = useState<string | null>(null);
   const [manageOpen, setManageOpen] = useState(false);
-  const [panelShift, setPanelShift] = useState(0);
   const pendingAction = useRef(false);
   const control = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -103,39 +175,15 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
       setCreatedHandle(null);
     }
   }, [createdHandle, dexter.activeWallet?.userHandle, permissions.accountContentVisible]);
+  const panelShift = usePanelPlacement(open, control, panel);
+  usePanelDismissal(open, control, trigger, changeOpen);
+  // A pending action belongs to the visit that started it.
   useLayoutEffect(() => {
     if (!open) return;
-    const position = () => {
-      if (!control.current || !panel.current) return;
-      const width = panel.current.offsetWidth;
-      const normalLeft = control.current.getBoundingClientRect().right - width;
-      const left = Math.max(16, Math.min(normalLeft, window.innerWidth - width - 16));
-      setPanelShift(left - normalLeft);
-    };
-    position();
-    window.addEventListener('resize', position);
-    return () => { panelVisit.current++; window.removeEventListener('resize', position); };
+    return () => { panelVisit.current++; };
   }, [open]);
   useEffect(() => {
-    if (!open) { setError(''); setCreateOpen(false); setManageOpen(false); return; }
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !control.current?.contains(event.target)) changeOpen.current(false);
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      changeOpen.current(false); trigger.current?.focus();
-    };
-    const focus = (event: FocusEvent) => {
-      if (event.target instanceof Node && !control.current?.contains(event.target)) changeOpen.current(false);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', key);
-    window.addEventListener('focusin', focus);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', key);
-      window.removeEventListener('focusin', focus);
-    };
+    if (!open) { setError(''); setCreateOpen(false); setManageOpen(false); }
   }, [open]);
 
   const run = async (action: ConnectionAction) => {
@@ -249,7 +297,7 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
                 const item = links[key];
                 return item && <LinkComponent key={key} href={item.href} onClick={close}><AccountIcon kind={key}/><span>{item.label ?? (key === 'activity' ? 'Activity' : 'Apps and agents')}</span></LinkComponent>;
               })}
-              {items.filter(item => item.requires === 'wallet' ? canOpenWallet : permissions.accountContentVisible).map(item =>
+              {items.filter(item => item.requires === 'host' || (item.requires === 'wallet' ? canOpenWallet : permissions.accountContentVisible)).map(item =>
                 <LinkComponent key={item.id} href={item.href} onClick={close}>{item.icon}<span>{item.label}</span>{item.hint && <span className="dx-account-destinationHint">{item.hint}</span>}</LinkComponent>)}
             </nav>}
             {hasIdentity && <div className="dx-account-connection">
@@ -271,6 +319,126 @@ export function DexterAccountControl({ connection: dexter, open: controlledOpen,
       </motion.section>}
     </AnimatePresence>
   </div>;
+}
+
+/** Names that say nothing about whose Account it is: the old product name and the passkey's default label. */
+const GENERIC_NAME = /^(dexter|dexter wallet|dexter account)$/i;
+const usableName = (value: string | null | undefined) => {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name && !GENERIC_NAME.test(name) ? name.slice(0, 80) : null;
+};
+
+const ACCOUNT_HOME = 'https://dexter.cash/account';
+/** The Account API no longer accepts this session. */
+const sessionEnded = (code: string | null | undefined) =>
+  code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required';
+
+function AccountModeControl({ accountIdentity = null, accountLoading = false, accountName, onSignOut, open: controlledOpen,
+  onOpenChange, navigation, items = [], LinkComponent = AccountLink, renderSummary, className = '', triggerClassName = '', styleNonce,
+}: DexterAccountControlProps) {
+  const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
+  const [owner, setOwner] = useState<{ key: string; name: string | null } | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const control = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const isOpen = useRef(open);
+  isOpen.current = open;
+  const changeOpen = useRef(setOpen);
+  changeOpen.current = setOpen;
+  const signedOut = useRef(onSignOut);
+  signedOut.current = onSignOut;
+  const reduced = useReducedMotion();
+  const id = useId();
+  const identity = accountLoading ? null : accountIdentity;
+  const key = identity ? `${identity.credential.credentialId}:${identity.session.accessToken}` : null;
+  const links = resolveAccountNavigation({ money: { href: ACCOUNT_HOME, label: 'Dexter Account' },
+    agents: { href: ACCOUNT_HOME, label: 'Agents' }, ...navigation },
+    identity ? { userHandle: identity.credential.userHandle } : null);
+  const shift = usePanelPlacement(open, control, panel);
+  usePanelDismissal(open, control, trigger, changeOpen);
+  const close = () => changeOpen.current(false);
+  const dismiss = () => { close(); trigger.current?.focus(); };
+
+  // The heading: the owner's own name, else the passkey's. Read when the panel opens.
+  useEffect(() => {
+    if (!open || !identity || key === null || accountName !== undefined || owner?.key === key) return;
+    const controller = new AbortController();
+    getAccountOverview({ identity, signal: controller.signal }).then(overview => {
+      if (!controller.signal.aborted) setOwner({ key, name: usableName(overview.owner?.name) ?? usableName(overview.passkey?.name) });
+    }).catch(cause => {
+      if (controller.signal.aborted) return;
+      if (cause instanceof ConnectError && sessionEnded(cause.code)) signedOut.current?.();
+      else setOwner({ key, name: null });
+    });
+    return () => controller.abort();
+  }, [open, identity, key, accountName, owner?.key]);
+
+  const title = (identity && (accountName !== undefined ? usableName(accountName) : owner?.key === key ? owner?.name : null)) || 'Dexter Account';
+  const hostItems = items.filter(item => item.requires === 'host' || (item.requires === 'account' && identity !== null));
+
+  const signOut = async () => {
+    if (!identity || signingOut) return;
+    setSigningOut(true);
+    // Whatever Dexter's servers answer, this device forgets the session.
+    try { await signOutAccountIdentity({ identity }); } catch { /* forgotten below */ }
+    finally {
+      setSigningOut(false);
+      signedOut.current?.();
+      if (isOpen.current) dismiss();
+    }
+  };
+
+  return <div className={`dx-account-control ${className}`} ref={control}>
+    <style nonce={styleNonce}>{ACCOUNT_CONTROL_CSS}</style>
+    <button className={`dx-account-trigger ${triggerClassName}`} ref={trigger} type="button"
+      aria-label={open ? 'Close Dexter Account' : 'Open Dexter Account'} aria-expanded={open}
+      aria-controls={`${id}-menu`} aria-haspopup="dialog" onClick={() => setOpen(!open)}><AccountMark/></button>
+    <AnimatePresence>
+      {open && <motion.section id={`${id}-menu`} role="dialog" aria-labelledby={`${id}-title`}
+        className="dx-account-panel" ref={panel} style={{ right: -shift }}
+        initial={{ opacity: 0, y: reduced ? 0 : -6, scale: reduced ? 1 : .985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: reduced ? 0 : -4 }}
+        transition={{ duration: reduced ? 0 : .2, ease: [.25, .65, .3, 1] }}
+        onAnimationComplete={() => {
+          if (isOpen.current && document.activeElement === trigger.current) panel.current?.querySelector<HTMLElement>('a[href], button:not(:disabled)')?.focus();
+        }}>
+        <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>{title}</h3></div></div>
+        {accountLoading ? <p className="dx-account-status" role="status">Checking your sign-in...</p>
+          : identity ? <div key={key}>
+            {renderSummary ? renderSummary(close)
+              : <AccountBalance identity={identity} navigation={links} LinkComponent={LinkComponent} onNavigate={close}
+                onSessionEnded={() => signedOut.current?.()} styleNonce={styleNonce}/>}
+          </div>
+          : <div className="dx-account-choices">
+            {links.signIn !== false && <LinkComponent href={links.signIn?.href ?? ACCOUNT_HOME} onClick={close}>{links.signIn?.label ?? 'Sign in'}</LinkComponent>}
+            {links.create !== false && <LinkComponent href={links.create?.href ?? ACCOUNT_HOME} onClick={close}>{links.create?.label ?? 'Create'}</LinkComponent>}
+          </div>}
+        {((identity && links.agents) || hostItems.length > 0) && <nav className="dx-account-destinations" aria-label="Your Dexter Account">
+          {identity && links.agents && <LinkComponent href={links.agents.href} onClick={close}><AccountIcon kind="agents"/><span>{links.agents.label ?? 'Agents'}</span></LinkComponent>}
+          {hostItems.map(item => <LinkComponent key={item.id} href={item.href} onClick={close}>{item.icon}<span>{item.label}</span>{item.hint && <span className="dx-account-destinationHint">{item.hint}</span>}</LinkComponent>)}
+        </nav>}
+        {identity && <button type="button" className="dx-account-signOut" onClick={() => void signOut()} disabled={signingOut}>
+          {signingOut ? 'Signing out...' : 'Sign out'}
+        </button>}
+      </motion.section>}
+    </AnimatePresence>
+  </div>;
+}
+
+/** The Account's dollar balance, Send and Receive; a link to finish opening when the Account isn't set up yet. */
+function AccountBalance({ identity, onSessionEnded, ...props }: Pick<DexterAccountControlProps, 'navigation' | 'LinkComponent' | 'styleNonce'> & {
+  identity: AccountIdentityResult; onNavigate: () => void; onSessionEnded: () => void;
+}) {
+  const { amount, partial, loading, error, refresh } = useAccountPortfolio(identity);
+  const ended = useRef(onSessionEnded);
+  ended.current = onSessionEnded;
+  useEffect(() => { if (sessionEnded(error)) ended.current(); }, [error]);
+  const Link = props.LinkComponent ?? AccountLink;
+  if (error === 'not_found' || error === 'wrong_step') {
+    return <Link className="dx-account-open" href={(props.navigation?.money || undefined)?.href ?? ACCOUNT_HOME} onClick={props.onNavigate}>Open your Dexter Account</Link>;
+  }
+  return <DexterAccountSummary amount={amount} partial={partial} loading={loading} refresh={refresh} {...props}/>;
 }
 
 function ReceiveAddressCopy({ address }: { address: string }) {

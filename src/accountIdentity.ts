@@ -338,3 +338,36 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
     });
   });
 }
+
+/**
+ * Sign out of the Dexter Account. Ends this session on Dexter's servers, or
+ * with `everywhere` every session of the same passkey, on every device. The
+ * API answers 204, also for a session that was already signed out. A session
+ * the API no longer accepts (expired) counts as signed out, except with
+ * `everywhere`, which needs a live session to reach the others. The caller
+ * then forgets the session it stored.
+ */
+export async function signOutAccountIdentity(config: {
+  readonly identity: AccountIdentityResult;
+  readonly everywhere?: boolean;
+  readonly apiBase?: string;
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  const apiBase = resolveDexterApiBase(config.apiBase);
+  const token = config.identity?.session?.accessToken;
+  if (typeof token !== 'string' || token.length === 0 || /\s/.test(token)) throw new ConnectError('account_session_required');
+  const everywhere = config.everywhere === true;
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${ACCOUNT_IDENTITY_API_PATH}/session${everywhere ? '?scope=all' : ''}`, {
+      method: 'DELETE', headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      credentials: 'omit', cache: 'no-store', redirect: 'error', signal: config.signal,
+    });
+  } catch {
+    if (config.signal?.aborted) throw new ConnectError('user_cancelled');
+    throw new ConnectError('account_identity_unavailable');
+  }
+  if (response.status === 204) return;
+  if (response.status === 401 && !everywhere) return;
+  throw new ConnectError(response.ok ? 'account_identity_result_malformed' : await readErrorCode(response));
+}

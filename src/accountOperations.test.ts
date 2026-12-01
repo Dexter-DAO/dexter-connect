@@ -7,8 +7,10 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 import type { AccountIdentityResult } from './accountIdentity';
 import {
   AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, tokenLabel, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
-  openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
+  openAccount, parseAccountAmount, sendFromAccount, stopAllConnections, setOwnerName, listActivity, getPortfolioHistory, type AccountStepView,
 } from './accountOperations';
+import { signOutAccountIdentity } from './accountIdentity';
+import { shapes } from './__tests__/accountApiShapes';
 import { bytesToBase64url } from './base64';
 
 const CREDENTIAL = 'Y3JlZGVudGlhbC1pZA';
@@ -74,11 +76,12 @@ describe('reading the Account', () => {
     replies.push(json({ account: null, network: 'local-validator', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' } }));
     expect(await getAccountOverview({ identity })).toEqual({
       account: null, network: 'test', passkey: { name: 'My laptop', createdAt: '2026-11-30T10:21:19.000Z' }, unsettled: null,
+      owner: null, receiveReady: true,
     });
     replies.push(json({ account: null, network: 'mainnet' }));
-    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: 'mainnet', passkey: null, unsettled: null });
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: 'mainnet', passkey: null, unsettled: null, owner: null, receiveReady: true });
     replies.push(json({ account: null }));
-    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: null, passkey: null, unsettled: null });
+    expect(await getAccountOverview({ identity })).toEqual({ account: null, network: null, passkey: null, unsettled: null, owner: null, receiveReady: true });
   });
 
   it('reads an operation whose outcome is not known yet', async () => {
@@ -527,8 +530,12 @@ describe('agent connections', () => {
   it('lists and reads connections', async () => {
     const connection = { connectionId: 'conn_1', client: review.client, limits: { ...limits, budget: total('500000000', '497000000') },
       state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
-    replies.push(json({ connections: [connection] }), json(connection));
-    expect((await listConnections({ identity }))[0].state).toBe('active');
+    replies.push(json({ connections: [connection, { ...connection, connectionId: 'conn_2', state: 'stopped', stoppedAt: '2026-12-01T01:00:00Z',
+      stoppedReason: 'refresh_replayed' }, { ...connection, connectionId: 'conn_3', stoppedReason: 'something-new' }] }), json(connection));
+    const listed = await listConnections({ identity });
+    expect(listed[0]).toMatchObject({ state: 'active', stoppedReason: null });
+    expect(listed[1]).toMatchObject({ state: 'stopped', stoppedReason: 'refresh_replayed' });
+    expect(listed[2].stoppedReason).toBeNull();
     const read = await getConnection({ identity, connectionId: 'conn_1' });
     expect(read.limits.budget).toMatchObject({ kind: 'total', remaining: { amount: '497000000' } });
   });
@@ -573,6 +580,57 @@ describe('agent connections', () => {
     replies.push(json(grantStep()), new TypeError('network'), new TypeError('network'),
       json({ operationId: 'op_grant-permission', flow: 'connection', step: 'grant-permission', status: 'sending', signature: null, next: null }));
     await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'account_operation_unsettled', flow: 'connection' });
+  });
+
+  describe('stopping all agents', () => {
+    const claude = { host: 'claude.ai', verified: true, name: 'Claude', kind: 'claude' as const };
+    const stopStep = (ids: string[], stopped: number, remaining: number) => prepared('revoke-permissions', {
+      stepsRemaining: remaining,
+      details: { connections: ids.map(connectionId => ({ connectionId, client: connectionId === 'conn_9' ? null : claude })), stopped },
+    });
+
+    it('revokes every permission batch by batch, following next, with one passkey per batch', async () => {
+      replies.push(
+        json(stopStep(['conn_1', 'conn_2', 'conn_3', 'conn_4'], 5, 2)),
+        json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: 'revoke-permissions',
+          connectionId: 'conn_1', state: 'revoked', revoked: ['conn_1', 'conn_2', 'conn_3', 'conn_4'] }),
+        json(stopStep(['conn_9'], 1, 1)),
+        json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigB', next: null,
+          connectionId: 'conn_9', state: 'revoked', revoked: ['conn_9'] }),
+      );
+      const shown: string[] = [];
+      const result = await stopAllConnections({ identity, onStep: view => {
+        if (view.phase === 'ready' || view.phase === 'passkey') shown.push(`${view.stepsRemaining}:${view.stopAll?.connections.map(c => c.client?.name ?? c.connectionId).join(',')}`);
+      } });
+      expect(result).toMatchObject({ signatures: ['sigA', 'sigB'], stopped: 5, revoked: ['conn_1', 'conn_2', 'conn_3', 'conn_4', 'conn_9'] });
+      expect(shown).toEqual(['2:Claude,Claude,Claude,Claude', '1:conn_9']);
+      expect(calls.map(entry => entry.url.split('/v1')[1])).toEqual([
+        '/connections/stop-all/prepare', '/connections/revoke/complete', '/connections/stop-all/prepare', '/connections/revoke/complete',
+      ]);
+      expect(calls[0]).toMatchObject({ method: 'POST', body: {} });
+      expect(webauthn.startAuthentication).toHaveBeenCalledTimes(2);
+    });
+
+    it('finishes with no prompt when nothing is left to revoke on chain', async () => {
+      replies.push(json({ status: 'complete', next: null, stopped: 3 }));
+      expect(await stopAllConnections({ identity })).toMatchObject({ signatures: [], stopped: 3, revoked: [] });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('refuses to prompt for any step but revoke-permissions', async () => {
+      replies.push(json(prepared('grant-permission', { details: { connectionId: 'conn_1' } })));
+      await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      replies.push(json(prepared('revoke-permissions', { details: { connections: [], stopped: 1 } })));
+      await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('takes the revoked list from the operation record when the reply was lost', async () => {
+      replies.push(json(stopStep(['conn_1'], 1, 1)), new TypeError('network'), new TypeError('network'),
+        json({ operationId: 'op_revoke-permissions', flow: 'connection', step: 'revoke-permission', status: 'confirmed', signature: 'sigA',
+          next: null, connectionId: 'conn_1', state: 'revoked', revoked: ['conn_1'] }));
+      expect(await stopAllConnections({ identity })).toMatchObject({ signatures: ['sigA'], stopped: 1, revoked: ['conn_1'] });
+    });
   });
 
   describe('a payment over the limits', () => {
@@ -649,6 +707,13 @@ describe('tabs', () => {
     expect(views[0]).toBe('3750000');
   });
 
+  it('says whether an ended Tab has settled, and never for one still open', async () => {
+    replies.push(json([{ ...open, state: 'ended', settled: true, actions: { canClose: false } }, { ...open, settled: true },
+      { ...open, state: 'ended' }]));
+    const tabs = await listTabs({ identity });
+    expect(tabs.map(tab => tab.settled)).toEqual([true, false, false]);
+  });
+
   it('refuses to prompt for closing a different Tab', async () => {
     replies.push(json(prepared('close-tab', { details: { tabId: TAB.replace(/a$/, 'c') } })));
     await expect(closeTab({ identity, tabId: TAB })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
@@ -662,5 +727,145 @@ describe('token names', () => {
     expect(tokenLabel({ name: 'USD Coin', symbol: 'USDC', verified: true })).toEqual({ text: 'USD Coin', verified: true });
     expect(tokenLabel({ name: 'BONK2', symbol: null, verified: false })).toEqual({ text: 'BONK2', verified: false });
     expect(tokenLabel({ name: null, symbol: null, verified: true })).toEqual({ text: 'an unnamed token', verified: false });
+  });
+});
+
+describe('the owner\'s name', () => {
+  it('reads the owner and whether the Account takes money yet', async () => {
+    replies.push(json({ account: null, owner: { name: 'Branch', kind: 'person' }, receiveReady: false }));
+    expect(await getAccountOverview({ identity })).toMatchObject({ owner: { name: 'Branch', kind: 'person' }, receiveReady: false });
+    replies.push(json({ account: null, owner: { name: null, kind: 'company' } }));
+    expect(await getAccountOverview({ identity })).toMatchObject({ owner: { name: null, kind: 'company' }, receiveReady: true });
+  });
+
+  it('sets it with PATCH /me', async () => {
+    replies.push(json({ owner: { name: 'Branch Manager', kind: 'person' } }));
+    expect(await setOwnerName({ identity, name: '  Branch Manager ' })).toEqual({ owner: { name: 'Branch Manager', kind: 'person' } });
+    expect(calls[0]).toMatchObject({ url: 'https://api.dexter.cash/api/account/v1/me', method: 'PATCH', body: { ownerName: 'Branch Manager' },
+      auth: 'Bearer token-abc' });
+  });
+
+  it('refuses a name the API would refuse, before asking, and carries the API\'s refusals', async () => {
+    for (const name of ['', '   ', 'x'.repeat(81), 'tab\there']) {
+      await expect(setOwnerName({ identity, name })).rejects.toMatchObject({ code: 'invalid_name' });
+    }
+    expect(calls).toHaveLength(0);
+    replies.push(json({ error: 'wrong_step', message: 'Start setting up your Account first.' }, 409));
+    await expect(setOwnerName({ identity, name: 'Branch' })).rejects.toMatchObject({ code: 'wrong_step' });
+  });
+});
+
+describe('signing out', () => {
+  it('ends this session, or every session of the passkey', async () => {
+    replies.push(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
+    await signOutAccountIdentity({ identity });
+    await signOutAccountIdentity({ identity, everywhere: true });
+    expect(calls.map(c => [c.method, c.url, c.auth])).toEqual([
+      ['DELETE', 'https://api.dexter.cash/api/connect/account-identity/session', 'Bearer token-abc'],
+      ['DELETE', 'https://api.dexter.cash/api/connect/account-identity/session?scope=all', 'Bearer token-abc'],
+    ]);
+  });
+
+  it('counts a session the API no longer accepts as signed out, except when signing out everywhere', async () => {
+    replies.push(json({ error: 'account_identity_session_invalid' }, 401), json({ error: 'account_identity_session_invalid' }, 401));
+    await expect(signOutAccountIdentity({ identity })).resolves.toBeUndefined();
+    await expect(signOutAccountIdentity({ identity, everywhere: true })).rejects.toMatchObject({ code: 'account_identity_session_invalid' });
+    replies.push(json({ error: 'temporarily_unavailable' }, 503));
+    await expect(signOutAccountIdentity({ identity })).rejects.toMatchObject({ code: 'temporarily_unavailable' });
+  });
+});
+
+describe('activity', () => {
+  it('reads every kind exactly as the API answers it', async () => {
+    replies.push(json(shapes.activity.every_kind));
+    const page = await listActivity({ identity });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/activity');
+    expect(page.next).toBeNull();
+    expect(page.items.map(item => item.kind)).toEqual(['carry', 'agent_payment', 'tab_payment', 'trade', 'swap_fee', 'withdraw', 'receive', 'send']);
+    expect(page.items[1]).toEqual({
+      id: 'tx:2gnkmWXXvJ5iqizCGVQxXWT4vr4k7yEUg9CNom4kMmHTCAq1gr99sh9XQCpXrzVrRy7h4UURVxp2xysg6sxdmttT:0',
+      at: '2025-12-01T11:54:44.000Z', kind: 'agent_payment', direction: 'out',
+      amount: { amount: '10000', mint: 'AB3FQHskSYuWVw4M9EpGdxNzrAjBNiYGpbH4CVzLFene', decimals: 6, symbol: 'USDC', name: null, verified: false },
+      counterparty: { host: 'api.weather-seller.example', name: null, address: 'FR5pWwinRBn35GNhg7bsvw8Q13kRept2pm561DwZCQzT' },
+      connectionId: 'link-token-activity-0001',
+      signature: '2gnkmWXXvJ5iqizCGVQxXWT4vr4k7yEUg9CNom4kMmHTCAq1gr99sh9XQCpXrzVrRy7h4UURVxp2xysg6sxdmttT', status: 'settled',
+    });
+    expect(page.items[4].counterparty).toEqual({ host: null, name: 'Dexter', address: null });
+    expect(page.items[6].direction).toBe('in');
+  });
+
+  it('reads pending and failed agent payments', async () => {
+    replies.push(json(shapes.activity.pending_agent_send), json(shapes.activity.failed_agent_send), json(shapes.activity.empty));
+    expect((await listActivity({ identity })).items[0].status).toBe('pending');
+    expect((await listActivity({ identity })).items[0].status).toBe('failed');
+    expect(await listActivity({ identity })).toEqual({ items: [], next: null });
+  });
+
+  it('pages with the opaque cursor, by connection and limit', async () => {
+    replies.push(json(shapes.activity.page_with_next), json(shapes.activity.page_2));
+    const first = await listActivity({ identity, connectionId: 'link-token-activity-0001', limit: 2 });
+    expect(first.items).toHaveLength(2);
+    expect(first.next).toBe(shapes.activity.page_with_next.next);
+    await listActivity({ identity, cursor: first.next, limit: 2 });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/activity?connectionId=link-token-activity-0001&limit=2');
+    expect(new URL(calls[1].url).searchParams.get('cursor')).toBe(first.next);
+  });
+
+  it('keeps an item of a kind it does not know, as other', async () => {
+    const item = { ...shapes.activity.every_kind.items[0], kind: 'lend', status: 'settled' };
+    replies.push(json({ items: [item], next: 'more' }));
+    const page = await listActivity({ identity });
+    expect(page.items[0].kind).toBe('other');
+    expect(page.next).toBe('more');
+  });
+
+  it('refuses a request the API would refuse, and a malformed item', async () => {
+    for (const request of [{ limit: 0 }, { limit: 101 }, { limit: 2.5 }, { connectionId: '../me' }]) {
+      await expect(listActivity({ identity, ...request })).rejects.toMatchObject({ code: 'invalid_activity_request' });
+    }
+    expect(calls).toHaveLength(0);
+    replies.push(json({ items: [{ ...shapes.activity.every_kind.items[0], direction: 'sideways' }], next: null }));
+    await expect(listActivity({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+  });
+});
+
+describe('priced balances', () => {
+  it('reads the holdings and totals exactly as the API answers them, keeping the older fields', async () => {
+    replies.push(json(shapes.balances));
+    const balances = await getAccountBalances({ identity });
+    expect(balances.tokens).toHaveLength(1);
+    expect(balances.sol).toEqual({ lamports: '9109440' });
+    expect(balances.holdings).toEqual([
+      { amount: { amount: '2500000', mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', decimals: 6, symbol: 'USDC', name: 'USD Coin', verified: true },
+        priceUsd: '1', valueUsd: '2.5' },
+      { amount: { amount: '10000000', mint: 'SOL', decimals: 9, symbol: 'SOL', name: 'Solana', verified: true }, priceUsd: '150', valueUsd: '1.5' },
+      { amount: { amount: '7', mint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', decimals: 0, symbol: null, name: null, verified: false },
+        priceUsd: null, valueUsd: null },
+    ]);
+    expect(balances).toMatchObject({ totalUsd: null, pricedTotalUsd: '4' });
+  });
+
+  it('reads an older API with no prices, leaving the new fields out', async () => {
+    const { holdings: _h, totalUsd: _t, pricedTotalUsd: _p, ...older } = shapes.balances;
+    replies.push(json(older));
+    const balances = await getAccountBalances({ identity });
+    expect('holdings' in balances).toBe(false);
+    expect('totalUsd' in balances).toBe(false);
+  });
+
+  it('reads the portfolio history for a range', async () => {
+    replies.push(json(shapes.portfolioHistory), json(shapes.portfolioHistoryPartial));
+    const week = await getPortfolioHistory({ identity, range: '1W' });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/portfolio/history?range=1W');
+    expect(week).toMatchObject({ range: '1W', status: 'complete', coverage: { historyComplete: true, reason: null },
+      performance: { status: 'unavailable', changeUsd: '2.5', reason: 'unclassified_transfers' } });
+    expect(week.points).toHaveLength(4);
+    expect(week.points[2]).toEqual({ at: '2026-11-29T08:05:00.000Z', valueUsd: '2.5', pricedValueUsd: '2.5', holdings: [
+      { mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', symbol: 'USDC', quantity: '2.5', priceUsd: '1', valueUsd: '2.5' }] });
+    expect('walletAddress' in week).toBe(false);
+    const day = await getPortfolioHistory({ identity, range: '1D' });
+    expect(day).toMatchObject({ status: 'partial', coverage: { historyComplete: false, reason: 'history_source_unavailable' } });
+    expect(day.points[0].valueUsd).toBeNull();
+    await expect(getPortfolioHistory({ identity, range: '2W' as '1W' })).rejects.toMatchObject({ code: 'invalid_portfolio_range' });
   });
 });
