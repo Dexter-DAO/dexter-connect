@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
   openAccount, parseAccountAmount, sendFromAccount, type AccountStepView,
 } from './accountOperations';
 import { bytesToBase64url } from './base64';
@@ -616,5 +616,43 @@ describe('agent connections', () => {
       expect(await declineConnectionPayment({ identity, connectionId: 'conn_1', approvalId: 'apr_1' })).toEqual({ state: 'declined' });
       expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/conn_1/approvals/apr_1/decline');
     });
+  });
+});
+
+describe('tabs', () => {
+  const usdc = (amount: string) => ({ amount, mint: MINT, decimals: 6, symbol: 'USDC' });
+  const TAB = '7xTabAddressBase58aaaaaaaaaaaaaaaaaaaaa';
+  const seller = { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET };
+  const open = { tabId: TAB, seller, cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z',
+    endsAt: null, state: 'open', close: null, connectionId: null, actions: { canClose: true } };
+
+  it('lists the owner\'s Tabs, closing ones with when the close takes effect', async () => {
+    replies.push(json([open, { ...open, tabId: TAB.replace(/a$/, 'b'), state: 'closing', actions: { canClose: true },
+      close: { requestedAt: '2026-11-30T22:00:00.000Z', closeAt: '2026-11-30T22:20:00.000Z', billedAtRequest: usdc('1250000') } }]));
+    const tabs = await listTabs({ identity });
+    expect(tabs[0]).toMatchObject({ state: 'open', canClose: true, seller: { host: 'api.example-seller.com' } });
+    expect(tabs[1]).toMatchObject({ state: 'closing', canClose: false, close: { closeAt: '2026-11-30T22:20:00.000Z' } });
+    expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/tabs');
+    replies.push(json([{ ...open, state: 'closing', close: null }]));
+    await expect(listTabs({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+  });
+
+  it('closes a Tab with one passkey', async () => {
+    replies.push(json(prepared('close-tab', { details: { tabId: TAB, seller, used: usdc('1250000'), returning: usdc('3750000'),
+      closeAt: '2026-11-30T22:20:00.000Z' } })),
+      json({ status: 'confirmed', signature: 'sigT', next: null, tabId: TAB, closeAt: '2026-11-30T22:20:00.000Z', state: 'closing' }));
+    const views: Array<string | undefined> = [];
+    const result = await closeTab({ identity, tabId: TAB, onStep: view => views.push(view.tab?.returning?.amount) });
+    expect(result).toMatchObject({ signatures: ['sigT'], tabId: TAB, closeAt: '2026-11-30T22:20:00.000Z', state: 'closing' });
+    expect(calls[0].url).toBe(`https://api.dexter.cash/api/account/v1/tabs/${TAB}/close/prepare`);
+    expect(calls[1].url).toBe(`https://api.dexter.cash/api/account/v1/tabs/${TAB}/close/complete`);
+    expect(views[0]).toBe('3750000');
+  });
+
+  it('refuses to prompt for closing a different Tab', async () => {
+    replies.push(json(prepared('close-tab', { details: { tabId: TAB.replace(/a$/, 'c') } })));
+    await expect(closeTab({ identity, tabId: TAB })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    await expect(closeTab({ identity, tabId: '../me' })).rejects.toMatchObject({ code: 'invalid_tab' });
   });
 });
