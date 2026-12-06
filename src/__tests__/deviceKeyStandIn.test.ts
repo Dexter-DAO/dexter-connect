@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
 //
-// The device's opener key: Ed25519, non-extractable, kept only as key objects,
-// only its address leaves. Real browsers' IndexedDB is covered by the browser
-// run (Chromium, WebKit, Firefox); here a store that structured-clones like
+// The device key stand-in (test support, the storage shape the SDK's device key
+// entry is matched to): Ed25519, non-extractable, kept only as key objects, only
+// its address leaves. Real browsers' IndexedDB is covered by the browser run
+// (Chromium, WebKit, Firefox); here a store that structured-clones like
 // IndexedDB records exactly what would be written.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspect } from 'node:util';
 
-import { base58Decode, base58Encode } from './base58';
-import { bytesToBase64, bytesToBase64url } from './base64';
-import { DexterOpenerKey, forgetOpenerKey, openerKeyFor, type OpenerKeyStore, type StoredOpenerKey } from './openerKey';
+import { base58Decode, base58Encode } from '../base58';
+import { bytesToBase64, bytesToBase64url } from '../base64';
+import { DexterOpenerKey, forgetOpenerKey, openerKeyFor, type OpenerKeyStore, type StoredOpenerKey } from './deviceKeyStandIn';
 
 const ACCOUNT = 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm';
 const OTHER = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
@@ -35,7 +36,7 @@ let generate: ReturnType<typeof vi.spyOn>;
 beforeEach(() => { generate = vi.spyOn(crypto.subtle, 'generateKey'); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-describe('opener key', () => {
+describe('the device key stand-in', () => {
   it('makes one non-extractable Ed25519 key per Account and keeps using it', async () => {
     const { store, rows } = memoryStore();
     expect(await openerKeyFor(ACCOUNT, { store })).toBeNull();

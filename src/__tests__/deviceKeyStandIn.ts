@@ -1,16 +1,15 @@
-// @dexterai/connect: this device's opener key for Running Tab openings.
+// TEST SUPPORT ONLY, never shipped (tsup's entries don't reach it): a stand-in for the SDK's device key
+// function (`@dexterai/account/device-key`), which the page hands to connect. It keeps the same storage shape the
+// SDK's entry is matched to: IndexedDB database `dexter-connect-opener-keys` version 1, store `keys`, keyed by the
+// Account principal's address, records { privateKey, publicKey, address, createdAt }, an Ed25519 key made
+// non-extractable, and the two refusals `opener_key_unsupported` and `opener_key_unavailable`. connect itself has
+// no key of its own: it calls the function it is given (`DexterDeviceKeyFunction`).
 //
-// A Tab opening is signed by an operator key under a permission the owner's
-// passkey approves; a passkey cannot be that key. The opener key is made in
-// the page with WebCrypto as a non-extractable Ed25519 key, so its private
-// half can sign but can never be read, exported or serialised by any script.
-// It is kept only as a key object in an IndexedDB connect owns, one per
-// Account on this device (the chain knows it as that device's Actor key), and
-// only its public address ever leaves the device. A browser that cannot hold
-// it non-extractable is refused: there is no software fallback.
+// What follows was connect's own module until the packaging ruling (b); it stays as the interface's test double and
+// as the code the three-browser proof runs.
 
-import { base58Encode, isAddress } from './base58';
-import { ConnectError } from './types';
+import { base58Encode, isAddress } from '../base58';
+import { ConnectError } from '../types';
 
 export const OPENER_KEY_DB = 'dexter-connect-opener-keys';
 const DB_VERSION = 1;

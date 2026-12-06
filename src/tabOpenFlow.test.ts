@@ -9,20 +9,6 @@ import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionIns
 const webauthn = vi.hoisted(() => ({ startAuthentication: vi.fn(), browserSupportsWebAuthn: vi.fn(() => true) }));
 vi.mock('@simplewebauthn/browser', () => webauthn);
 
-// This device's opener keys, in a store that structured-clones like connect's IndexedDB (none in happy-dom).
-const keys = vi.hoisted(() => ({ rows: new Map<string, unknown>() }));
-vi.mock('./openerKey', async (original) => {
-  const real = await original<typeof import('./openerKey')>();
-  const store = {
-    get: async (account: string) => keys.rows.has(account) ? structuredClone(keys.rows.get(account)) : undefined,
-    putIfAbsent: async (account: string, value: unknown) => {
-      if (!keys.rows.has(account)) keys.rows.set(account, structuredClone(value));
-      return structuredClone(keys.rows.get(account));
-    },
-    delete: async (account: string) => { keys.rows.delete(account); },
-  };
-  return { ...real, openerKeyFor: (account: string, options: { create?: boolean } = {}) => real.openerKeyFor(account, { ...options, store: store as never }) };
-});
 
 import type { AccountIdentityResult } from './accountIdentity';
 import type { AccountStepView } from './accountOperations';
@@ -31,6 +17,21 @@ import { base58Decode } from './base58';
 import { bytesToBase64, bytesToBase64url } from './base64';
 import { TAB_STEP_EXTRA } from './accountTabOpen';
 import { COMPUTE_BUDGET_PROGRAM_ADDRESS } from './openerMessage';
+import type { DexterDeviceKeyFunction } from './deviceKey';
+import { openerKeyFor } from './__tests__/deviceKeyStandIn';
+
+// The page's device key function: here the stand-in (the SDK entry's storage shape), in a store that
+// structured-clones like IndexedDB (none in happy-dom).
+const keys = { rows: new Map<string, unknown>() };
+const store = {
+  get: async (account: string) => keys.rows.has(account) ? structuredClone(keys.rows.get(account)) : undefined,
+  putIfAbsent: async (account: string, value: unknown) => {
+    if (!keys.rows.has(account)) keys.rows.set(account, structuredClone(value));
+    return structuredClone(keys.rows.get(account));
+  },
+  delete: async (account: string) => { keys.rows.delete(account); },
+};
+const deviceKey: DexterDeviceKeyFunction = (account, { create }) => openerKeyFor(account, { create, store: store as never });
 
 const CREDENTIAL = 'Y3JlZGVudGlhbC1pZA';
 const identity: AccountIdentityResult = {
@@ -86,7 +87,7 @@ const measured = { wireBytes: 900, addresses: 20, signatures: 1 };
 
 async function quoted(): Promise<TabOpenQuote> {
   replies.push(me(), json({ quoteId: 'quote_1', expiresAt: new Date(Date.now() + 600_000).toISOString(), terms }));
-  const result = await quoteTab({ identity, open });
+  const result = await quoteTab({ identity, open, deviceKey });
   if (result.status !== 'quoted') throw new Error('no quote');
   calls = [];
   return result;
@@ -120,7 +121,7 @@ function openerStep(opener: string, overrides: Record<string, unknown> = {}, mes
 describe('quoteTab', () => {
   it('sends the request with this device\'s opener key, and returns the checked terms', async () => {
     replies.push(me(), json({ quoteId: 'quote_1', expiresAt: '2026-12-06T07:10:00.000Z', terms }));
-    const result = await quoteTab({ identity, open });
+    const result = await quoteTab({ identity, open, deviceKey });
     expect(result).toMatchObject({ status: 'quoted', quoteId: 'quote_1', terms: { tab: TAB, termsDigest: 'ab'.repeat(32) } });
     expect(path(calls[1].url)).toBe('/tabs/open/quote');
     const opener = (result as TabOpenQuote).opener;
@@ -128,24 +129,29 @@ describe('quoteTab', () => {
     expect(calls[1].body).toEqual({ ...open, opener: { credential: opener } });
     // The same device key on the next quote.
     replies.push(me(), json({ quoteId: 'quote_2', expiresAt: '2026-12-06T07:10:00.000Z', terms }));
-    expect(((await quoteTab({ identity, open })) as TabOpenQuote).opener).toBe(opener);
+    expect(((await quoteTab({ identity, open, deviceKey })) as TabOpenQuote).opener).toBe(opener);
+  });
+
+  it('refuses to quote without the SDK\'s device key function, before any request', async () => {
+    await expect(quoteTab({ identity, open } as never)).rejects.toMatchObject({ code: 'device_key_function_missing' });
+    expect(calls).toEqual([]);
   });
 
   it('refuses terms that are not what was asked', async () => {
     for (const changed of [{ cap: '25000001' }, { expiresAt: String(Number(EXPIRES_UNIX) + 60) }, { seller: address() },
       { offer: { ...terms.offer, address: address() } }]) {
       replies.push(me(), json({ quoteId: 'quote_1', expiresAt: '2026-12-06T07:10:00.000Z', terms: { ...terms, ...changed } }));
-      await expect(quoteTab({ identity, open })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      await expect(quoteTab({ identity, open, deviceKey })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     }
   });
 
   it('turns the early answers into results', async () => {
     replies.push(me(), json({ status: 'recorded', tabId: TAB, state: 'open' }));
-    expect(await quoteTab({ identity, open })).toEqual({ status: 'recorded', tabId: TAB, state: 'open' });
+    expect(await quoteTab({ identity, open, deviceKey })).toEqual({ status: 'recorded', tabId: TAB, state: 'open' });
     replies.push(me(), json({ error: 'tab_open_unavailable', missing: ['custody', 'cash'] }, 409));
-    expect(await quoteTab({ identity, open })).toEqual({ status: 'unavailable', missing: ['custody', 'cash'] });
+    expect(await quoteTab({ identity, open, deviceKey })).toEqual({ status: 'unavailable', missing: ['custody', 'cash'] });
     replies.push(me(), json({ error: 'principal_not_active', state: 'paused' }, 409));
-    expect(await quoteTab({ identity, open })).toEqual({ status: 'principal-not-active', state: 'paused' });
+    expect(await quoteTab({ identity, open, deviceKey })).toEqual({ status: 'principal-not-active', state: 'paused' });
   });
 });
 
@@ -163,7 +169,7 @@ describe('openTab', () => {
       json({ operationId: 'op_open', status: 'confirmed', signature: 'sigOpen', next: null, tabId: TAB, state: 'open', identityGrantId: 'grant_1' }),
     );
     const views: AccountStepView[] = [];
-    const result = await openTab({ identity, quote, identityGrantId: 'grant_1', programs: [CLAIMS_CORE], onStep: view => views.push(view) });
+    const result = await openTab({ identity, deviceKey, quote, identityGrantId: 'grant_1', programs: [CLAIMS_CORE], onStep: view => views.push(view) });
     expect(result).toEqual({ status: 'open', signatures: ['sig0', 'sig1', 'sig2', 'sigOpen'], tabId: TAB, state: 'open', terms, identityGrantId: 'grant_1' });
     expect(calls.map(entry => path(entry.url))).toEqual(['/me', '/tabs/open/prepare', '/tabs/open/complete', '/tabs/open/prepare',
       '/tabs/open/complete', '/tabs/open/prepare', '/tabs/open/complete', '/tabs/open/prepare', '/tabs/open/complete']);
@@ -189,20 +195,20 @@ describe('openTab', () => {
   it('passes the quote\'s extra fields through, opens by quoteId, reports each prompt and matches the confirm by operation', async () => {
     replies.push(me(), json({ quoteId: 'quote_9', expiresAt: new Date(Date.now() + 600_000).toISOString(), terms,
       asksIdentity: true, prompts: 2, seller: { host: 'books.example', verified: true } }));
-    const quote = await quoteTab({ identity, open }) as TabOpenQuote;
+    const quote = await quoteTab({ identity, open, deviceKey }) as TabOpenQuote;
     expect(quote).toMatchObject({ asksIdentity: true, prompts: 2, seller: { host: 'books.example', verified: true } });
     calls = [];
     const prompts: unknown[] = [];
     replies.push(me(), prompt(0, 2, register(quote.opener)), confirmedPrompt(0, 'open-tab'), prompt(1, 1, permission));
     // The page confirms the first prompt by its operation, then names the wrong one for the second.
     let confirms = 0;
-    await expect(openTab({ identity, quoteId: 'quote_9', programs: [CLAIMS_CORE],
+    await expect(openTab({ identity, deviceKey, quoteId: 'quote_9', programs: [CLAIMS_CORE],
       onPrompt: entry => prompts.push(entry),
       confirmStep: async view => (confirms++ === 0 ? view.operationId : 'op_someone_else') as string,
     })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     expect(prompts).toMatchObject([{ operationId: 'op_0', position: { index: 1, of: 2 } }, { operationId: 'op_1', position: { index: 2, of: 2 } }]);
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
-    await expect(openTab({ identity, quoteId: 'quote_unknown', programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'invalid_tab_open' });
+    await expect(openTab({ identity, deviceKey, quoteId: 'quote_unknown', programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'invalid_tab_open' });
   });
 
   it('turns the early answers into results, with nothing signed', async () => {
@@ -216,7 +222,7 @@ describe('openTab', () => {
       [json({ error: 'principal_not_active', state: 'exiting' }, 409), { status: 'principal-not-active', state: 'exiting' }],
     ] as const) {
       replies.push(me(), reply);
-      expect(await openTab({ identity, quote, programs: [CLAIMS_CORE] })).toEqual(expected);
+      expect(await openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] })).toEqual(expected);
     }
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
@@ -233,14 +239,14 @@ describe('openTab', () => {
   ])('refuses an opening with %s, signing and sending nothing', async (_label, build) => {
     const quote = await quoted();
     replies.push(me(), build(quote.opener));
-    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: expect.stringMatching(/^(account_operation_mismatch|opener_message_refused)$/) });
+    await expect(openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: expect.stringMatching(/^(account_operation_mismatch|opener_message_refused)$/) });
     expect(calls.map(entry => path(entry.url))).toEqual(['/me', '/tabs/open/prepare']);
   });
 
   it('refuses a prompt whose members do not match the quote, before the passkey is asked', async () => {
     const quote = await quoted();
     replies.push(me(), prompt(0, 1, { ...permission, grants: { ...permission.grants, cap: '30000000' } }));
-    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    await expect(openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
 
@@ -249,26 +255,29 @@ describe('openTab', () => {
     replies.push(me(), prompt(0, 1, permission),
       json({ operationId: 'op_0', status: 'failed', signature: null, next: 'open-tab', message: 'The permission was refused.' }),
       json({ operationId: 'op_0', flow: 'tab', step: 'open-tab', status: 'failed', signature: null, next: null }));
-    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'account_operation_failed' });
+    await expect(openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'account_operation_failed' });
   });
 
   it('never asks for PRF, needs the SDK build\'s programs, and needs the device key the quote named', async () => {
     const quote = await quoted();
-    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE], prf: { inputs: { first: new Uint8Array(32) }, onOutput: () => {} } }))
+    await expect(openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE], prf: { inputs: { first: new Uint8Array(32) }, onOutput: () => {} } }))
       .rejects.toMatchObject({ code: 'prf_not_allowed' });
-    await expect(openTab({ identity, quote, programs: [] })).rejects.toMatchObject({ code: 'invalid_tab_open' });
+    await expect(openTab({ identity, deviceKey, quote, programs: [] })).rejects.toMatchObject({ code: 'invalid_tab_open' });
     keys.rows.clear();
     replies.push(me());
-    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'opener_key_unavailable' });
+    await expect(openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] })).rejects.toMatchObject({ code: 'opener_key_unavailable' });
+    calls = [];
+    await expect(openTab({ identity, quote, programs: [CLAIMS_CORE] } as never)).rejects.toMatchObject({ code: 'device_key_function_missing' });
+    expect(calls).toEqual([]);
   });
 
   it('puts no PRF output and no extension results on any body: quote, prepare, a prompt\'s complete, the opening\'s complete', async () => {
     const quote = await quoted();
     replies.push(me(), json({ quoteId: 'quote_1', expiresAt: new Date(Date.now() + 600_000).toISOString(), terms }));
-    await quoteTab({ identity, open });
+    await quoteTab({ identity, open, deviceKey });
     replies.push(me(), prompt(0, 1, permission), confirmedPrompt(0, 'open-tab-opening'), openerStep(quote.opener),
       json({ operationId: 'op_open', status: 'confirmed', signature: 'sigOpen', next: null, tabId: TAB, state: 'open' }));
-    await openTab({ identity, quote, programs: [CLAIMS_CORE] });
+    await openTab({ identity, deviceKey, quote, programs: [CLAIMS_CORE] });
     const posted = calls.filter(entry => entry.method === 'POST');
     expect(posted.map(entry => path(entry.url))).toEqual(['/tabs/open/quote', '/tabs/open/prepare', '/tabs/open/complete', '/tabs/open/prepare', '/tabs/open/complete']);
     const forms = [bytesToBase64url(OUT), bytesToBase64(OUT), Array.from(OUT, b => b.toString(16).padStart(2, '0')).join('')];

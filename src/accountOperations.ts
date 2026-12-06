@@ -19,7 +19,7 @@ import {
   type AccountStepKind, type AccountStepMember, type AccountStepPosition, type OpenTabMissing, type OpenTabRequest, type OpenTabTermsJson,
 } from './accountTabOpen';
 import { isAddress } from './base58';
-import { openerKeyFor } from './openerKey';
+import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, COMPUTE_BUDGET_PROGRAM_ADDRESS } from './openerMessage';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
 import { ConnectError } from './types';
@@ -1900,15 +1900,20 @@ async function principalOf(config: Pick<AccountOperationConfig, 'identity' | 'si
 /**
  * Ask for an opening's terms before anything is signed: the store's offer,
  * the cap and the end the page chose (`expiresAt` from the offer's range).
- * This device's opener key is made here if it has none (only its public key
- * goes to the API). Make the identity grant against `terms.tab` and
- * `terms.termsDigest`, then pass the quote to `openTab`.
+ * `deviceKey` is the SDK's device key function (`@dexterai/account/device-key`):
+ * this device's key is made through it if it has none, and only its public
+ * key goes to the API. Without it the quote is refused
+ * (`device_key_function_missing`). Make the identity grant against
+ * `terms.tab` and `terms.termsDigest`, then pass the quote to `openTab`.
  */
 export async function quoteTab(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
   readonly open: OpenTabRequest;
+  readonly deviceKey: DexterDeviceKeyFunction;
 }): Promise<TabQuoteResult> {
   const request = checkOpenTabRequest(config.open);
-  const key = (await openerKeyFor(await principalOf(config), { create: true }))!;
+  // Refused before any request: connect never makes a key of its own.
+  requireDeviceKeyFunction(config.deviceKey);
+  const key = (await deviceKeyFrom(config.deviceKey, await principalOf(config), true))!;
   let value: unknown;
   try {
     value = await call(config.identity, 'POST', '/tabs/open/quote', { ...request, opener: { credential: key.address } }, false, config.signal);
@@ -1952,6 +1957,8 @@ function quoteFrom(value: unknown): TabOpenQuote {
  * `programs` are the program addresses of the SDK build the page ships (its
  * ClaimsCore, from `@dexterai/account`): the opening may call only those and
  * compute budget. connect pins no Dexter program address of its own.
+ * `deviceKey` is the same SDK device key function the quote used; the opening
+ * is signed only by the key it reports, and only when that is the quote's.
  */
 export async function openTab(config: AccountOperationConfig & ({
   /** The quote `quoteTab` returned. */
@@ -1962,6 +1969,8 @@ export async function openTab(config: AccountOperationConfig & ({
 }) & {
   readonly identityGrantId?: string;
   readonly programs: readonly string[];
+  /** The SDK's device key function (`@dexterai/account/device-key`). */
+  readonly deviceKey: DexterDeviceKeyFunction;
   /** Each prompt as it is about to be shown, after its members are checked: match the screen's approval by `operationId`. */
   readonly onPrompt?: (prompt: TabOpenPrompt) => void;
 }): Promise<OpenTabOutcome> {
@@ -1977,7 +1986,8 @@ export async function openTab(config: AccountOperationConfig & ({
   if (!Array.isArray(programs) || programs.length === 0 || !programs.every(isAddress)) {
     throw new ConnectError('invalid_tab_open', 'programs must be the SDK build\'s program addresses');
   }
-  const key = await openerKeyFor(await principalOf(config));
+  requireDeviceKeyFunction(config.deviceKey);
+  const key = await deviceKeyFrom(config.deviceKey, await principalOf(config), false);
   if (!key || key.address !== quote.opener) {
     throw new ConnectError('opener_key_unavailable', 'This device\'s opener key is not the one the quote named: quote again');
   }

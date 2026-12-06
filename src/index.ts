@@ -68,6 +68,7 @@ export type {
 export { DexterPrfOutput } from './prf';
 export type { DexterPrfRequest, DexterPrfInputs } from './prf';
 // Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
+export type { DexterDeviceKey, DexterDeviceKeyFunction } from './deviceKey';
 export type {
   OpenTabRequest, OpenTabTermsJson, OpenTabMissing, AccountStepKind, AccountStepPosition, AccountStepMember, AccountStepMembers,
   TabGrantsJson, TabStepName,

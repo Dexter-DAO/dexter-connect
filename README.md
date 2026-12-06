@@ -200,17 +200,18 @@ await closeTab({ identity, tabId, confirmStep, onStep });
 ```ts
 import { quoteTab, openTab } from '@dexterai/connect';
 import { CLAIMS_CORE_PROGRAM_ADDRESS } from '@dexterai/account';   // the SDK build the page ships
+import { deviceKey } from '@dexterai/account/device-key';           // the SDK's device key function
 
-const quote = await quoteTab({ identity, open: { offer, cap: { mint, amount }, expiresAt } });
+const quote = await quoteTab({ identity, deviceKey, open: { offer, cap: { mint, amount }, expiresAt } });
 if (quote.status === 'quoted') {
   // Make the identity grant against quote.terms.tab and quote.terms.termsDigest, if the store asks for one.
-  const opened = await openTab({ identity, quoteId: quote.quoteId, identityGrantId, programs: [CLAIMS_CORE_PROGRAM_ADDRESS],
+  const opened = await openTab({ identity, deviceKey, quoteId: quote.quoteId, identityGrantId, programs: [CLAIMS_CORE_PROGRAM_ADDRESS],
     confirmStep, onStep, onPrompt });
 }
 ```
 
 - `quoteTab` fixes the terms for ten minutes before anything is signed. `expiresAt` comes from the store's offer (inside its shortest and longest life); the permission ends at the same instant. The answer carries `terms` (checked against what was asked), `opener` (this device's opener public key) and whatever the API adds for the first screen, untouched.
-- This device's opener key is made at the first quote: Ed25519, non-extractable, kept only as a key object in connect's own IndexedDB, one per Account. Only its public key reaches the API. A browser that cannot hold it that way is refused with `opener_key_unsupported` (and blocked storage with `opener_key_unavailable`); there is no software key.
+- This device's key is the SDK's, not connect's: the page passes the SDK's device key function as `deviceKey` (`{ address, sign(message) }` per Account, a non-exportable Ed25519 key kept across sessions, so a device registers once). connect calls it, made at the first quote, and only its public key reaches the API. Without the function, `quoteTab` and `openTab` refuse with `device_key_function_missing` before any request; the function's own refusals come through as `opener_key_unsupported` (this browser can't hold the key) and `opener_key_unavailable` (storage blocked). A page that never opens a Tab never passes it.
 - `openTab` runs the steps the API sends through the shared approval step: each prompt (register this device, the Tab's budget, its permission, or one prompt covering several) and then the opening this device's key signs with no prompt. Every Tab prompt is named `open-tab`: match it by `operationId` (on the step view and in `onPrompt`). `confirmStep` may resolve with that id; a confirm naming another operation is refused before the passkey is asked.
 - Before a prompt is shown, each member is checked against the quote: the device registered is this device's key, the budget is the Tab's token and cap, the permission names this seller, this cap, this end, this Tab, ceilings at or above the Tab's grace and tail, and the one-order limit when the SDK sets it. A member connect cannot name refuses the whole prompt. Members keep their order, their approval group, the SDK's one-purchase mark and every fact field, untouched; `memberCount` and `lineCount` (members sharing a purchase mark are one line, at most nine lines) come with them.
 - Screens compute their words from the members' facts. `summary`, `statement` and a member's `apiLine` are the API's text, carried as data only: none of them is inside what the passkey signs (the challenge covers the instructions, not their description).
