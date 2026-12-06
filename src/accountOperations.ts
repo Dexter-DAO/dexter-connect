@@ -1263,34 +1263,74 @@ export async function revokeConnection(config: AccountOperationConfig & {
   return Object.freeze({ ...result, state: 'revoked' as const });
 }
 
+/** One permission a Stop all approval revokes on chain. */
+export interface AccountStopAllPermission {
+  /** `connection`: an agent connection's spending permission; `repayment`: a repayment grant; `tab`: a Tab's permission. */
+  readonly kind: 'connection' | 'repayment' | 'tab';
+  /** The connection's id, the repayment grant's id, or the Tab's address. */
+  readonly id: string;
+  /** The app it belongs to, when the API has one on record. */
+  readonly client: AccountConnectionClient | null;
+}
+
 /** What one Stop all approval revokes, as the API prepared it. */
 export interface AccountStopAllDetails {
   /** The apps whose permissions this approval revokes on chain. `client` is `null` when the API has none on record. */
   readonly connections: readonly { readonly connectionId: string; readonly client: AccountConnectionClient | null }[];
+  /**
+   * Every permission this approval revokes, in order. Today's batches list
+   * connections only; once the API sends Stop all as one list, it may also
+   * name repayment grants and Tab permissions, all under one prompt.
+   */
+  readonly permissions: readonly AccountStopAllPermission[];
   /** How many connections Dexter's servers stopped when this step was prepared. */
   readonly stopped: number;
 }
 
+/** PROVISIONAL until the API names it: the one-list form's field and its kinds. Today's `connections` batches keep working. */
+const STOP_ALL_PERMISSIONS_FIELD = 'permissions';
+/** A sanity bound only: the programs fit about 56 revokes in one approval; the final maximum is the API's to state. */
+const STOP_ALL_MAX_PERMISSIONS = 256;
+
 const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
+const optionalClient = (value: unknown) => value === undefined || value === null ? null : clientFrom(value);
+
 function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
-  if (!record(value) || !Array.isArray(value.connections) || value.connections.length === 0 || count(value.stopped) === null) malformed();
-  const connections = value.connections.map((entry: unknown) => {
+  if (!record(value) || count(value.stopped) === null) malformed();
+  const listed = value[STOP_ALL_PERMISSIONS_FIELD];
+  if ((value.connections !== undefined && !Array.isArray(value.connections)) || (listed !== undefined && !Array.isArray(listed))) malformed();
+  const permissions: AccountStopAllPermission[] = [];
+  for (const entry of (value.connections ?? []) as unknown[]) {
     if (!record(entry) || !connectionKey(entry.connectionId)) malformed();
-    return Object.freeze({ connectionId: entry.connectionId,
-      client: entry.client === undefined || entry.client === null ? null : clientFrom(entry.client) });
-  });
-  if (new Set(connections.map(entry => entry.connectionId)).size !== connections.length) malformed();
-  return Object.freeze({ connections: Object.freeze(connections), stopped: value.stopped as number });
+    permissions.push(Object.freeze({ kind: 'connection', id: entry.connectionId, client: optionalClient(entry.client) }));
+  }
+  for (const entry of (listed ?? []) as unknown[]) {
+    if (!record(entry)) malformed();
+    // A permission connect can't name would be revoked unseen: the whole step is refused before the prompt.
+    if (entry.kind !== 'connection' && entry.kind !== 'repayment' && entry.kind !== 'tab') {
+      throw new ConnectError('account_operation_mismatch', 'Stop all names a permission this version does not know');
+    }
+    if (entry.kind === 'tab' ? !tabKey(entry.id) : !connectionKey(entry.id)) malformed();
+    permissions.push(Object.freeze({ kind: entry.kind, id: entry.id as string, client: optionalClient(entry.client) }));
+  }
+  if (permissions.length === 0 || permissions.length > STOP_ALL_MAX_PERMISSIONS ||
+      new Set(permissions.map(entry => `${entry.kind}:${entry.id}`)).size !== permissions.length) malformed();
+  const connections = permissions.filter(entry => entry.kind === 'connection')
+    .map(entry => Object.freeze({ connectionId: entry.id, client: entry.client }));
+  return Object.freeze({ connections: Object.freeze(connections), permissions: Object.freeze(permissions), stopped: value.stopped as number });
 }
 
 /**
  * Stop every agent connection at once. Dexter's servers stop signing for all
  * of them when the first step is prepared, before any prompt. Each passkey
- * approval (`revoke-permissions`) then revokes a batch of their permissions
- * on chain; the flow keeps preparing while the API says more remain. When
- * nothing is left to revoke on chain, it finishes with no prompt at all.
+ * approval (`revoke-permissions`) then revokes the permissions its step lists
+ * on chain: today a batch at a time, following `next` while the API says more
+ * remain; once the API sends Stop all as one list (spending grants, repayment
+ * grants and Tab permissions together), the same call takes it as one step and
+ * one prompt. When nothing is left to revoke on chain, it finishes with no
+ * prompt at all.
  *
  * `stopped` is how many connections this press stopped on Dexter's servers;
  * `revoked` lists the connections whose permissions were revoked on chain.

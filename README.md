@@ -172,7 +172,8 @@ const { stopped, revoked, signatures } = await stopAllConnections({ identity, co
 ```
 
 - The first prepare stops every connection on Dexter's servers before the owner is asked anything. Each passkey approval then revokes a batch of their permissions on chain (up to 4 per approval today), and connect prepares again while the API's `next` is set. `stepsRemaining` counts the approvals, this one included.
-- The step is `revoke-permissions`, and its view carries `stopAll`: `{ connections: [{ connectionId, client }], stopped }`, the apps this approval revokes. Any other step is refused before a prompt (`account_operation_mismatch`).
+- The step is `revoke-permissions`, and its view carries `stopAll`: `{ connections: [{ connectionId, client }], permissions, stopped }`, the apps this approval revokes. `permissions` lists every permission the approval revokes as `{ kind, id, client }`, where `kind` is `connection`, `repayment` (a repayment grant) or `tab` (a Tab's permission, `id` its address). Any other step is refused before a prompt (`account_operation_mismatch`), and so is a step naming a permission kind connect doesn't know.
+- When the API sends Stop all as one list (connections, repayment grants and Tab permissions together, around 56 at most), the same call takes it as one step and one prompt. Name what is revoked from `permissions`.
 - When nothing is left to revoke on chain (every permission already revoked, or never granted), the call finishes with no prompt.
 - The result's `stopped` is how many connections this call stopped on Dexter's servers. `revoked` lists the connections revoked on chain.
 - One run takes at most eight approvals, like every flow. Past that it throws `account_flow_too_long`; the connections are already stopped, and calling again revokes the rest.

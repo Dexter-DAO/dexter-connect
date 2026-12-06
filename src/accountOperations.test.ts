@@ -12,6 +12,7 @@ import {
 import { signOutAccountIdentity } from './accountIdentity';
 import { shapes } from './__tests__/accountApiShapes';
 import { bytesToBase64url } from './base64';
+import { Keypair } from '@solana/web3.js';
 
 const CREDENTIAL = 'Y3JlZGVudGlhbC1pZA';
 const PRINCIPAL = 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm';
@@ -675,6 +676,37 @@ describe('agent connections', () => {
       replies.push(json(prepared('grant-permission', { details: { connectionId: 'conn_1' } })));
       await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
       replies.push(json(prepared('revoke-permissions', { details: { connections: [], stopped: 1 } })));
+      await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('takes Stop all as one list of up to 56 permissions (connections, repayment grants, Tabs) under one prompt', async () => {
+      const permissions = Array.from({ length: 56 }, (_, i) => i % 3 === 0 ? { kind: 'connection', id: `conn_${i}`, client: claude }
+        : i % 3 === 1 ? { kind: 'repayment', id: `rep_${i}`, client: null }
+        : { kind: 'tab', id: Keypair.fromSeed(new Uint8Array(32).fill(i)).publicKey.toBase58(), client: null });
+      replies.push(
+        json(prepared('revoke-permissions', { stepsRemaining: 1, details: { permissions, stopped: 19 } })),
+        json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigAll', next: null,
+          revoked: permissions.map(entry => entry.id) }),
+      );
+      let view: AccountStepView | undefined;
+      const result = await stopAllConnections({ identity, onStep: step => { if (step.phase === 'passkey') view = step; } });
+      expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+      expect(view?.stopAll?.permissions).toHaveLength(56);
+      expect(view?.stopAll?.permissions.map(entry => entry.kind).slice(0, 3)).toEqual(['connection', 'repayment', 'tab']);
+      // The connection entries still read as today's `connections`.
+      expect(view?.stopAll?.connections).toHaveLength(19);
+      expect(result).toMatchObject({ signatures: ['sigAll'], stopped: 19 });
+      expect(result.revoked).toHaveLength(56);
+    });
+
+    it('refuses a one-list step naming a permission it does not know, or one twice, before the prompt', async () => {
+      replies.push(json(prepared('revoke-permissions', { details: { permissions: [{ kind: 'swap', id: 'sw_1' }], stopped: 0 } })));
+      await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      replies.push(json(prepared('revoke-permissions', { details: {
+        connections: [{ connectionId: 'conn_1' }], permissions: [{ kind: 'connection', id: 'conn_1' }], stopped: 1 } })));
+      await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      replies.push(json(prepared('revoke-permissions', { details: { permissions: [{ kind: 'tab', id: 'not-a-tab!' }], stopped: 0 } })));
       await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
       expect(webauthn.startAuthentication).not.toHaveBeenCalled();
     });
