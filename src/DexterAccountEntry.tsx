@@ -141,9 +141,9 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         <p className="dx-entry-intro">Use your account across the apps you connect. You choose what your agents can do.</p>
         {error && <p className="dx-acct-error" role="alert">{error}</p>}
         <div className="dx-entry-actions">
-          {/* Returning owners and new ones get the same weight: neither path is the default. */}
+          {/* Returning owners and new ones get the same weight: the same orange button, neither path the default. */}
           <div className="dx-entry-choices">
-            <button type="button" className="dx-acct-dark" disabled={busy} onClick={() => void run(false)} aria-describedby={hintId}>Sign in</button>
+            <button type="button" className="dx-acct-primary" disabled={busy} onClick={() => void run(false)} aria-describedby={hintId}>Sign in</button>
             <button type="button" className="dx-acct-primary" ref={createButton} disabled={busy || signInOnly}
               onClick={() => { setError(null); setNaming(true); }} aria-describedby={hintId}>Create my account</button>
           </div>

@@ -95,7 +95,7 @@ describe('DexterAccountApproval', () => {
     const css = view.container.querySelector('style')!.textContent!;
     expect(css).toMatch(/\.dx-approval\) :is\(button,a,input\):focus-visible\{outline:3px solid #994018/);
     expect(css).toMatch(/min-height:48px/);
-    expect(css).toMatch(/@media \(prefers-reduced-motion:reduce\)\{:is\(\.dx-acct-primary,\.dx-acct-dark\):active:enabled\{transform:none\}\}/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion:reduce\)\{\.dx-acct-primary:active:enabled\{transform:none\}\}/);
   });
 });
 

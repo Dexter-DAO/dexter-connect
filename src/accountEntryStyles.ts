@@ -3,22 +3,19 @@
 // className can change layout (size, margins, min-height), which sits in
 // zero-specificity :where() rules so the host's own rule wins.
 
-/** The primary orange button, the dark Sign in button, hints, errors and focus rings. */
+/** The orange button (Sign in, Create and Approve all use it), the quiet text button, hints, errors and focus rings. */
 const SHARED = `
-.dx-acct-primary,.dx-acct-dark,.dx-acct-quiet{box-sizing:border-box;max-width:100%;margin:0;font:inherit;font-weight:700;line-height:1.25;letter-spacing:-.01em;text-align:center;text-transform:none;cursor:pointer;touch-action:manipulation}
+.dx-acct-primary,.dx-acct-quiet{box-sizing:border-box;max-width:100%;margin:0;font:inherit;font-weight:700;line-height:1.25;letter-spacing:-.01em;text-align:center;text-transform:none;cursor:pointer;touch-action:manipulation}
 .dx-acct-primary{min-width:min(100%,12rem);min-height:48px;padding:12px 24px;border:1px solid #de560d;border-color:#ff9b64 #de560d #b64108;border-radius:2px;background:#f2671a linear-gradient(#ff7b31,#f2671a 48%,#ec5b0e);box-shadow:inset 0 1px 0 #ffffff47,0 1px 0 #ac470b26;color:#2b1b12}
 .dx-acct-primary:hover:enabled{filter:brightness(1.045)}
 .dx-acct-primary:active:enabled{box-shadow:inset 0 1px 2px #a5420b40;transform:translateY(1px)}
-.dx-acct-dark{min-height:48px;padding:12px 24px;border:1px solid #2b1b12;border-radius:2px;background:#2b1b12;box-shadow:inset 0 1px 0 #ffffff1f,0 1px 0 #2b1b1226;color:#fff8f1}
-.dx-acct-dark:hover:enabled{background:#3d2a1f}
-.dx-acct-dark:active:enabled{transform:translateY(1px)}
 .dx-acct-quiet{min-height:44px;min-width:44px;padding:8px 6px;border:0;background:transparent;color:#5c4b40;font-size:14px;text-decoration:underline;text-decoration-color:#a99a8e;text-underline-offset:.22em}
 .dx-acct-quiet:hover:enabled{color:#30221d;text-decoration-color:currentcolor}
-:is(.dx-acct-primary,.dx-acct-dark,.dx-acct-quiet):disabled{cursor:wait;opacity:.62}
+:is(.dx-acct-primary,.dx-acct-quiet):disabled{cursor:wait;opacity:.62}
 :is(.dx-entry,.dx-approval) :is(button,a,input):focus-visible{outline:3px solid #994018;outline-offset:3px}
 .dx-acct-hint{margin:5px 0 0;color:#665041;font-size:13px;line-height:1.45}
 .dx-acct-error{margin:20px 0 0;color:#902e26;font-size:15px;line-height:1.45;overflow-wrap:anywhere}
-@media (prefers-reduced-motion:reduce){:is(.dx-acct-primary,.dx-acct-dark):active:enabled{transform:none}}
+@media (prefers-reduced-motion:reduce){.dx-acct-primary:active:enabled{transform:none}}
 `;
 
 export const ACCOUNT_ENTRY_CSS = SHARED + `

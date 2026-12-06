@@ -49,11 +49,13 @@ async function submitName() {
 }
 
 describe('DexterAccountEntry', () => {
-  it('offers Sign in and Create side by side at the same weight, each a 44px+ native button', async () => {
+  it('offers Sign in and Create side by side as the same orange button, each a 44px+ native button', async () => {
     view = await render(<DexterAccountEntry/>);
     const choices = view.container.querySelector('.dx-entry-choices')!;
     const buttons = Array.from(choices.querySelectorAll('button'));
     expect(buttons.map(node => node.textContent)).toEqual(['Sign in', 'Create my account']);
+    // One style for both: same class, so the same size, weight, hover, pressed, focus, disabled and busy looks.
+    expect(buttons.map(node => node.className)).toEqual(['dx-acct-primary', 'dx-acct-primary']);
     for (const node of buttons) {
       expect(node.type).toBe('button');
       expect(node.getAttribute('aria-describedby')).toBe(view.container.querySelector('.dx-acct-hint')!.id);
@@ -65,7 +67,24 @@ describe('DexterAccountEntry', () => {
     expect(css).toMatch(/min-height:44px/);
     expect(css).toMatch(/:focus-visible\{outline:3px solid #994018/);
     expect(css).toMatch(/prefers-reduced-motion:reduce/);
+    // No dark-filled button anywhere on the screen.
+    expect(css).not.toContain('dx-acct-dark');
+    expect(css).not.toMatch(/background:#2b1b12/);
+    expect(view.container.querySelector('.dx-acct-dark')).toBeNull();
     expect(view.container.textContent).not.toMatch(/Face ID|wallet|Solana|devnet|mainnet|demo|sandbox/i);
+  });
+
+  it('disables both buttons alike while a passkey is pending', async () => {
+    let finish: (value: unknown) => void = () => {};
+    ids.signIn.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    view = await render(<DexterAccountEntry/>);
+    await click(button('Sign in'));
+    const buttons = Array.from(view.container.querySelectorAll('.dx-entry-choices button'));
+    expect(buttons.map(node => [node.className, (node as HTMLButtonElement).disabled])).toEqual([
+      ['dx-acct-primary', true], ['dx-acct-primary', true],
+    ]);
+    finish(identity);
+    await flush();
   });
 
   it('puts focus on the heading, moves it to the naming step, and returns it to Create on Back', async () => {
