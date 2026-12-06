@@ -385,6 +385,7 @@ phone. Either way the device asks for a passkey.
 - The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
 - `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
+- Sign in with a passkey that isn't a Dexter Account's (an older dexter.cash sign-in, say) shows its own line, and focus goes to Create beside it. This needs the API to answer the sign-in with the error code `credential_unknown`; connect passes the code through as the `ConnectError` code. Any other failed sign-in shows the retry line.
 - `children` show under the buttons, for what the person is signing in for or a way back.
 - Focus moves to each step's heading. Back returns it to Create. Enter in the name field creates the Account.
 

@@ -16,7 +16,8 @@ vi.mock('./accountOperations', async (original) => ({
   ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName,
 }));
 
-import { DexterAccountEntry } from './DexterAccountEntry';
+import { DexterAccountEntry, ERROR_NOT_AN_ACCOUNT } from './DexterAccountEntry';
+import { ConnectError } from './types';
 import { useDexterAccountSession, resetAccountSessionForTests } from './accountSession';
 import { resetAccountNamesForTests, saveNameAfterOpeningStep } from './accountName';
 
@@ -148,6 +149,68 @@ describe('DexterAccountEntry', () => {
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your account.');
     expect(button('Create my account').disabled).toBe(true);
     expect(button('Sign in').disabled).toBe(false);
+  });
+
+  it('says when the chosen passkey isn\'t a Dexter Account\'s, and keeps Create visible and focused', async () => {
+    ids.signIn.mockRejectedValueOnce(new ConnectError('credential_unknown'));
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Sign in'));
+    await flush();
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
+    expect(ERROR_NOT_AN_ACCOUNT).toBe('This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.');
+    const create = button('Create my account');
+    expect(create.disabled).toBe(false);
+    expect(document.activeElement).toBe(create);
+    // The line sits right above the two choices, with Create among them.
+    const alert = view.container.querySelector('[role="alert"]')!;
+    expect(alert.nextElementSibling!.contains(create)).toBe(true);
+    // Create still makes a new passkey: nothing reuses the one just refused.
+    await click(create);
+    expect(heading()!.textContent).toBe('Name your Account');
+    expect(ids.enroll).not.toHaveBeenCalled();
+  });
+
+  it('shows the same line on a first-party request\'s sign-in', async () => {
+    ids.signInAccess.mockRejectedValueOnce(new ConnectError('credential_unknown'));
+    const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
+    view = await render(<DexterAccountEntry accountRequest={request} onAccess={vi.fn()}/>);
+    await click(button('Sign in'));
+    await flush();
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
+    expect(document.activeElement).toBe(button('Create my account'));
+  });
+
+  it('reopens Create when a passkey from an uncertain Create turns out not to be an Account\'s', async () => {
+    ids.enroll.mockRejectedValueOnce(new ConnectError('account_identity_request_uncertain'));
+    ids.signIn.mockRejectedValueOnce(new ConnectError('credential_unknown'));
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Create my account'));
+    await submitName();
+    expect(button('Create my account').disabled).toBe(true);
+    await click(button('Sign in'));
+    await flush();
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
+    expect(button('Create my account').disabled).toBe(false);
+    expect(document.activeElement).toBe(button('Create my account'));
+  });
+
+  it('keeps the retry line for ordinary sign-in failures, including a failed passkey check', async () => {
+    for (const code of ['account_identity_verification_failed', 'account_identity_unavailable', 'webauthn_failed']) {
+      ids.signIn.mockRejectedValueOnce(new ConnectError(code));
+      view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+      await click(button('Sign in'));
+      await flush();
+      expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your account could not be verified. Try the passkey again.');
+      await view.unmount(); view = undefined;
+    }
+  });
+
+  it('never shows the not-an-Account line for Create', async () => {
+    ids.enroll.mockRejectedValueOnce(new ConnectError('credential_unknown'));
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Create my account'));
+    await submitName();
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your account could not be verified. Try the passkey again.');
   });
 
   it('says when the passkey prompt closed', async () => {

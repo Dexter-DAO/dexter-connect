@@ -33,6 +33,14 @@ export interface DexterAccountEntryProps {
 const ERROR_RETRY = 'Your account could not be verified. Try the passkey again.';
 const ERROR_CLOSED = 'The passkey prompt closed. You can try again.';
 const ERROR_SIGN_IN = 'Sign in with the passkey you created to finish setting up your account.';
+/**
+ * Sign in with a passkey that isn't a Dexter Account's, such as an older dexter.cash sign-in.
+ * Placeholder wording until it is chosen.
+ */
+export const ERROR_NOT_AN_ACCOUNT = 'This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.';
+
+/** The API's refusal of a sign-in passkey it has no Dexter Account for, as connect's ConnectError code. */
+const NOT_AN_ACCOUNT_CODE = 'credential_unknown';
 
 /**
  * Sign in or Create a Dexter Account, at equal weight. Create asks for the
@@ -50,6 +58,8 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
   const heading = useRef<HTMLHeadingElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const backFromNaming = useRef(false);
+  // Set when a sign-in failure points the person at Create: focus goes there once the buttons are enabled again.
+  const [toCreate, setToCreate] = useState(0);
   const id = useId();
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
@@ -58,6 +68,8 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
     if (!naming && backFromNaming.current) { backFromNaming.current = false; createButton.current?.focus(); return; }
     heading.current?.focus({ preventScroll: true });
   }, [naming]);
+
+  useEffect(() => { if (toCreate > 0 && !busy) createButton.current?.focus(); }, [toCreate, busy]);
 
   async function run(enroll: boolean) {
     if (inFlight.current || (enroll && signInOnly)) return;
@@ -85,6 +97,12 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         setSignInOnly(true);
         setNaming(false);
         setError(ERROR_SIGN_IN);
+      } else if (!enroll && code === NOT_AN_ACCOUNT_CODE) {
+        // Create stays available next to the line; there is no way to reuse this passkey for a new Account.
+        setError(ERROR_NOT_AN_ACCOUNT);
+        // A Create whose result was uncertain didn't keep that passkey after all: Create is open again.
+        setSignInOnly(false);
+        setToCreate(count => count + 1);
       } else {
         setError(code === 'user_cancelled' ? ERROR_CLOSED : ERROR_RETRY);
       }

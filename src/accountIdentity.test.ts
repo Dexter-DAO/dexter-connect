@@ -74,6 +74,17 @@ describe('new Account credential identity', () => {
     expect(startRegistration).not.toHaveBeenCalled();
   });
 
+  it('passes the API\'s sign-in refusal code through as the ConnectError code', async () => {
+    // A passkey Dexter has no Account for: the code DexterAccountEntry answers with its own line.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'credential_unknown' }), { status: 404 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'credential_unknown' });
+    // What dexter-api sends today for every refused sign-in, an unknown passkey included.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_verification_failed' }), { status: 400 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_verification_failed' });
+  });
+
   it('enrolls the server-assigned identity with one credential ceremony and no wallet initialization', async () => {
     const writes = vi.spyOn(Storage.prototype, 'setItem');
     const fetchMock = setupFetch(enrollChallenge);
