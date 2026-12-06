@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { checkOpenTabRequest, refuseTabOpenPrf, stepPosition, tabStepMembersFrom, termsFrom, TAB_STEP_EXTRA } from './accountTabOpen';
+import { ownerList, tabWorld, termsJson } from './__tests__/tabOpenFixtures';
+import { checkOpenTabRequest, checkQuotedTerms, checkSameTerms, refuseTabOpenPrf, stepPosition, tabStepMembersFrom, termsFrom } from './accountTabOpen';
 
 const OFFER = 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm';
 const MINT = 'GUaY2Z2aBRfyJd5hjBsyziGNq6BPaSq5fb1zJSMZNpt2';
@@ -41,37 +42,44 @@ describe('openTab request', () => {
 
 describe('a passkey step\'s members', () => {
   const OPENER = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
+  const w = tabWorld({ opener: OPENER, mint: MINT, offer: OFFER, expiresAt: String(Date.parse(open.expiresAt) / 1000) });
   const request = checkOpenTabRequest(open, NOW);
-  const terms = termsFrom({ termsDigest: 'ab'.repeat(32), tab: OFFER, mandate: MINT, order: '1', offer: { address: OFFER, version: 1, hash: 'cd'.repeat(32) },
-    seller: MINT, tariffHash: 'ef'.repeat(32), graceSeconds: 900, tail: '0', cap: '25000000', expiresAt: String(Date.parse(open.expiresAt) / 1000),
-    maximumInterest: '0', sellerFeeBps: 0 });
-  const budget = (purchase?: string) => ({ name: 'budget', signers: [OFFER], approval: { by: 'passkey' }, group: 0,
-    measured: { wireBytes: 1, addresses: 1, signatures: 1 }, [TAB_STEP_EXTRA.budget]: { asset: MINT, ceiling: '25000000' },
-    ...(purchase === undefined ? {} : { purchase }) });
+  const terms = termsFrom(termsJson(w));
+  const expected = { opener: OPENER, request, terms };
+  const budget = () => ownerList(w, { register: false, setup: false }).find(step => step.name === 'budget')!;
+  const alone = () => { const { purchase: _gone, ...rest } = budget(); return rest; };
 
-  it('counts members and lines: one purchase\'s members are one line, kept in order, up to nine lines', () => {
-    const nine = Array.from({ length: 9 }, () => budget());
-    expect(tabStepMembersFrom(nine, { opener: OPENER, request, terms })).toMatchObject({ memberCount: 9, lineCount: 9 });
-    expect(() => tabStepMembersFrom([...nine, budget()], { opener: OPENER, request, terms }))
-      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
-    // Twelve members, four of them one purchase and four another: six lines.
-    const grouped = [budget('a'), budget('a'), budget('a'), budget('a'), budget('b'), budget('b'), budget('b'), budget('b'), budget(), budget(), budget(), budget()];
-    const read = tabStepMembersFrom(grouped, { opener: OPENER, request, terms });
-    expect(read).toMatchObject({ memberCount: 12, lineCount: 6 });
-    expect(read.members.map(member => member.purchase)).toEqual(['a', 'a', 'a', 'a', 'b', 'b', 'b', 'b', null, null, null, null]);
-    // A mark that names its parts passes through untouched; members sharing it are one line.
-    const mark = { name: 'own-money setup', parts: ['create_financier_custody', 'open_funding_facility'] };
-    const marked = tabStepMembersFrom([{ ...budget(), purchase: mark }, { ...budget(), purchase: mark }, budget()], { opener: OPENER, request, terms });
-    expect(marked).toMatchObject({ memberCount: 3, lineCount: 2 });
-    expect(marked.members[0].purchase).toEqual(mark);
-    expect(() => tabStepMembersFrom([], { opener: OPENER, request, terms }))
-      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+  it('counts members and lines: a purchase\'s members are one line, the setup\'s one line, kept in order, up to nine lines', () => {
+    const nine = Array.from({ length: 9 }, alone);
+    expect(tabStepMembersFrom(nine, expected)).toMatchObject({ kind: 'budget', memberCount: 9, lineCount: 9 });
+    expect(() => tabStepMembersFrom([...nine, alone()], expected)).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    // Members sharing the SDK's purchase mark are one line; so are those sharing its setup mark.
+    const first = ownerList(w);
+    expect(tabStepMembersFrom(first, expected)).toMatchObject({ memberCount: 7, lineCount: 3 });
+    expect(tabStepMembersFrom([...first.slice(0, 4), alone(), ...first.slice(5)], expected)).toMatchObject({ memberCount: 7, lineCount: 4 });
+    expect(() => tabStepMembersFrom([], expected)).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
   });
 
   it('keeps a member\'s own facts untouched, unknown ones too, and the API\'s line as data', () => {
-    const [member] = tabStepMembersFrom([{ ...budget(), line: 'A budget of 25 USDC for this Tab.', newFact: { x: 1 } }], { opener: OPENER, request, terms }).members;
-    expect(member).toMatchObject({ kind: 'budget', name: 'budget', group: 0, apiLine: 'A budget of 25 USDC for this Tab.', grants: null });
-    expect(member.facts).toEqual({ budget: { asset: MINT, ceiling: '25000000' }, newFact: { x: 1 } });
+    const [member] = tabStepMembersFrom([{ ...alone(), line: 'A budget of 25 USDC for this Tab.', newFact: { x: 1 } }], expected).members;
+    expect(member).toMatchObject({ kind: 'budget', name: 'budget', action: 'create_budget', group: 0, apiLine: 'A budget of 25 USDC for this Tab.',
+      grants: null, opens: null, purchase: null, setupGroup: null });
+    expect(member.facts).toEqual({ budget: { asset: MINT, ceiling: '25000000', address: w.budget }, cluster: termsJson(w).cluster,
+      token: termsJson(w).token, newFact: { x: 1 } });
+  });
+
+  it('checks the quote\'s token, and compares a later step\'s terms whatever order their keys come in', () => {
+    expect(() => checkQuotedTerms(terms, request)).not.toThrow();
+    expect(() => checkQuotedTerms(termsFrom({ ...termsJson(w), token: { mint: OFFER, decimals: 6, known: null } }), request))
+      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    const raw = termsJson(w);
+    const reordered = termsFrom({ ...raw, cluster: { name: 'devnet', genesisHash: w.genesis } });
+    expect(() => checkSameTerms(reordered, terms)).not.toThrow();
+    expect(() => checkSameTerms(termsFrom({ ...raw, cluster: { genesisHash: w.genesis, name: 'mainnet' } }), terms))
+      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    for (const broken of [{ cluster: undefined }, { token: undefined }, { token: { mint: MINT, decimals: 6, known: { name: 'USDC' } } }]) {
+      expect(() => termsFrom({ ...raw, ...broken })).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    }
   });
 
   it('places each prompt among the prompts the API counts', () => {

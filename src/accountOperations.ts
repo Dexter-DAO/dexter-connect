@@ -15,12 +15,17 @@ import {
 } from './prf';
 import {
   checkOpenTabRequest, checkQuotedTerms, checkSameTerms, refuseTabOpenPrf, stepPosition, tabOpeningStepFrom, tabStepMembersFrom,
-  termsFrom as tabTermsFrom,
-  type AccountStepKind, type AccountStepMember, type AccountStepPosition, type OpenTabMissing, type OpenTabRequest, type OpenTabTermsJson,
+  tabTransactionFrom, termsFrom as tabTermsFrom,
+  type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
+  type OpenTabTermsJson,
 } from './accountTabOpen';
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
-import { checkOpenerMessage, COMPUTE_BUDGET_PROGRAM_ADDRESS } from './openerMessage';
+import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
+import {
+  checkTabPrompt, isTabSigning, tabEarlyAnswerFrom, tabHeldUntil, tabPromptFrom, tabRecordedFrom, tabRefusalFrom, tabSigningBody,
+  tabSigningFrom, type TabOpenEarly, type TabOpenRefused,
+} from './tabOpenWire';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
 import { ConnectError } from './types';
 
@@ -268,12 +273,15 @@ export interface AccountStepView {
   /** Set once the step is confirmed. */
   readonly signature: string | null;
   /**
-   * Opening a Tab: what the step is (a prompt's first member's kind, or
-   * `opener-signs` for the opening this device signs), its place among the
-   * prompts (`null` for the opener step, which is not a prompt), and every
-   * member the prompt covers, in order, with how many members and how many
-   * numbered lines the screen shows. Screens compute their words from the
-   * members' facts, never from `summary`, `statement` or a member's `apiLine`.
+   * Opening a Tab: what the step is (a prompt's kind: `open-tab` when it holds
+   * the opening, otherwise its first member's; `opener-cosigns` when this
+   * device's key co-signs the list the passkey approved; `opener-signs` when
+   * it signs the opening alone), its place among the prompts (`null` for the
+   * two signing steps, which are not prompts), and every member the prompt
+   * covers, in order (on `opener-cosigns`, the approved prompt's), with how
+   * many members and how many numbered lines the screen shows. Screens compute
+   * their words from the members' facts, never from `summary`, `statement` or
+   * a member's `apiLine`.
    */
   readonly kind?: AccountStepKind;
   readonly position?: AccountStepPosition | null;
@@ -282,7 +290,11 @@ export interface AccountStepView {
   readonly lineCount?: number;
   /** Opening a Tab: the step's operation. Every Tab prompt is named `open-tab`, so the page matches it by this. */
   readonly operationId?: string;
-  /** Opening a Tab, on the opener step: the SDK's opening step as sent, untouched (`opens` and the rest). */
+  /**
+   * Opening a Tab, on a signing step: what this device's key signs, as the SDK
+   * shaped it, untouched: the opening step alone (`opens` and the rest), or
+   * the transaction it co-signs (`steps`, `signers`, `opener`, `measured`).
+   */
   readonly opening?: Readonly<Record<string, unknown>>;
 }
 
@@ -675,18 +687,16 @@ type Prepared =
   | { readonly kind: 'passkey'; readonly step: PreparedStep; readonly answer: Record<string, unknown> }
   | { readonly kind: 'done'; readonly step: null; readonly answer: Record<string, unknown> }
   | { readonly kind: 'early'; readonly step: null; readonly answer: Record<string, unknown> }
-  | { readonly kind: 'opener'; readonly step: null; readonly answer: Record<string, unknown> };
+  | { readonly kind: 'signing'; readonly step: null; readonly answer: Record<string, unknown> };
 
-/** The prepared step: a passkey prompt, a step this device's opener signs, an early answer, or nothing left to approve. */
+/** The prepared step: a passkey prompt, a step this device's key signs, an early answer, or nothing left to approve. */
 async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown, watch?: FlowWatch): Promise<Prepared> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       const answer = await call(config.identity, 'POST', route.prepare, body, false, config.signal);
       if (record(answer) && watch?.early?.(answer)) return { kind: 'early', step: null, answer };
-      if (record(answer) && answer.kind === 'opener') {
-        if (!watch?.opener) malformed();
-        return { kind: 'opener', step: null, answer };
-      }
+      // A flow that signs with this device's key says which answers are its signing steps; elsewhere they are malformed.
+      if (record(answer) && watch?.signing?.is(answer)) return { kind: 'signing', step: null, answer };
       const step = preparedFrom(answer, config.identity, route.flow);
       return step === null ? { kind: 'done', step: null, answer: answer as Record<string, unknown> }
         : { kind: 'passkey', step, answer: answer as Record<string, unknown> };
@@ -748,17 +758,20 @@ function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, st
   return Object.freeze(outcome);
 }
 
-function confirmedFrom(value: unknown, flow: Flow): Confirmed {
+/** A step whose approval the API may hold unsent until the step it names next (an issuer-form Tab list, until this device co-signs). */
+type Holds = (next: string | null) => boolean;
+
+function confirmedFrom(value: unknown, flow: Flow, holds?: Holds): Confirmed {
   // The API's own word that the step failed: nothing it sent landed or can land.
   if (record(value) && value.status === 'failed') {
     throw new ConnectError('account_operation_failed', text(value.message, 400) ? value.message : undefined);
   }
   if (!record(value) || value.status !== 'confirmed') malformed();
-  const held = flow === 'setup' && (value.signature === null || value.signature === undefined);
-  if (!held && !text(value.signature)) malformed();
   if (value.next !== null && value.next !== undefined && !text(value.next, 80)) malformed();
-  return { signature: held ? null : value.signature as string, next: (value.next as string | null | undefined) ?? null,
-    outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)) };
+  const next = (value.next as string | null | undefined) ?? null;
+  const held = (flow === 'setup' || holds?.(next) === true) && (value.signature === null || value.signature === undefined);
+  if (!held && !text(value.signature)) malformed();
+  return { signature: held ? null : value.signature as string, next, outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)) };
 }
 
 const STILL_SENDING_WAIT_MS = 90_000;
@@ -771,9 +784,9 @@ const STILL_SENDING_EVERY_MS = 1_500;
  * that the step stays unsettled, the same as a lost reply.
  */
 async function landed(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
-  value: unknown): Promise<Confirmed> {
+  value: unknown, holds?: Holds): Promise<Confirmed> {
   // A send that answers `sending` stays unsettled at once: its page says so and offers Check again.
-  if ((flow !== 'connection' && flow !== 'tab') || !record(value) || value.status !== 'sending') return confirmedFrom(value, flow);
+  if ((flow !== 'connection' && flow !== 'tab') || !record(value) || value.status !== 'sending') return confirmedFrom(value, flow, holds);
   const until = Date.now() + STILL_SENDING_WAIT_MS;
   while (Date.now() < until) {
     await new Promise(resolve => setTimeout(resolve, STILL_SENDING_EVERY_MS));
@@ -794,11 +807,11 @@ async function landed(config: AccountOperationConfig, flow: Flow, step: string, 
  * never-claimed one is a real failure, anything else stays unsettled.
  */
 async function settle(config: AccountOperationConfig, flow: Flow, step: string, operationId: string,
-  cause: unknown): Promise<Confirmed> {
+  cause: unknown, holds?: Holds): Promise<Confirmed> {
   let state: AccountOperationState;
   try { state = await getAccountOperation({ identity: config.identity, operationId }); }
   catch { throw new AccountOperationUnsettledError(operationId, flow, step); }
-  if (state.status === 'confirmed' && (state.signature || flow === 'setup')) {
+  if (state.status === 'confirmed' && (state.signature || flow === 'setup' || holds?.(state.next) === true)) {
     return { signature: state.signature, next: state.next, outcome: state.outcome, ...withRevoked(state.revoked) };
   }
   if (state.status === 'failed' || state.status === 'prepared' || state.status === 'expired') {
@@ -808,8 +821,8 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
   throw new AccountOperationUnsettledError(operationId, flow, step);
 }
 
-/** What a step this device's opener key signs gives the shared step: the complete body, already signed, and its view. */
-interface OpenerSigning {
+/** What a step this device's key signs gives the shared step: the complete body, already signed, and its view. */
+interface DeviceSigning {
   readonly operationId: string;
   readonly step: string;
   readonly body: Record<string, unknown>;
@@ -825,8 +838,13 @@ interface FlowWatch {
   readonly early?: (answer: Record<string, unknown>) => boolean;
   /** A passkey step's further parts, checked before its view is shown or the passkey asked: what the view adds. */
   readonly extend?: (answer: Record<string, unknown>, promptsDone: number) => Partial<AccountStepView>;
-  /** A step this device's opener key signs, with no prompt: checked and signed before anything is sent. */
-  readonly opener?: (answer: Record<string, unknown>) => Promise<OpenerSigning>;
+  /** Steps this device's key signs, with no prompt: which answers they are, and each checked and signed before anything is sent. */
+  readonly signing?: {
+    readonly is: (answer: Record<string, unknown>) => boolean;
+    readonly sign: (answer: Record<string, unknown>) => Promise<DeviceSigning>;
+  };
+  /** A passkey step whose approval the API holds unsent until the step it names next. */
+  readonly holds?: Holds;
 }
 
 /**
@@ -904,9 +922,9 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         if (ready.kind === 'done') watch?.finished?.(ready.answer);
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
       }
-      if (ready.kind === 'opener') {
-        // No prompt: the opener key signs exact bytes it has checked, then the API adds the fee payer and sends.
-        const signing = await watch!.opener!(ready.answer);
+      if (ready.kind === 'signing') {
+        // No prompt: this device's key signs exact bytes it has checked, then the API adds the fee payer and sends.
+        const signing = await watch!.signing!.sign(ready.answer);
         const openerView: AccountStepView = { ...preparingView(signing.step), stepsRemaining: 0, ...signing.view, phase: 'sending' };
         config.onStep?.(openerView);
         let landedStep: Confirmed;
@@ -959,9 +977,9 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
             signature: credential.response.signature,
             userHandle: credential.response.userHandle ?? null,
           },
-        }));
+        }), watch?.holds);
       } catch (cause) {
-        result = await settle(config, flow, prepared.step, prepared.operationId, cause);
+        result = await settle(config, flow, prepared.step, prepared.operationId, cause, watch?.holds);
       }
       if (result.signature) signatures.push(result.signature);
       promptsDone += 1;
@@ -1044,7 +1062,9 @@ export async function getAccountOperation(config: Pick<AccountOperationConfig, '
       !text(value.step, 80) || typeof value.status !== 'string' || !statuses.includes(value.status) ||
       (value.signature !== null && value.signature !== undefined && !text(value.signature)) ||
       (value.next !== null && value.next !== undefined && !text(value.next, 80)) ||
-      (value.status === 'confirmed' && value.flow !== 'setup' && !text(value.signature))) malformed();
+      // Confirmed with no signature: a setup step held until the first money, or a Tab list held until this device co-signs.
+      (value.status === 'confirmed' && value.flow !== 'setup' && !(value.flow === 'tab' && tabHeldUntil((value.next as string | null | undefined) ?? null)) &&
+        !text(value.signature))) malformed();
   return Object.freeze({
     operationId: value.operationId, flow: value.flow, step: value.step, status: value.status as AccountOperationStatus,
     signature: (value.signature as string | null | undefined) ?? null, next: (value.next as string | null | undefined) ?? null,
@@ -1795,9 +1815,13 @@ export async function closeTab(config: AccountOperationConfig & {
 // ---- Opening a Tab -----------------------------------------------------------
 // The API calls the SDK's prepareOpenTab (contract section 5); the page never
 // talks to a chain. A quote fixes the terms before anything is signed; the
-// opening then runs its steps through the shared approval step: each prompt
-// (the members of one approval group, checked before it is shown) and the
-// opening this device's opener key signs (checked before it signs).
+// opening then runs its steps through the shared approval step. A passkey
+// owner's opening (the SDK's issuer form) is one prompt over one list, the
+// opening its last member, checked member by member before it is shown; this
+// device's key then co-signs that same transaction, checked before it signs.
+// Under a permission that already stands (the SDK's permission form) this
+// device's key signs the opening alone, with no prompt. The routes' envelope
+// is read in tabOpenWire.ts.
 
 const TAB_OPEN_ROUTE: FlowRoute = { flow: 'tab', prepare: '/tabs/open/prepare', complete: '/tabs/open/complete' };
 /** Quotes this page made, by id, until they lapse: `openTab({ quoteId })` sends the quote's own fields again. */
@@ -1821,27 +1845,22 @@ export interface TabOpenQuote {
   readonly request: OpenTabRequest;
   /** This device's opener PUBLIC key (its base58 address), which the quote named; check `registers.credential` against it. */
   readonly opener: string;
-  /** How many prompts the opening will ask for, when the API says. */
-  readonly prompts?: number;
+  /** How many passkey prompts the opening will take as prepared now, and 1 when the page will make an identity grant (contract 13). */
+  readonly prompts?: { readonly tab: number; readonly identityGrant: number };
 }
 
 /** What `openTab` tells the page as each prompt is about to be shown. */
 export interface TabOpenPrompt {
   readonly operationId: string;
+  /** `open-tab` when the prompt holds the opening (the issuer form); otherwise its first member's kind. */
+  readonly kind: AccountStepMembers['kind'];
   readonly position: AccountStepPosition | null;
   readonly members: readonly AccountStepMember[];
   readonly memberCount: number;
   readonly lineCount: number;
 }
 
-/** The answers a quote or an opening can give before anything is signed. */
-export type TabOpenEarly =
-  /** The Tab already exists (a retry after it landed): nothing to sign. */
-  | { readonly status: 'recorded'; readonly tabId: string; readonly state: 'open' | 'closing' | 'ended' }
-  /** Setup is missing, by the SDK's names. */
-  | { readonly status: 'unavailable'; readonly missing: readonly OpenTabMissing[] }
-  /** The Account is paused or being exited. */
-  | { readonly status: 'principal-not-active'; readonly state: 'paused' | 'exiting' | null };
+export type { TabOpenEarly, TabOpenRefused } from './tabOpenWire';
 
 export type TabQuoteResult = TabOpenQuote | TabOpenEarly;
 
@@ -1855,40 +1874,13 @@ export type OpenTabOutcome =
       readonly terms: OpenTabTermsJson;
       readonly identityGrantId: string | null;
     }
-  | TabOpenEarly
-  /** The chain no longer matches the quote: quote again. Nothing was signed. */
-  | { readonly status: 'quote-stale' }
-  /** The quote lapsed: quote again. Nothing was signed. */
-  | { readonly status: 'quote-expired' }
-  /** The identity grant does not name this quote's Tab and terms. Nothing was signed. */
-  | { readonly status: 'grant-terms-mismatch' };
+  /** The Tab already exists (a retry after it landed): nothing to sign. */
+  | Extract<TabOpenEarly, { status: 'recorded' }>
+  /** Refused before anything was signed (setup missing, a paused Account, a stale or lapsed quote, a grant for other terms), or raced: nothing landed. */
+  | TabOpenRefused;
 
 function opening(detail: string): never {
   throw new ConnectError('account_operation_mismatch', detail);
-}
-
-function recordedFrom(value: Record<string, unknown>): TabOpenEarly {
-  if (!tabKey(value.tabId) || (value.state !== 'open' && value.state !== 'closing' && value.state !== 'ended')) malformed();
-  return Object.freeze({ status: 'recorded', tabId: value.tabId, state: value.state });
-}
-
-/** The API's early refusals as results: nothing was signed for any of them. */
-function tabOpenEarlyFrom(cause: unknown): Exclude<OpenTabOutcome, { status: 'open' } | { status: 'recorded' }> | null {
-  if (!(cause instanceof ConnectError)) return null;
-  const details = cause.details ?? {};
-  switch (cause.code) {
-    case 'tab_open_unavailable': {
-      const missing = Array.isArray(details.missing) ? details.missing.filter((name): name is OpenTabMissing => text(name, 40)) : [];
-      return Object.freeze({ status: 'unavailable', missing: Object.freeze(missing) });
-    }
-    case 'principal_not_active':
-      return Object.freeze({ status: 'principal-not-active',
-        state: details.state === 'paused' || details.state === 'exiting' ? details.state : null });
-    case 'tab_quote_stale': return Object.freeze({ status: 'quote-stale' });
-    case 'tab_quote_expired': return Object.freeze({ status: 'quote-expired' });
-    case 'grant_terms_mismatch': return Object.freeze({ status: 'grant-terms-mismatch' });
-    default: return null;
-  }
 }
 
 async function principalOf(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<string> {
@@ -1918,11 +1910,11 @@ export async function quoteTab(config: Pick<AccountOperationConfig, 'identity' |
   try {
     value = await call(config.identity, 'POST', '/tabs/open/quote', { ...request, opener: { credential: key.address } }, false, config.signal);
   } catch (cause) {
-    const early = tabOpenEarlyFrom(cause);
+    const early = tabRefusalFrom(cause, null);
     if (early && (early.status === 'unavailable' || early.status === 'principal-not-active')) return early;
     throw cause;
   }
-  if (record(value) && value.status === 'recorded') return recordedFrom(value);
+  if (record(value) && value.status === 'recorded') return tabRecordedFrom(value);
   if (!record(value) || !text(value.quoteId, 200) || time(value.expiresAt) === null) malformed();
   const terms = tabTermsFrom(value.terms);
   checkQuotedTerms(terms, request);
@@ -1948,17 +1940,23 @@ function quoteFrom(value: unknown): TabOpenQuote {
 }
 
 /**
- * Open a Running Tab from a quote. Each prompt the API sends (register this
- * device, the Tab's budget, its permission, or one prompt covering several)
- * is checked member by member against the quote before it is shown, through
- * the shared approval step; then this device's opener key checks the opening
- * message and signs it, with no prompt. Never asks for PRF output.
+ * Open a Running Tab from a quote. A passkey owner's opening is one prompt
+ * (register this device, the own-money setup on a first Tab, the Tab's
+ * budget, its permission and the opening itself), checked member by member
+ * against the quote before it is shown, through the shared approval step;
+ * this device's key then checks the message of that same transaction and
+ * co-signs it, with no second prompt. Under a permission that already stands,
+ * this device's key checks and signs the opening alone. Never asks for PRF
+ * output. A race with another approval on the Account answers `raced`:
+ * nothing landed; quote again and approve once more.
  *
  * `programs` are the program addresses of the SDK build the page ships (its
- * ClaimsCore, from `@dexterai/account`): the opening may call only those and
- * compute budget. connect pins no Dexter program address of its own.
- * `deviceKey` is the same SDK device key function the quote used; the opening
- * is signed only by the key it reports, and only when that is the quote's.
+ * ClaimsCore and PrincipalRegistry, from `@dexterai/account`): a message this
+ * device signs may call only those, compute budget, and the secp256r1 check
+ * that carries the passkey's proof. connect pins no Dexter program address of
+ * its own. `deviceKey` is the same SDK device key function the quote used;
+ * nothing is signed except by the key it reports, and only when that is the
+ * quote's.
  */
 export async function openTab(config: AccountOperationConfig & ({
   /** The quote `quoteTab` returned. */
@@ -1991,54 +1989,70 @@ export async function openTab(config: AccountOperationConfig & ({
   if (!key || key.address !== quote.opener) {
     throw new ConnectError('opener_key_unavailable', 'This device\'s opener key is not the one the quote named: quote again');
   }
-  const seen: { recorded?: TabOpenEarly } = {};
+  const expected = { opener: key.address, request: quote.request, terms: quote.terms };
+  // The prompt shown and not yet approved, and the one the passkey approved: the co-signature is for that list only.
+  const seen: { early?: Extract<TabOpenEarly, { status: 'recorded' }> | OpenTabRaced; shown?: AccountStepMembers; approved?: AccountStepMembers } = {};
   const body = { ...quote.request, opener: { credential: key.address }, quoteId: quote.quoteId, ...(identityGrantId ? { identityGrantId } : {}) };
   try {
     const result = await runFlow(config, TAB_OPEN_ROUTE, body,
-      (step, _prepared, answer) => {
-        if (step !== 'open-tab' || answer.kind !== 'passkey' || answer.flow !== 'tab') opening('the prompt is not a Tab opening\'s');
-      },
+      (step, _prepared, answer) => checkTabPrompt(step, answer),
       {
         early: answer => {
-          if (answer.status !== 'recorded') return false;
-          seen.recorded = recordedFrom(answer);
+          const early = tabEarlyAnswerFrom(answer, quote.terms.tab);
+          if (early === null) return false;
+          seen.early = early;
           return true;
         },
         extend: (answer, promptsDone) => {
-          if (answer.terms !== undefined) checkSameTerms(tabTermsFrom(answer.terms), quote.terms);
-          const { members, memberCount, lineCount } = tabStepMembersFrom(answer.members, { opener: key.address, request: quote.request, terms: quote.terms });
-          const remaining = typeof answer.stepsRemaining === 'number' ? answer.stepsRemaining : null;
-          const position = stepPosition(promptsDone, remaining);
-          const operationId = answer.operationId as string;
-          config.onPrompt?.(Object.freeze({ operationId, position, members, memberCount, lineCount }));
-          return { kind: members[0].kind, position, members, memberCount, lineCount, operationId };
+          const wire = tabPromptFrom(answer);
+          if (wire.terms !== undefined) checkSameTerms(tabTermsFrom(wire.terms), quote.terms);
+          const shown = tabStepMembersFrom(wire.members, expected);
+          seen.shown = shown;
+          const { kind, members, memberCount, lineCount } = shown;
+          const position = stepPosition(promptsDone, wire.stepsRemaining);
+          config.onPrompt?.(Object.freeze({ operationId: wire.operationId, kind, position, members, memberCount, lineCount }));
+          return { kind, position, members, memberCount, lineCount, operationId: wire.operationId };
         },
-        opener: async answer => {
-          if (answer.status !== 'signature-needed' || answer.flow !== 'tab' || answer.step !== 'open-tab-opening' ||
-              answer.stepsRemaining !== 0 || !text(answer.operationId)) opening('the step to sign is not this Tab\'s opening');
-          if (answer.terms !== undefined) checkSameTerms(tabTermsFrom(answer.terms), quote.terms);
-          const step = tabOpeningStepFrom(answer.opening, { opener: key.address });
-          if (answer.signer !== key.address || answer.signer !== step.opener) opening('the opening is not for this device\'s opener key');
-          if (!isAddress(answer.feePayer) || answer.feePayer !== step.feePayer) opening('the opening\'s fee payer is not its first signer');
-          const stated = answer.programs;
-          if (!Array.isArray(stated) || stated.length === 0 || !stated.every(isAddress) ||
-              stated.some(program => program !== COMPUTE_BUDGET_PROGRAM_ADDRESS && !programs.includes(program as string))) {
-            opening('the opening calls a program the page\'s SDK build does not have');
-          }
-          let message: Uint8Array;
-          try { message = base64urlToBytes(String(answer.message)); } catch { opening('the opening message is not base64url'); }
-          if (bytesToBase64url(message) !== answer.message) opening('the opening message is not canonical base64url');
-          checkOpenerMessage(message, { feePayer: answer.feePayer as string, opener: key.address, tabId: quote.terms.tab, programs: stated as string[] });
-          const signature = await key.sign(message);
-          return {
-            operationId: answer.operationId as string, step: 'open-tab-opening',
-            body: { operationId: answer.operationId, signature: bytesToBase64url(signature) },
-            view: { kind: 'opener-signs', position: null, members: Object.freeze([]), memberCount: 0, lineCount: 0,
-              operationId: answer.operationId as string, opening: Object.freeze({ ...(answer.opening as Record<string, unknown>) }) },
-          };
+        confirmed: step => {
+          // Only a list the passkey approved and the API holds unsent (no signature yet) may be co-signed next.
+          seen.approved = step.signature === null ? seen.shown : undefined;
+          seen.shown = undefined;
+        },
+        holds: tabHeldUntil,
+        signing: {
+          is: isTabSigning,
+          sign: async answer => {
+            const wire = tabSigningFrom(answer);
+            if (wire.terms !== undefined) checkSameTerms(tabTermsFrom(wire.terms), quote.terms);
+            if (wire.signer !== key.address) opening('the step to sign is not for this device\'s key');
+            let signed: { readonly feePayer: string };
+            let view: Partial<AccountStepView>;
+            if (wire.form === 'cosign') {
+              // The issuer form: the same transaction the passkey just approved, its steps that prompt's members.
+              const approved = seen.approved;
+              if (!approved || approved.kind !== 'open-tab') opening('there is no approved list for this device to co-sign');
+              const transaction = tabTransactionFrom(wire.transaction, { opener: key.address, approved: approved.members.map(member => member.name) });
+              signed = transaction;
+              view = { kind: 'opener-cosigns', position: null, members: approved.members, memberCount: approved.memberCount,
+                lineCount: approved.lineCount, operationId: wire.operationId, opening: Object.freeze({ ...(wire.transaction as Record<string, unknown>) }) };
+            } else {
+              // The permission form: the opening alone, under a permission that already stands.
+              signed = tabOpeningStepFrom(wire.opening, expected);
+              view = { kind: 'opener-signs', position: null, members: Object.freeze([]), memberCount: 0, lineCount: 0,
+                operationId: wire.operationId, opening: Object.freeze({ ...(wire.opening as Record<string, unknown>) }) };
+            }
+            if (wire.feePayer !== signed.feePayer) opening('the stated fee payer is not the first signer');
+            if (wire.programs.some(program => !NATIVE_OPENING_PROGRAMS.includes(program) && !programs.includes(program))) {
+              opening('the message calls a program the page\'s SDK build does not have');
+            }
+            checkOpenerMessage(wire.message, { feePayer: wire.feePayer, opener: key.address, tabId: quote.terms.tab, programs: wire.programs });
+            seen.approved = undefined;
+            const signature = await key.sign(wire.message);
+            return { operationId: wire.operationId, step: wire.step, body: tabSigningBody(wire.operationId, signature), view };
+          },
         },
       });
-    if (seen.recorded) return seen.recorded;
+    if (seen.early) return seen.early;
     if (result.outcome.tabId !== quote.terms.tab || result.outcome.state !== 'open') malformed();
     const grant = result.outcome.identityGrantId ?? null;
     if (identityGrantId !== undefined && grant !== identityGrantId) malformed();
@@ -2046,8 +2060,8 @@ export async function openTab(config: AccountOperationConfig & ({
       status: 'open', signatures: result.signatures, tabId: quote.terms.tab, state: 'open', terms: quote.terms, identityGrantId: grant,
     });
   } catch (cause) {
-    const early = tabOpenEarlyFrom(cause);
-    if (early) return early;
+    const refused = tabRefusalFrom(cause, quote.terms.tab);
+    if (refused) return refused;
     throw cause;
   }
 }

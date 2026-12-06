@@ -70,8 +70,8 @@ export type { DexterPrfRequest, DexterPrfInputs } from './prf';
 // Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
 export type { DexterDeviceKey, DexterDeviceKeyFunction } from './deviceKey';
 export type {
-  OpenTabRequest, OpenTabTermsJson, OpenTabMissing, AccountStepKind, AccountStepPosition, AccountStepMember, AccountStepMembers,
-  TabGrantsJson, TabStepName,
+  OpenTabRequest, OpenTabTermsJson, OpenTabMissing, OpenTabRaced, OpenTabMode, AccountStepKind, AccountStepMemberKind, AccountStepPosition,
+  AccountStepMember, AccountStepMembers, TabGrantsJson, TabOpensJson, TabStepJson, TabStepName, TabTransactionJson, TabClusterJson, TabTokenJson,
 } from './accountTabOpen';
 // Dexter Account operations. One approval step for every surface: the API
 // prepares an exact operation, the owner approves it with the session's
@@ -146,6 +146,7 @@ export type {
   TabOpenQuote,
   TabOpenPrompt,
   TabOpenEarly,
+  TabOpenRefused,
   TabQuoteResult,
   OpenTabOutcome,
   AccountGrantCreated,
