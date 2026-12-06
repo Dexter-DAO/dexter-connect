@@ -67,6 +67,11 @@ export type {
 // never posted, stored, returned in a result or sent to another window.
 export { DexterPrfOutput } from './prf';
 export type { DexterPrfRequest, DexterPrfInputs } from './prf';
+// Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
+export type {
+  OpenTabRequest, OpenTabTermsJson, OpenTabMissing, AccountStepKind, AccountStepPosition, AccountStepMember, AccountStepMembers,
+  TabGrantsJson, TabStepName,
+} from './accountTabOpen';
 // Dexter Account operations. One approval step for every surface: the API
 // prepares an exact operation, the owner approves it with the session's
 // passkey, and the flow follows the API's `next` until it is finished.
@@ -95,6 +100,12 @@ export {
   listTabs,
   tokenLabel,
   closeTab,
+  quoteTab,
+  openTab,
+  createGrant,
+  approveGrant,
+  revokeGrant,
+  listGrants,
   openAccount,
   sendFromAccount,
   formatAccountAmount,
@@ -131,6 +142,14 @@ export type {
   AccountTab,
   AccountTabSeller,
   AccountTabCloseDetails,
+  TabOpenQuote,
+  TabOpenPrompt,
+  TabOpenEarly,
+  TabQuoteResult,
+  OpenTabOutcome,
+  AccountGrantCreated,
+  AccountGrantRefusal,
+  AccountGrantRecord,
   AccountOwner,
   AccountHolding,
   AccountPortfolioRange,

@@ -38,8 +38,9 @@ const signedIn = await signInAccountIdentity();
 ```
 
 Both return `profile: 'account-identity-v1'`, `credential` (user handle,
-credential ID and compressed P-256 public key), and an identity-only Bearer
-`session`. They do not create a wallet, install a Supabase session, discover a
+credential ID, compressed P-256 public key, and `prfEnabled`: whether the
+passkey's creation reported PRF, `null` when it said nothing; seal only when
+it is `true`), and an identity-only Bearer `session`. They do not create a wallet, install a Supabase session, discover a
 Principal or authorize money movement. The Account integration must establish
 the current Principal/credential binding and obtain the required approvals.
 
@@ -156,6 +157,7 @@ await declineConnectionPayment({ identity, connectionId, approvalId });
 - When a grant's `complete` answers `sending`, connect follows `/operations/:id` for up to 90 seconds until it confirms with the redirect. Past that the step is unsettled. A send's `sending` stays unsettled at once.
 - `grantConnection` checks that the prepared grant has exactly the owner's limits, in the request's token, before any passkey prompt. It refuses any step but `grant-permission`, and any redirect to a host other than `client.host` (`connection_redirect_refused`). Limits that make no sense, such as zero, a per-payment limit above the budget, or an end in the past, are refused before any request (`invalid_connection_limits`).
 - `client` is `{ host, verified, name, kind }`. `name` is set only when Dexter has verified the host, and an unverified app's claimed name is dropped. Use `connectionClientLabel` to name the app.
+- A request started from a typed code (`door: 'code'`, on the review and as `client.door`) has no host: its `client` is `{ door: 'code', host: null, verified: false, name, userCode, registered }`, where `name` is the registered program's name or `null` (`connectionClientLabel` then says "an unrecognized app") and `userCode` is the code typed. `grantConnection` returns its `redirectUrl` as the site's closing screen (`https://dexter.cash/account/connect/done?result=connected`) or `null`; any other address is `connection_redirect_refused`. `denyConnectionRequest({ identity, requestId })` says no and returns the closing screen with `result=denied`.
 - `client.registered`, when the API sends it, is the app's OAuth registration as Dexter recorded it: `{ clientId, clientKind, redirectUri, registeredClientName }`. `clientKind` is `cimd`, `dcr` or `static`; `redirectUri` is the full registered callback, or `null` for a request started from a printed code. It comes on the request, the connections list and each connection. Connect checks only its types and lengths, and drops a malformed one rather than failing the read. It never changes `verified`, `name` or `kind`, and `registeredClientName` is the app's own claim, so don't show it as a verified name.
 - A connection is `pending` (an approval that didn't finish; stop it to abandon it), `active`, `stopped` or `revoked`.
 - `revokeConnection`: Dexter's servers stop signing for the connection when the stop is prepared (`connection.state` is `stopped` in the step view). The passkey approval then revokes the permission on chain, and the result's state is `revoked`.
@@ -175,7 +177,7 @@ const { stopped, revoked, signatures } = await stopAllConnections({ identity, co
 - The step is `revoke-permissions`, and its view carries `stopAll`: `{ connections: [{ connectionId, client }], permissions, stopped }`, the apps this approval revokes. `permissions` lists every permission the approval revokes as `{ kind, id, client }`, where `kind` is `connection`, `repayment` (a repayment grant) or `tab` (a Tab's permission, `id` its address). Any other step is refused before a prompt (`account_operation_mismatch`), and so is a step naming a permission kind connect doesn't know.
 - When the API sends Stop all as one list (connections, repayment grants and Tab permissions together, around 56 at most), the same call takes it as one step and one prompt. Name what is revoked from `permissions`.
 - When nothing is left to revoke on chain (every permission already revoked, or never granted), the call finishes with no prompt.
-- The result's `stopped` is how many connections this call stopped on Dexter's servers. `revoked` lists the connections revoked on chain.
+- The result's `stopped` is how many connections this call stopped on Dexter's servers. `revoked` lists every permission revoked on chain as `{ kind, id }` (`connection`, `repayment` or `tab`).
 - One run takes at most eight approvals, like every flow. Past that it throws `account_flow_too_long`; the connections are already stopped, and calling again revokes the rest.
 
 ### Tabs
@@ -190,7 +192,35 @@ await closeTab({ identity, tabId, confirmStep, onStep });
 - A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done, and the unused part then comes back to the Account. Show `closing` with that time.
 - `canClose` is true only for an open Tab whose API says it can be closed.
 - `settled` is `true` for an ended Tab that owes nothing and has no settlement hold, so its money is released. It's always `false` for a Tab that hasn't ended.
-- `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`. A `sending` answer is followed on `/operations/:id`, as for connections.
+- `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`: until when the store can still bill, as the step states it (connect never works it out, and refuses a close step without it). A `sending` answer is followed on `/operations/:id`, as for connections.
+- The seller carries `slug`, its Indexter provider slug, or `null`. Tabs and close details carry `tail` once the API sends it.
+
+#### Opening a Tab
+
+```ts
+import { quoteTab, openTab } from '@dexterai/connect';
+import { CLAIMS_CORE_PROGRAM_ADDRESS } from '@dexterai/account';   // the SDK build the page ships
+
+const quote = await quoteTab({ identity, open: { offer, cap: { mint, amount }, expiresAt } });
+if (quote.status === 'quoted') {
+  // Make the identity grant against quote.terms.tab and quote.terms.termsDigest, if the store asks for one.
+  const opened = await openTab({ identity, quoteId: quote.quoteId, identityGrantId, programs: [CLAIMS_CORE_PROGRAM_ADDRESS],
+    confirmStep, onStep, onPrompt });
+}
+```
+
+- `quoteTab` fixes the terms for ten minutes before anything is signed. `expiresAt` comes from the store's offer (inside its shortest and longest life); the permission ends at the same instant. The answer carries `terms` (checked against what was asked), `opener` (this device's opener public key) and whatever the API adds for the first screen, untouched.
+- This device's opener key is made at the first quote: Ed25519, non-extractable, kept only as a key object in connect's own IndexedDB, one per Account. Only its public key reaches the API. A browser that cannot hold it that way is refused with `opener_key_unsupported` (and blocked storage with `opener_key_unavailable`); there is no software key.
+- `openTab` runs the steps the API sends through the shared approval step: each prompt (register this device, the Tab's budget, its permission, or one prompt covering several) and then the opening this device's key signs with no prompt. Every Tab prompt is named `open-tab`: match it by `operationId` (on the step view and in `onPrompt`). `confirmStep` may resolve with that id; a confirm naming another operation is refused before the passkey is asked.
+- Before a prompt is shown, each member is checked against the quote: the device registered is this device's key, the budget is the Tab's token and cap, the permission names this seller, this cap, this end, this Tab, ceilings at or above the Tab's grace and tail, and the one-order limit when the SDK sets it. A member connect cannot name refuses the whole prompt. Members keep their order, their approval group, the SDK's one-purchase mark and every fact field, untouched; `memberCount` and `lineCount` (members sharing a purchase mark are one line, at most nine lines) come with them.
+- Screens compute their words from the members' facts. `summary`, `statement` and a member's `apiLine` are the API's text, carried as data only: none of them is inside what the passkey signs (the challenge covers the instructions, not their description).
+- Before this device's key signs the opening, the message is checked: a legacy Solana message, the stated fee payer first, this device a required signer and not the first account, only the stated programs, each one of the page's SDK build (`programs`) or compute budget, and the Tab's address present. The full check of the opening instruction itself comes when the SDK loads in the page; until then a wrong message is limited by the permission's bounds on chain (one opener, this store, the cap, the end).
+- Results, nothing signed: `recorded` (the Tab exists), `unavailable` with the SDK's `missing` names, `principal-not-active`, `quote-stale` and `quote-expired` (quote again), `grant-terms-mismatch`. A step the API reports failed throws `account_operation_failed`.
+- A Tab opening never asks the passkey for PRF output (`prf_not_allowed`).
+
+#### Identity grants
+
+`createGrant({ identity, request, offer })` sends the request fields of one scope (contract section 1; `offer` beside a tab grant) and returns the API's binding with the approval's options. The page checks the binding with the SDK, computes the challenge, seals the envelope and makes the grant's one-time 32-byte secret; `approveGrant({ identity, grant, challenge, envelope, secret })` puts that challenge to the owner's passkey (refusing an API challenge that differs) and posts the four assertion fields, the envelope and the secret. connect zeroes its copy of the secret after the call and never puts it in an error. `revokeGrant` needs no prompt; `listGrants` reads a case's or a Tab's grants. Refusals come back as results: `principal-not-active`, `generation-stale` (approve a new grant), `recipient-term-missing`, `terms-mismatch`, `already`.
 
 ### Activity
 

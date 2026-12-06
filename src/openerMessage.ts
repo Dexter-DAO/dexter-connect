@@ -1,10 +1,12 @@
 // @dexterai/connect: what the opener key checks before it signs a Tab opening.
 //
-// The API sends the opening as Solana transaction message bytes. Before this
-// device's opener key signs them, connect decodes the message far enough to
-// refuse anything that is plainly not this Tab's opening: Dexter's fee payer
-// first, the opener a required signer, only ClaimsCore (plus compute budget)
-// invoked, the Tab's address among the accounts, no address lookup tables.
+// The API sends the opening as Solana transaction message bytes (a legacy
+// message, contract 5.5). Before this device's opener key signs them, connect
+// decodes the message far enough to refuse anything that is plainly not this
+// Tab's opening: the stated fee payer first, the opener a required signer and
+// not the first account, only the stated programs invoked (each one a program
+// of the SDK build the page ships, or compute budget), the Tab's address among
+// the accounts, no versioned message and so no address lookup tables.
 //
 // TODO(kit in the page): check the ClaimsCore instruction itself (that it is
 // accept_running_tab with exactly the prepared terms) once @dexterai/account's
@@ -14,22 +16,23 @@
 import { base58Decode, base58Encode } from './base58';
 import { ConnectError } from './types';
 
-/** ClaimsCore's program address (`declare_id!`, dexter-account programs/claims-core/src/lib.rs). */
-export const CLAIMS_CORE_PROGRAM_ADDRESS = 'DEXcor9xYbiaSyvdEjKprMZuJFwe3MdgwW5kVzUiHdtu';
+/** Solana's compute budget program: native, the one program allowed beside the SDK's own. */
 export const COMPUTE_BUDGET_PROGRAM_ADDRESS = 'ComputeBudget111111111111111111111111111111';
 
 export interface OpenerMessageExpectation {
-  /** Dexter's fee payer: the message's first account. */
+  /** The step's `feePayer`: the message's first account. */
   readonly feePayer: string;
   /** This device's opener key address: a required signer, not the fee payer. */
   readonly opener: string;
-  /** The Tab's address, known at preparation. */
+  /** The Tab's address, known at the quote. */
   readonly tabId: string;
+  /** The step's `programs`, already checked against the SDK build's own addresses: the message may call only these. */
+  readonly programs: readonly string[];
 }
 
 /** What the decode found, for tests and for the step view. */
 export interface DecodedOpenerMessage {
-  readonly version: 'legacy' | 0;
+  readonly version: 'legacy';
   readonly feePayer: string;
   readonly signers: readonly string[];
   readonly programs: readonly string[];
@@ -71,16 +74,15 @@ class Reader {
 /** Decode a legacy or v0 Solana transaction message and check it against what this Tab's opening must be. */
 export function checkOpenerMessage(message: Uint8Array, expect: OpenerMessageExpectation): DecodedOpenerMessage {
   if (!(message instanceof Uint8Array) || message.length === 0 || message.length > 4096) refused('no message bytes');
-  for (const value of [expect.feePayer, expect.opener, expect.tabId]) {
+  for (const value of [expect.feePayer, expect.opener, expect.tabId, ...expect.programs]) {
     if (base58Decode(value)?.length !== 32) refused('the expected accounts are not addresses');
   }
+  if (expect.programs.length === 0) refused('no programs are stated');
   if (expect.opener === expect.feePayer) refused('the opener cannot be the fee payer');
   const read = new Reader(message);
-  let version: 'legacy' | 0 = 'legacy';
-  if (message[0] & 0x80) {
-    if ((read.byte() & 0x7f) !== 0) refused('an unknown message version');
-    version = 0;
-  }
+  const version = 'legacy' as const;
+  // A versioned message (v0 even without tables) is refused: the opening is a legacy message.
+  if (message[0] & 0x80) refused('it is not a legacy message');
   const requiredSignatures = read.byte();
   const readonlySigned = read.byte();
   const readonlyUnsigned = read.byte();
@@ -99,21 +101,17 @@ export function checkOpenerMessage(message: Uint8Array, expect: OpenerMessageExp
     for (const index of read.take(read.compact())) highestAccount = Math.max(highestAccount, index);
     read.take(read.compact()); // instruction data: checked by the kit later (see the TODO above)
   }
-  // Refused before the index checks: accounts loaded from a table would be invisible to them.
-  if (version === 0 && read.compact() !== 0) refused('address lookup tables hide accounts from this check');
   if (read.offset !== message.length) refused('bytes follow the message');
   if (programIndexes.some(index => index >= keyCount)) refused('an instruction names a missing program');
   if (highestAccount >= keyCount) refused('an instruction names a missing account');
   const programs = programIndexes.map(index => keys[index]);
 
   const signers = keys.slice(0, requiredSignatures);
-  if (keys[0] !== expect.feePayer) refused('the fee payer is not Dexter\'s');
+  if (keys[0] !== expect.feePayer) refused('the first account is not the stated fee payer');
   const openerIndex = keys.indexOf(expect.opener);
   if (openerIndex < 0 || openerIndex >= requiredSignatures) refused('this device\'s opener is not a required signer');
   if (!keys.includes(expect.tabId)) refused('the Tab\'s address is not in the message');
-  if (programs.some(program => program !== CLAIMS_CORE_PROGRAM_ADDRESS && program !== COMPUTE_BUDGET_PROGRAM_ADDRESS)) {
-    refused('it invokes a program other than ClaimsCore');
-  }
-  if (!programs.includes(CLAIMS_CORE_PROGRAM_ADDRESS)) refused('it does not invoke ClaimsCore');
+  if (programs.some(program => !expect.programs.includes(program))) refused('it invokes a program outside the stated programs');
+  if (!programs.some(program => program !== COMPUTE_BUDGET_PROGRAM_ADDRESS)) refused('it invokes nothing but compute budget');
   return Object.freeze({ version, feePayer: keys[0], signers: Object.freeze(signers), programs: Object.freeze(programs) });
 }

@@ -13,6 +13,14 @@ import {
   ceremonyOptions, checkPrfRequest, deliverPrfOutput, takePrfOutput, wipePrfOutput,
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
+import {
+  checkOpenTabRequest, checkQuotedTerms, checkSameTerms, refuseTabOpenPrf, stepPosition, tabOpeningStepFrom, tabStepMembersFrom,
+  termsFrom as tabTermsFrom,
+  type AccountStepKind, type AccountStepMember, type AccountStepPosition, type OpenTabMissing, type OpenTabRequest, type OpenTabTermsJson,
+} from './accountTabOpen';
+import { isAddress } from './base58';
+import { openerKeyFor } from './openerKey';
+import { checkOpenerMessage, COMPUTE_BUDGET_PROGRAM_ADDRESS } from './openerMessage';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
 import { ConnectError } from './types';
 
@@ -259,6 +267,23 @@ export interface AccountStepView {
   readonly phase: AccountStepPhase;
   /** Set once the step is confirmed. */
   readonly signature: string | null;
+  /**
+   * Opening a Tab: what the step is (a prompt's first member's kind, or
+   * `opener-signs` for the opening this device signs), its place among the
+   * prompts (`null` for the opener step, which is not a prompt), and every
+   * member the prompt covers, in order, with how many members and how many
+   * numbered lines the screen shows. Screens compute their words from the
+   * members' facts, never from `summary`, `statement` or a member's `apiLine`.
+   */
+  readonly kind?: AccountStepKind;
+  readonly position?: AccountStepPosition | null;
+  readonly members?: readonly AccountStepMember[];
+  readonly memberCount?: number;
+  readonly lineCount?: number;
+  /** Opening a Tab: the step's operation. Every Tab prompt is named `open-tab`, so the page matches it by this. */
+  readonly operationId?: string;
+  /** Opening a Tab, on the opener step: the SDK's opening step as sent, untouched (`opens` and the rest). */
+  readonly opening?: Readonly<Record<string, unknown>>;
 }
 
 export interface AccountOperationConfig {
@@ -269,9 +294,11 @@ export interface AccountOperationConfig {
    * Hold each prepared step until the owner taps. Resolve it inside the tap's
    * own handler: browsers that require a user gesture for a passkey prompt
    * then see the prompt as coming from that tap. Reject to cancel. Without
-   * it, the prompt follows the prepare directly.
+   * it, the prompt follows the prepare directly. A step that carries an
+   * `operationId` (opening a Tab) may be confirmed with that id: a confirm
+   * naming any other operation is refused before the passkey is asked.
    */
-  readonly confirmStep?: (view: AccountStepView) => Promise<void>;
+  readonly confirmStep?: (view: AccountStepView) => Promise<void | string>;
   readonly signal?: AbortSignal;
   /**
    * Opt in to PRF on this flow's approvals: the passkey evaluates the page's
@@ -440,7 +467,9 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
   if (!response.ok) {
     const code = record(parsed) && text(parsed.error, 80) ? parsed.error : `http_${response.status}`;
     const message = record(parsed) && text(parsed.message, 400) ? parsed.message : undefined;
-    throw new ConnectError(code, message);
+    // What the answer carries beside its code (`missing`, `state`), for the calls that turn it into a result.
+    const { error: _error, message: _message, ...rest } = record(parsed) ? parsed : {};
+    throw new ConnectError(code, message, Object.keys(rest).length > 0 ? Object.freeze(rest) : undefined);
   }
   return parsed;
 }
@@ -615,21 +644,9 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
   if (record(value) && value.status === 'complete' && (value.next === null || value.next === undefined)) return null;
   if (!record(value) || !text(value.operationId) || !text(value.step, 80) ||
       typeof value.summary !== 'string' || value.summary.length > 300 || !record(value.publicKey)) malformed();
-  const options = value.publicKey;
-  let challenge: Uint8Array;
-  try { challenge = base64urlToBytes(String(options.challenge)); } catch { malformed(); }
-  const allowed = options.allowCredentials;
-  // The approval must be the session's own passkey, for this site, with user
-  // verification. Anything else would not be accepted on chain, so refuse it
-  // before the owner is prompted.
-  if (challenge.length !== 32 || bytesToBase64url(challenge) !== options.challenge ||
-      options.rpId !== DEXTER_RP_ID || options.userVerification !== 'required' ||
-      !Array.isArray(allowed) || allowed.length !== 1 || !record(allowed[0]) ||
-      allowed[0].type !== 'public-key' || allowed[0].id !== identity.credential.credentialId) {
-    throw new ConnectError('account_challenge_refused');
-  }
-  const timeout = typeof options.timeout === 'number' && options.timeout >= 10_000 && options.timeout <= 600_000
-    ? options.timeout : 120_000;
+  // The approval must be the session's own passkey, for this site, with user verification. Anything else
+  // would not be accepted on chain, so it is refused before the owner is prompted.
+  const publicKey = publicKeyFrom(value.publicKey, identity);
   const remaining = value.stepsRemaining;
   return Object.freeze({
     operationId: value.operationId, step: value.step, summary: value.summary,
@@ -639,12 +656,8 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
     // Stopping all agents names a list of connections, not one; every other connection step names one.
     connection: flow === 'connection' && value.step !== STOP_ALL_STEP ? connectionDetailsFrom(value.details) : null,
     stopAll: flow === 'connection' && value.step === STOP_ALL_STEP ? stopAllDetailsFrom(value.details) : null,
-    tab: flow === 'tab' ? tabCloseFrom(value.details) : null,
-    publicKey: Object.freeze({
-      challenge: options.challenge as string, rpId: DEXTER_RP_ID,
-      allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
-      userVerification: 'required', timeout,
-    }),
+    tab: flow === 'tab' && value.step === 'close-tab' ? tabCloseFrom(value.details) : null,
+    publicKey,
   });
 }
 
@@ -658,13 +671,25 @@ function assertApprovalContext(): void {
 
 let approvalInProgress = false;
 
-/** The prepared step, or `null` with the API's own answer when the flow has nothing left to approve. */
-async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown)
-  : Promise<{ readonly step: PreparedStep | null; readonly answer: unknown }> {
+type Prepared =
+  | { readonly kind: 'passkey'; readonly step: PreparedStep; readonly answer: Record<string, unknown> }
+  | { readonly kind: 'done'; readonly step: null; readonly answer: Record<string, unknown> }
+  | { readonly kind: 'early'; readonly step: null; readonly answer: Record<string, unknown> }
+  | { readonly kind: 'opener'; readonly step: null; readonly answer: Record<string, unknown> };
+
+/** The prepared step: a passkey prompt, a step this device's opener signs, an early answer, or nothing left to approve. */
+async function prepare(config: AccountOperationConfig, route: FlowRoute, body: unknown, watch?: FlowWatch): Promise<Prepared> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       const answer = await call(config.identity, 'POST', route.prepare, body, false, config.signal);
-      return { step: preparedFrom(answer, config.identity, route.flow), answer };
+      if (record(answer) && watch?.early?.(answer)) return { kind: 'early', step: null, answer };
+      if (record(answer) && answer.kind === 'opener') {
+        if (!watch?.opener) malformed();
+        return { kind: 'opener', step: null, answer };
+      }
+      const step = preparedFrom(answer, config.identity, route.flow);
+      return step === null ? { kind: 'done', step: null, answer: answer as Record<string, unknown> }
+        : { kind: 'passkey', step, answer: answer as Record<string, unknown> };
     } catch (cause) {
       if (!(cause instanceof ConnectError) || cause.code !== 'chain_not_ready' || attempt >= NOT_READY_RETRIES) throw cause;
       cancelled(config.signal);
@@ -717,13 +742,17 @@ const withRevoked = (revoked: readonly AccountRevokedPermission[] | undefined) =
 /** The string fields a step's answer carries beyond its signature (a connection's id, state or redirect). */
 function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, string>> {
   const outcome: Record<string, string> = {};
-  for (const key of ['connectionId', 'state', 'redirectUrl', 'tabId', 'closeAt'] as const) {
+  for (const key of ['connectionId', 'state', 'redirectUrl', 'tabId', 'closeAt', 'identityGrantId'] as const) {
     if (text(value[key], 2048)) outcome[key] = value[key] as string;
   }
   return Object.freeze(outcome);
 }
 
 function confirmedFrom(value: unknown, flow: Flow): Confirmed {
+  // The API's own word that the step failed: nothing it sent landed or can land.
+  if (record(value) && value.status === 'failed') {
+    throw new ConnectError('account_operation_failed', text(value.message, 400) ? value.message : undefined);
+  }
   if (!record(value) || value.status !== 'confirmed') malformed();
   const held = flow === 'setup' && (value.signature === null || value.signature === undefined);
   if (!held && !text(value.signature)) malformed();
@@ -779,14 +808,84 @@ async function settle(config: AccountOperationConfig, flow: Flow, step: string, 
   throw new AccountOperationUnsettledError(operationId, flow, step);
 }
 
-/** What a flow may watch beyond its signatures: the API's answer when nothing is left, and each confirmed step. */
-interface FlowWatch {
-  readonly finished?: (answer: Record<string, unknown>) => void;
-  readonly confirmed?: (step: Confirmed) => void;
+/** What a step this device's opener key signs gives the shared step: the complete body, already signed, and its view. */
+interface OpenerSigning {
+  readonly operationId: string;
+  readonly step: string;
+  readonly body: Record<string, unknown>;
+  readonly view: Partial<AccountStepView>;
 }
 
+/** What a flow may watch or add beyond its passkey steps. */
+interface FlowWatch {
+  /** The API's answer when nothing is left. */
+  readonly finished?: (answer: Record<string, unknown>) => void;
+  readonly confirmed?: (step: Confirmed) => void;
+  /** An answer that ends the flow before any step (a Tab already recorded): `true` to stop there. */
+  readonly early?: (answer: Record<string, unknown>) => boolean;
+  /** A passkey step's further parts, checked before its view is shown or the passkey asked: what the view adds. */
+  readonly extend?: (answer: Record<string, unknown>, promptsDone: number) => Partial<AccountStepView>;
+  /** A step this device's opener key signs, with no prompt: checked and signed before anything is sent. */
+  readonly opener?: (answer: Record<string, unknown>) => Promise<OpenerSigning>;
+}
+
+/**
+ * The one passkey prompt every approval uses: the session's own passkey, for
+ * dexter.cash, with user verification. Any PRF output is taken out of the
+ * answer before anything else reads it; it is returned only to be handed to
+ * the page that asked (`prf`), or wiped.
+ */
+async function askPasskey(config: Pick<AccountOperationConfig, 'identity'>, publicKey: PreparedStep['publicKey'],
+  prf: DexterPrfRequest | undefined): Promise<{ readonly credential: Awaited<ReturnType<typeof startAuthentication>>; readonly output: PrfOutputBytes | null }> {
+  let credential: Awaited<ReturnType<typeof startAuthentication>>;
+  try {
+    // The prepared step's extensions were dropped when it was read. A prompt asks for PRF only on the page's own
+    // inputs, when the page opted in.
+    credential = await startAuthentication({ optionsJSON: ceremonyOptions({
+      ...publicKey, allowCredentials: [...publicKey.allowCredentials],
+    }, prf, 'get') });
+  } catch (cause) {
+    throw new ConnectError(cause instanceof Error &&
+      (cause.name === 'NotAllowedError' || cause.name === 'AbortError') ? 'user_cancelled' : 'webauthn_failed');
+  }
+  // Before anything else reads the answer. The assertions sent name their fields; this keeps the output out of the
+  // credential object too.
+  const output = takePrfOutput(credential);
+  if (credential.id !== config.identity.credential.credentialId) {
+    wipePrfOutput(output);
+    throw new ConnectError('account_credential_mismatch');
+  }
+  return { credential, output };
+}
+
+/** A step's WebAuthn options, checked as every approval's are: 32-byte challenge, dexter.cash, the session's passkey, UV. */
+function publicKeyFrom(options: unknown, identity: AccountIdentityResult): PreparedStep['publicKey'] {
+  if (!record(options)) malformed();
+  let challenge: Uint8Array;
+  try { challenge = base64urlToBytes(String(options.challenge)); } catch { malformed(); }
+  const allowed = options.allowCredentials;
+  if (challenge.length !== 32 || bytesToBase64url(challenge) !== options.challenge ||
+      options.rpId !== DEXTER_RP_ID || options.userVerification !== 'required' ||
+      !Array.isArray(allowed) || allowed.length !== 1 || !record(allowed[0]) ||
+      allowed[0].type !== 'public-key' || allowed[0].id !== identity.credential.credentialId) {
+    throw new ConnectError('account_challenge_refused');
+  }
+  const timeout = typeof options.timeout === 'number' && options.timeout >= 10_000 && options.timeout <= 600_000
+    ? options.timeout : 120_000;
+  return Object.freeze({
+    challenge: options.challenge as string, rpId: DEXTER_RP_ID,
+    allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
+    userVerification: 'required', timeout,
+  });
+}
+
+const preparingView = (step: string): AccountStepView => ({
+  step, summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
+  stopAll: null, signature: null, phase: 'preparing',
+});
+
 async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: unknown,
-  check?: (step: string, prepared: Pick<PreparedStep, 'details' | 'connection' | 'tab' | 'stopAll'>) => void,
+  check?: (step: string, prepared: Pick<PreparedStep, 'details' | 'connection' | 'tab' | 'stopAll'>, answer: Record<string, unknown>) => void,
   watch?: FlowWatch,
 ): Promise<AccountFlowResult> {
   const { flow } = route;
@@ -796,45 +895,57 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
   approvalInProgress = true;
   const signatures: string[] = [];
   let output: PrfOutputBytes | null = null;
+  let promptsDone = 0;
   try {
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
-      const { step: prepared, answer } = await prepare(config, route, body);
-      if (prepared === null) {
-        watch?.finished?.(answer as Record<string, unknown>);
+      const ready = await prepare(config, route, body, watch);
+      if (ready.kind === 'done' || ready.kind === 'early') {
+        if (ready.kind === 'done') watch?.finished?.(ready.answer);
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
       }
-      check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll });
+      if (ready.kind === 'opener') {
+        // No prompt: the opener key signs exact bytes it has checked, then the API adds the fee payer and sends.
+        const signing = await watch!.opener!(ready.answer);
+        const openerView: AccountStepView = { ...preparingView(signing.step), stepsRemaining: 0, ...signing.view, phase: 'sending' };
+        config.onStep?.(openerView);
+        let landedStep: Confirmed;
+        try {
+          landedStep = await landed(config, flow, signing.step, signing.operationId, await complete(config, route, signing.body));
+        } catch (cause) {
+          landedStep = await settle(config, flow, signing.step, signing.operationId, cause);
+        }
+        if (landedStep.signature) signatures.push(landedStep.signature);
+        watch?.confirmed?.(landedStep);
+        config.onStep?.({ ...openerView, phase: 'confirmed', signature: landedStep.signature });
+        if (landedStep.next === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: landedStep.outcome });
+        config.onStep?.(preparingView(landedStep.next));
+        continue;
+      }
+      const prepared = ready.step;
+      check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll }, ready.answer);
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll, signature: null,
+        ...watch?.extend?.(ready.answer, promptsDone),
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
         // Waiting for the person's tap ends when the page lets go, so the next approval isn't locked out.
-        try { await untilAborted(config.confirmStep({ ...view, phase: 'ready' }), config.signal); }
+        let confirmed: void | string;
+        try { confirmed = await untilAborted(config.confirmStep({ ...view, phase: 'ready' }), config.signal); }
         catch { throw new ConnectError('user_cancelled'); }
         cancelled(config.signal);
+        // The page confirmed a different approval than the one about to be asked: never prompt for it.
+        if (typeof confirmed === 'string' && confirmed !== (view as AccountStepView).operationId) {
+          throw new ConnectError('account_operation_mismatch', 'The confirmed approval is not the one prepared');
+        }
       }
       config.onStep?.({ ...view, phase: 'passkey' });
-      let credential;
-      try {
-        // The prepared step's extensions were dropped in preparedFrom. An approval asks for PRF only on
-        // the page's own inputs, when the page opted in.
-        credential = await startAuthentication({ optionsJSON: ceremonyOptions({
-          ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials],
-        }, prf, 'get') });
-      } catch (cause) {
-        throw new ConnectError(cause instanceof Error &&
-          (cause.name === 'NotAllowedError' || cause.name === 'AbortError') ? 'user_cancelled' : 'webauthn_failed');
-      }
-      // Before anything else reads the answer. The assertion sent below names its five fields; this keeps
-      // the output out of the credential object too.
-      output = takePrfOutput(credential);
-      if (credential.id !== config.identity.credential.credentialId) {
-        throw new ConnectError('account_credential_mismatch');
-      }
+      const asked = await askPasskey(config, prepared.publicKey, prf);
+      const credential = asked.credential;
+      output = asked.output;
       cancelled(config.signal);
       config.onStep?.({ ...view, phase: 'sending' });
       let result: Confirmed;
@@ -853,16 +964,14 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         result = await settle(config, flow, prepared.step, prepared.operationId, cause);
       }
       if (result.signature) signatures.push(result.signature);
+      promptsDone += 1;
       deliverPrfOutput(output, prf);
       output = null;
       watch?.confirmed?.(result);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
       if (next === null) return Object.freeze({ signatures: Object.freeze(signatures), outcome: result.outcome });
-      config.onStep?.({
-        step: next, summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
-        stopAll: null, signature: null, phase: 'preparing',
-      });
+      config.onStep?.(preparingView(next));
     }
     throw new ConnectError('account_flow_too_long');
   } finally {
@@ -1586,6 +1695,8 @@ export interface AccountTab {
    * the money is released. Always `false` for a Tab that has not ended.
    */
   readonly settled: boolean;
+  /** The Tab's tail in the token's smallest units, when the route carries it; `null` until then. */
+  readonly tail: string | null;
 }
 
 /** What closing a Tab does, as the API prepared it. */
@@ -1594,7 +1705,10 @@ export interface AccountTabCloseDetails {
   readonly seller: AccountTabSeller | null;
   readonly used: AccountAmount | null;
   readonly returning: AccountAmount | null;
-  readonly closeAt: string | null;
+  /** Until when the store can still bill, as the step carries it (never computed here): the close takes effect then. */
+  readonly closeAt: string;
+  /** The Tab's tail in the token's smallest units, when the route carries it; `null` until then. */
+  readonly tail: string | null;
 }
 
 const tabKey = (value: unknown): value is string =>
@@ -1632,15 +1746,20 @@ function tabFrom(value: unknown): AccountTab {
     connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
     canClose: record(value.actions) && value.actions.canClose === true && value.state === 'open',
     settled: value.state === 'ended' && value.settled === true,
+    tail: optionalUnits(value.tail),
   });
 }
 
+const optionalUnits = (value: unknown): string | null => units(value) ? value : null;
+
 function tabCloseFrom(value: unknown): AccountTabCloseDetails {
-  if (!record(value) || !tabKey(value.tabId)) malformed();
+  const closeAt = record(value) ? time(value.closeAt) : null;
+  // The close step must say until when the store can bill: the screen shows it, and connect never works it out.
+  if (!record(value) || !tabKey(value.tabId) || closeAt === null) malformed();
   return Object.freeze({
     tabId: value.tabId,
     seller: value.seller === null || value.seller === undefined ? null : sellerFrom(value.seller),
-    used: optionalAmount(value.used), returning: optionalAmount(value.returning), closeAt: time(value.closeAt),
+    used: optionalAmount(value.used), returning: optionalAmount(value.returning), closeAt, tail: optionalUnits(value.tail),
   });
 }
 
@@ -1671,6 +1790,440 @@ export async function closeTab(config: AccountOperationConfig & {
   if (result.outcome.tabId !== undefined && result.outcome.tabId !== tabId) malformed();
   const closeAt = result.outcome.closeAt && !Number.isNaN(Date.parse(result.outcome.closeAt)) ? result.outcome.closeAt : null;
   return Object.freeze({ ...result, tabId, closeAt, state: 'closing' as const });
+}
+
+// ---- Opening a Tab -----------------------------------------------------------
+// The API calls the SDK's prepareOpenTab (contract section 5); the page never
+// talks to a chain. A quote fixes the terms before anything is signed; the
+// opening then runs its steps through the shared approval step: each prompt
+// (the members of one approval group, checked before it is shown) and the
+// opening this device's opener key signs (checked before it signs).
+
+const TAB_OPEN_ROUTE: FlowRoute = { flow: 'tab', prepare: '/tabs/open/prepare', complete: '/tabs/open/complete' };
+/** Quotes this page made, by id, until they lapse: `openTab({ quoteId })` sends the quote's own fields again. */
+const quotesMade = new Map<string, TabOpenQuote>();
+const GRANT_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
+
+/**
+ * A quote: the terms the opening will commit to, fixed for ten minutes. Fields
+ * the API adds for the first screen pass through untouched (whether the store
+ * asks for identity, its grant recipient key, the seller, `prompts`).
+ */
+export interface TabOpenQuote {
+  readonly [extra: string]: unknown;
+  readonly status: 'quoted';
+  readonly quoteId: string;
+  /** When the quote lapses (ISO 8601). */
+  readonly expiresAt: string;
+  /** What the opening commits to; the identity grant names `terms.tab` and `terms.termsDigest`. */
+  readonly terms: OpenTabTermsJson;
+  /** What was asked, as checked: `openTab` sends it again with the quote. */
+  readonly request: OpenTabRequest;
+  /** This device's opener PUBLIC key (its base58 address), which the quote named; check `registers.credential` against it. */
+  readonly opener: string;
+  /** How many prompts the opening will ask for, when the API says. */
+  readonly prompts?: number;
+}
+
+/** What `openTab` tells the page as each prompt is about to be shown. */
+export interface TabOpenPrompt {
+  readonly operationId: string;
+  readonly position: AccountStepPosition | null;
+  readonly members: readonly AccountStepMember[];
+  readonly memberCount: number;
+  readonly lineCount: number;
+}
+
+/** The answers a quote or an opening can give before anything is signed. */
+export type TabOpenEarly =
+  /** The Tab already exists (a retry after it landed): nothing to sign. */
+  | { readonly status: 'recorded'; readonly tabId: string; readonly state: 'open' | 'closing' | 'ended' }
+  /** Setup is missing, by the SDK's names. */
+  | { readonly status: 'unavailable'; readonly missing: readonly OpenTabMissing[] }
+  /** The Account is paused or being exited. */
+  | { readonly status: 'principal-not-active'; readonly state: 'paused' | 'exiting' | null };
+
+export type TabQuoteResult = TabOpenQuote | TabOpenEarly;
+
+export type OpenTabOutcome =
+  | {
+      readonly status: 'open';
+      readonly signatures: readonly string[];
+      /** The Tab's address, read back from the chain by the API. */
+      readonly tabId: string;
+      readonly state: 'open';
+      readonly terms: OpenTabTermsJson;
+      readonly identityGrantId: string | null;
+    }
+  | TabOpenEarly
+  /** The chain no longer matches the quote: quote again. Nothing was signed. */
+  | { readonly status: 'quote-stale' }
+  /** The quote lapsed: quote again. Nothing was signed. */
+  | { readonly status: 'quote-expired' }
+  /** The identity grant does not name this quote's Tab and terms. Nothing was signed. */
+  | { readonly status: 'grant-terms-mismatch' };
+
+function opening(detail: string): never {
+  throw new ConnectError('account_operation_mismatch', detail);
+}
+
+function recordedFrom(value: Record<string, unknown>): TabOpenEarly {
+  if (!tabKey(value.tabId) || (value.state !== 'open' && value.state !== 'closing' && value.state !== 'ended')) malformed();
+  return Object.freeze({ status: 'recorded', tabId: value.tabId, state: value.state });
+}
+
+/** The API's early refusals as results: nothing was signed for any of them. */
+function tabOpenEarlyFrom(cause: unknown): Exclude<OpenTabOutcome, { status: 'open' } | { status: 'recorded' }> | null {
+  if (!(cause instanceof ConnectError)) return null;
+  const details = cause.details ?? {};
+  switch (cause.code) {
+    case 'tab_open_unavailable': {
+      const missing = Array.isArray(details.missing) ? details.missing.filter((name): name is OpenTabMissing => text(name, 40)) : [];
+      return Object.freeze({ status: 'unavailable', missing: Object.freeze(missing) });
+    }
+    case 'principal_not_active':
+      return Object.freeze({ status: 'principal-not-active',
+        state: details.state === 'paused' || details.state === 'exiting' ? details.state : null });
+    case 'tab_quote_stale': return Object.freeze({ status: 'quote-stale' });
+    case 'tab_quote_expired': return Object.freeze({ status: 'quote-expired' });
+    case 'grant_terms_mismatch': return Object.freeze({ status: 'grant-terms-mismatch' });
+    default: return null;
+  }
+}
+
+async function principalOf(config: Pick<AccountOperationConfig, 'identity' | 'signal'>): Promise<string> {
+  const account = await getAccount(config);
+  if (!account) throw new ConnectError('account_not_open', 'Open the Account before opening a Tab');
+  return account.principal;
+}
+
+/**
+ * Ask for an opening's terms before anything is signed: the store's offer,
+ * the cap and the end the page chose (`expiresAt` from the offer's range).
+ * This device's opener key is made here if it has none (only its public key
+ * goes to the API). Make the identity grant against `terms.tab` and
+ * `terms.termsDigest`, then pass the quote to `openTab`.
+ */
+export async function quoteTab(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly open: OpenTabRequest;
+}): Promise<TabQuoteResult> {
+  const request = checkOpenTabRequest(config.open);
+  const key = (await openerKeyFor(await principalOf(config), { create: true }))!;
+  let value: unknown;
+  try {
+    value = await call(config.identity, 'POST', '/tabs/open/quote', { ...request, opener: { credential: key.address } }, false, config.signal);
+  } catch (cause) {
+    const early = tabOpenEarlyFrom(cause);
+    if (early && (early.status === 'unavailable' || early.status === 'principal-not-active')) return early;
+    throw cause;
+  }
+  if (record(value) && value.status === 'recorded') return recordedFrom(value);
+  if (!record(value) || !text(value.quoteId, 200) || time(value.expiresAt) === null) malformed();
+  const terms = tabTermsFrom(value.terms);
+  checkQuotedTerms(terms, request);
+  // The quote reaches the page whole: what the API adds for the first screen passes through, beside the checked fields.
+  const { quoteId: _q, expiresAt: _e, terms: _t, status: _s, request: _r, opener: _o, ...extra } = value;
+  const quote: TabOpenQuote = Object.freeze({
+    ...extra, status: 'quoted', quoteId: value.quoteId, expiresAt: value.expiresAt as string, terms, request, opener: key.address,
+  });
+  for (const [id, made] of quotesMade) if (Date.parse(made.expiresAt) <= Date.now()) quotesMade.delete(id);
+  quotesMade.set(quote.quoteId, quote);
+  return quote;
+}
+
+/** Check a quote the page hands back, as `quoteTab` returned it. */
+function quoteFrom(value: unknown): TabOpenQuote {
+  if (!record(value) || value.status !== 'quoted' || !text(value.quoteId, 200) || !isAddress(value.opener)) {
+    throw new ConnectError('invalid_tab_open', 'openTab needs the quote quoteTab returned');
+  }
+  const request = checkOpenTabRequest(value.request);
+  const terms = tabTermsFrom(value.terms);
+  checkQuotedTerms(terms, request);
+  return value as unknown as TabOpenQuote;
+}
+
+/**
+ * Open a Running Tab from a quote. Each prompt the API sends (register this
+ * device, the Tab's budget, its permission, or one prompt covering several)
+ * is checked member by member against the quote before it is shown, through
+ * the shared approval step; then this device's opener key checks the opening
+ * message and signs it, with no prompt. Never asks for PRF output.
+ *
+ * `programs` are the program addresses of the SDK build the page ships (its
+ * ClaimsCore, from `@dexterai/account`): the opening may call only those and
+ * compute budget. connect pins no Dexter program address of its own.
+ */
+export async function openTab(config: AccountOperationConfig & ({
+  /** The quote `quoteTab` returned. */
+  readonly quote: TabOpenQuote; readonly quoteId?: never;
+} | {
+  /** Or its id: a quote this page made with `quoteTab`, not yet lapsed. */
+  readonly quoteId: string; readonly quote?: never;
+}) & {
+  readonly identityGrantId?: string;
+  readonly programs: readonly string[];
+  /** Each prompt as it is about to be shown, after its members are checked: match the screen's approval by `operationId`. */
+  readonly onPrompt?: (prompt: TabOpenPrompt) => void;
+}): Promise<OpenTabOutcome> {
+  refuseTabOpenPrf(config);
+  const made = config.quote ?? (typeof config.quoteId === 'string' ? quotesMade.get(config.quoteId) : undefined);
+  if (made === undefined) throw new ConnectError('invalid_tab_open', 'No quote with that id was made on this page: quote again');
+  const quote = quoteFrom(made);
+  const { identityGrantId } = config;
+  if (identityGrantId !== undefined && (typeof identityGrantId !== 'string' || !GRANT_ID.test(identityGrantId))) {
+    throw new ConnectError('invalid_tab_open', 'identityGrantId must be an identifier');
+  }
+  const programs = config.programs;
+  if (!Array.isArray(programs) || programs.length === 0 || !programs.every(isAddress)) {
+    throw new ConnectError('invalid_tab_open', 'programs must be the SDK build\'s program addresses');
+  }
+  const key = await openerKeyFor(await principalOf(config));
+  if (!key || key.address !== quote.opener) {
+    throw new ConnectError('opener_key_unavailable', 'This device\'s opener key is not the one the quote named: quote again');
+  }
+  const seen: { recorded?: TabOpenEarly } = {};
+  const body = { ...quote.request, opener: { credential: key.address }, quoteId: quote.quoteId, ...(identityGrantId ? { identityGrantId } : {}) };
+  try {
+    const result = await runFlow(config, TAB_OPEN_ROUTE, body,
+      (step, _prepared, answer) => {
+        if (step !== 'open-tab' || answer.kind !== 'passkey' || answer.flow !== 'tab') opening('the prompt is not a Tab opening\'s');
+      },
+      {
+        early: answer => {
+          if (answer.status !== 'recorded') return false;
+          seen.recorded = recordedFrom(answer);
+          return true;
+        },
+        extend: (answer, promptsDone) => {
+          if (answer.terms !== undefined) checkSameTerms(tabTermsFrom(answer.terms), quote.terms);
+          const { members, memberCount, lineCount } = tabStepMembersFrom(answer.members, { opener: key.address, request: quote.request, terms: quote.terms });
+          const remaining = typeof answer.stepsRemaining === 'number' ? answer.stepsRemaining : null;
+          const position = stepPosition(promptsDone, remaining);
+          const operationId = answer.operationId as string;
+          config.onPrompt?.(Object.freeze({ operationId, position, members, memberCount, lineCount }));
+          return { kind: members[0].kind, position, members, memberCount, lineCount, operationId };
+        },
+        opener: async answer => {
+          if (answer.status !== 'signature-needed' || answer.flow !== 'tab' || answer.step !== 'open-tab-opening' ||
+              answer.stepsRemaining !== 0 || !text(answer.operationId)) opening('the step to sign is not this Tab\'s opening');
+          if (answer.terms !== undefined) checkSameTerms(tabTermsFrom(answer.terms), quote.terms);
+          const step = tabOpeningStepFrom(answer.opening, { opener: key.address });
+          if (answer.signer !== key.address || answer.signer !== step.opener) opening('the opening is not for this device\'s opener key');
+          if (!isAddress(answer.feePayer) || answer.feePayer !== step.feePayer) opening('the opening\'s fee payer is not its first signer');
+          const stated = answer.programs;
+          if (!Array.isArray(stated) || stated.length === 0 || !stated.every(isAddress) ||
+              stated.some(program => program !== COMPUTE_BUDGET_PROGRAM_ADDRESS && !programs.includes(program as string))) {
+            opening('the opening calls a program the page\'s SDK build does not have');
+          }
+          let message: Uint8Array;
+          try { message = base64urlToBytes(String(answer.message)); } catch { opening('the opening message is not base64url'); }
+          if (bytesToBase64url(message) !== answer.message) opening('the opening message is not canonical base64url');
+          checkOpenerMessage(message, { feePayer: answer.feePayer as string, opener: key.address, tabId: quote.terms.tab, programs: stated as string[] });
+          const signature = await key.sign(message);
+          return {
+            operationId: answer.operationId as string, step: 'open-tab-opening',
+            body: { operationId: answer.operationId, signature: bytesToBase64url(signature) },
+            view: { kind: 'opener-signs', position: null, members: Object.freeze([]), memberCount: 0, lineCount: 0,
+              operationId: answer.operationId as string, opening: Object.freeze({ ...(answer.opening as Record<string, unknown>) }) },
+          };
+        },
+      });
+    if (seen.recorded) return seen.recorded;
+    if (result.outcome.tabId !== quote.terms.tab || result.outcome.state !== 'open') malformed();
+    const grant = result.outcome.identityGrantId ?? null;
+    if (identityGrantId !== undefined && grant !== identityGrantId) malformed();
+    return Object.freeze({
+      status: 'open', signatures: result.signatures, tabId: quote.terms.tab, state: 'open', terms: quote.terms, identityGrantId: grant,
+    });
+  } catch (cause) {
+    const early = tabOpenEarlyFrom(cause);
+    if (early) return early;
+    throw cause;
+  }
+}
+
+// ---- Identity grants -----------------------------------------------------------
+// A grant lets one recipient (a store at a Tab's opening, or a case's reader)
+// open the person's sealed identity. The page builds the request and the
+// sealed envelope with the SDK; connect carries them and runs the owner's one
+// prompt through the shared passkey step (contract sections 1 and 2). Only the
+// owner's passkey approves a grant; revoking needs no prompt.
+
+/** A grant as the API created it: the whole binding (the API's four fields added) and the approval's WebAuthn options. */
+export interface AccountGrantCreated {
+  readonly status: 'created';
+  readonly binding: Readonly<Record<string, unknown>> & { readonly id: string; readonly scope: 'case' | 'tab' };
+  /** The approval challenge's options; the page recomputes the challenge with the SDK and passes it to `approveGrant`. */
+  readonly publicKey: { readonly challenge: string; readonly rpId: string; readonly timeout: number };
+}
+
+/** A grant answer that is not a success, as a result. */
+export type AccountGrantRefusal =
+  | { readonly status: 'principal-not-active'; readonly state: 'paused' | 'exiting' | null }
+  /** The Account's owner authority changed since the grant was made: make and approve a new one. */
+  | { readonly status: 'generation-stale' }
+  /** Create: the store's offer carries no grant recipient term with this key. */
+  | { readonly status: 'recipient-term-missing' }
+  /** Create: the binding's Tab or terms are not the offer's. */
+  | { readonly status: 'terms-mismatch' }
+  /** Approve: the grant was already approved or revoked. */
+  | { readonly status: 'already'; readonly state: 'approved' | 'revoked' };
+
+export interface AccountGrantRecord {
+  readonly binding: Readonly<Record<string, unknown>>;
+  readonly state: string;
+  readonly approvedAt: string | null;
+  readonly revokedAt: string | null;
+}
+
+const GRANT_KEY = /^[A-Za-z0-9_-]{1,128}$/;
+
+function grantRefusalFrom(cause: unknown): AccountGrantRefusal | null {
+  if (!(cause instanceof ConnectError)) return null;
+  const state = cause.details?.state;
+  switch (cause.code) {
+    case 'principal_not_active':
+      return Object.freeze({ status: 'principal-not-active', state: state === 'paused' || state === 'exiting' ? state : null });
+    case 'grant_generation_stale': return Object.freeze({ status: 'generation-stale' });
+    case 'grant_recipient_term_missing': return Object.freeze({ status: 'recipient-term-missing' });
+    case 'grant_terms_mismatch': return Object.freeze({ status: 'terms-mismatch' });
+    case 'grant_approved': return Object.freeze({ status: 'already', state: 'approved' });
+    case 'grant_revoked': return Object.freeze({ status: 'already', state: 'revoked' });
+    default: return null;
+  }
+}
+
+/**
+ * Create a grant from the request fields of one scope (contract section 1),
+ * with `offer: { address, version }` for a tab grant. The SDK checks the
+ * returned binding (`checkGrantBinding`) and computes its challenge.
+ */
+export async function createGrant(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly request: Readonly<Record<string, unknown>>;
+  readonly offer?: { readonly address: string; readonly version: number };
+}): Promise<AccountGrantCreated | AccountGrantRefusal> {
+  const { request, offer } = config;
+  if (!record(request) || (request.scope !== 'case' && request.scope !== 'tab') ||
+      (request.scope === 'tab' && (!record(offer) || !isAddress(offer.address) || !Number.isInteger(offer.version)))) {
+    throw new ConnectError('invalid_grant_request');
+  }
+  let value: unknown;
+  try {
+    value = await call(config.identity, 'POST', '/grants', { ...request, ...(offer === undefined ? {} : { offer }) }, false, config.signal);
+  } catch (cause) {
+    const refusal = grantRefusalFrom(cause);
+    if (refusal) return refusal;
+    throw cause;
+  }
+  if (!record(value) || !record(value.binding) || !text(value.binding.id, 128) || value.binding.scope !== request.scope) malformed();
+  const options = publicKeyFrom(value.publicKey, config.identity);
+  return Object.freeze({
+    status: 'created', binding: Object.freeze({ ...value.binding }) as AccountGrantCreated['binding'],
+    publicKey: Object.freeze({ challenge: options.challenge, rpId: options.rpId, timeout: options.timeout }),
+  });
+}
+
+/**
+ * Approve a grant with the owner's passkey. `challenge` is the approval
+ * challenge the page computed with the SDK from the binding; a different one
+ * in the API's options refuses the prompt. `envelope` is the SDK's sealed
+ * envelope for the recipient. `secret` is the grant's one-time 32 bytes: sent
+ * once, zeroed here after the call, never logged and never in an error.
+ */
+export async function approveGrant(config: Pick<AccountOperationConfig, 'identity' | 'signal' | 'onStep' | 'confirmStep'> & {
+  readonly grant: AccountGrantCreated;
+  readonly challenge: Uint8Array;
+  readonly envelope: unknown;
+  readonly secret: Uint8Array;
+}): Promise<{ readonly status: 'approved'; readonly grantId: string; readonly approvedAt: string } | AccountGrantRefusal> {
+  const secret = config.secret instanceof Uint8Array ? new Uint8Array(config.secret) : null;
+  try {
+    const { grant } = config;
+    if (!secret || secret.length !== 32) throw new ConnectError('invalid_grant_request', 'secret must be 32 bytes');
+    if (!record(grant) || grant.status !== 'created' || !record(grant.binding) || typeof grant.binding.id !== 'string' ||
+        !GRANT_KEY.test(grant.binding.id) || config.envelope === undefined) {
+      throw new ConnectError('invalid_grant_request');
+    }
+    const publicKey = publicKeyFrom({ ...grant.publicKey, userVerification: 'required',
+      allowCredentials: [{ type: 'public-key', id: config.identity.credential.credentialId }] }, config.identity);
+    // The page computed the challenge from the binding with the SDK: a different one is never put to the passkey.
+    if (!(config.challenge instanceof Uint8Array) || bytesToBase64url(config.challenge) !== publicKey.challenge) {
+      throw new ConnectError('account_challenge_refused', 'The approval challenge is not the one the binding gives');
+    }
+    assertApprovalContext();
+    if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
+    approvalInProgress = true;
+    try {
+      const view: AccountStepView = { ...preparingView('approve-grant'), stepsRemaining: 1, phase: 'ready' };
+      if (config.confirmStep) {
+        config.onStep?.(view);
+        try { await untilAborted(config.confirmStep(view), config.signal); }
+        catch { throw new ConnectError('user_cancelled'); }
+        cancelled(config.signal);
+      }
+      config.onStep?.({ ...view, phase: 'passkey' });
+      const { credential, output } = await askPasskey(config, publicKey, undefined);
+      wipePrfOutput(output);
+      config.onStep?.({ ...view, phase: 'sending' });
+      let value: unknown;
+      try {
+        value = await call(config.identity, 'POST', `/grants/${grant.binding.id}/approve`, {
+          // The four assertion fields the contract names.
+          assertion: {
+            credentialId: credential.id, authenticatorData: credential.response.authenticatorData,
+            clientDataJSON: credential.response.clientDataJSON, signature: credential.response.signature,
+          },
+          envelope: config.envelope, secret: bytesToBase64url(secret),
+        }, true);
+      } catch (cause) {
+        const refusal = grantRefusalFrom(cause);
+        if (refusal) return refusal;
+        // Never the secret, in a message or in details: the API's own code and nothing else.
+        throw cause instanceof ConnectError ? new ConnectError(cause.code) : new ConnectError('account_unavailable');
+      }
+      if (!record(value) || value.state !== 'approved' || value.grantId !== grant.binding.id || time(value.approvedAt) === null) malformed();
+      config.onStep?.({ ...view, phase: 'confirmed' });
+      return Object.freeze({ status: 'approved', grantId: value.grantId as string, approvedAt: value.approvedAt as string });
+    } finally {
+      approvalInProgress = false;
+    }
+  } finally {
+    secret?.fill(0);
+  }
+}
+
+/** Revoke a grant: the owner's session is enough, no prompt, because revoking only narrows. */
+export async function revokeGrant(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly grantId: string;
+}): Promise<{ readonly status: 'revoked'; readonly grantId: string; readonly revokedAt: string } | { readonly status: 'already'; readonly state: 'revoked' } | AccountGrantRefusal> {
+  if (!GRANT_KEY.test(String(config.grantId))) throw new ConnectError('invalid_grant_request');
+  let value: unknown;
+  try {
+    value = await call(config.identity, 'POST', `/grants/${config.grantId}/revoke`, {}, false, config.signal);
+  } catch (cause) {
+    if (cause instanceof ConnectError && cause.code === 'grant_already_revoked') return Object.freeze({ status: 'already', state: 'revoked' });
+    const refusal = grantRefusalFrom(cause);
+    if (refusal) return refusal;
+    throw cause;
+  }
+  if (!record(value) || value.state !== 'revoked' || value.grantId !== config.grantId || time(value.revokedAt) === null) malformed();
+  return Object.freeze({ status: 'revoked', grantId: config.grantId, revokedAt: value.revokedAt as string });
+}
+
+/** The owner's grants for one case or one Tab. */
+export async function listGrants(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & (
+  { readonly caseId: string; readonly tab?: never } | { readonly tab: string; readonly caseId?: never }
+)): Promise<readonly AccountGrantRecord[]> {
+  const query = 'tab' in config && config.tab !== undefined
+    ? (isAddress(config.tab) ? `tab=${config.tab}` : null)
+    : (typeof config.caseId === 'string' && /^[0-9a-f-]{36}$/i.test(config.caseId) ? `caseId=${config.caseId}` : null);
+  if (query === null) throw new ConnectError('invalid_grant_request');
+  const value = await call(config.identity, 'GET', `/grants?${query}`, undefined, false, config.signal);
+  if (!record(value) || !Array.isArray(value.grants)) malformed();
+  return Object.freeze(value.grants.map((entry: unknown): AccountGrantRecord => {
+    if (!record(entry) || !record(entry.binding) || !text(entry.state, 40)) malformed();
+    return Object.freeze({ binding: Object.freeze({ ...entry.binding }), state: entry.state, approvedAt: time(entry.approvedAt), revokedAt: time(entry.revokedAt) });
+  }));
 }
 
 // ---- Activity ----------------------------------------------------------------

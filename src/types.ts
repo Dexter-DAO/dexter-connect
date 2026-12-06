@@ -275,10 +275,13 @@ export function resolveAgentDelegationMode(mode: unknown): AgentDelegationMode {
 /** Typed error whose `code` is the server's snake_case error string. */
 export class ConnectError extends Error {
   readonly code: string;
-  constructor(code: string, message?: string) {
+  /** The API's answer beside its error code, when it sent more (`missing`, `state`). */
+  readonly details?: Readonly<Record<string, unknown>>;
+  constructor(code: string, message?: string, details?: Readonly<Record<string, unknown>>) {
     super(message ?? code);
     this.code = code;
     this.name = 'ConnectError';
+    if (details !== undefined) this.details = details;
   }
 }
 
