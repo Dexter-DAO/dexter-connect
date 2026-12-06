@@ -201,7 +201,7 @@ describe('sign-in (signInAccountIdentity)', () => {
 
     const login = JSON.parse(fetchBodies()[1]);
     expect(login.credential.clientExtensionResults).toEqual({ prf: {} });
-    expect('results' in answer.clientExtensionResults.prf).toBe(false);
+    expect((answer.clientExtensionResults as { prf: object }).prf).not.toHaveProperty('results');
     expect(result).toEqual(identityResult);
     expectNoOutputAnywhere({ result, credentialObject: answer });
   });
@@ -305,6 +305,24 @@ describe('approvals (the shared approval step)', () => {
     // Delivered after the API confirmed the step: /me, prepare and complete had run.
     expect(requestsBeforeOutput).toBe(3);
     expectNoOutputAnywhere({ result });
+  });
+
+  it('asks the passkey for nothing when the page did not opt in, even if the step carries PRF inputs', async () => {
+    webauthn.startAuthentication.mockResolvedValue(assertion());
+    replies.push(json({ account: null }), json(prepared(serverEval)),
+      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
+    await openAccount({ identity });
+    const { optionsJSON } = webauthn.startAuthentication.mock.calls[0][0];
+    expect(optionsJSON).toStrictEqual({
+      challenge, rpId: 'dexter.cash', allowCredentials: [{ type: 'public-key', id: credentialId }],
+      userVerification: 'required', timeout: 120000,
+    });
+    // A malformed step input is ignored the same way: without the opt-in it is never read.
+    webauthn.startAuthentication.mockClear();
+    replies.push(json({ account: null }), json(prepared({ prf: { eval: { first: 'short' } } })),
+      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
+    await openAccount({ identity });
+    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).not.toHaveProperty('extensions');
   });
 
   it('refuses inputs from both the API and the page before the owner is prompted', async () => {

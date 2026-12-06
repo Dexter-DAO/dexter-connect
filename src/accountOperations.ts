@@ -239,10 +239,13 @@ export interface AccountOperationConfig {
   readonly confirmStep?: (view: AccountStepView) => Promise<void>;
   readonly signal?: AbortSignal;
   /**
-   * Receive the passkey's PRF output in memory for each approval that asks for
-   * it (the prepared step's `publicKey.extensions.prf`, or `prf.inputs` on
-   * every approval of the flow). Delivered after the step is confirmed. The
-   * output is never sent to the API and never part of the result.
+   * Opt in to PRF on this flow's approvals. Without it an approval never asks
+   * the passkey for PRF output, even when the prepared step's
+   * `publicKey.extensions.prf` carries inputs: those are dropped, as every other
+   * extension is. With it, the step's inputs (or `prf.inputs`, on every
+   * approval of the flow) go to the passkey, and the output reaches `onOutput`
+   * in memory after the step is confirmed. It is never sent to the API and
+   * never part of the result.
    */
   readonly prf?: DexterPrfRequest;
 }
@@ -310,7 +313,7 @@ interface PreparedStep {
     readonly userVerification: 'required';
     readonly timeout: number;
   };
-  /** The API's `publicKey.extensions.prf`, still JSON. Every other extension is dropped. */
+  /** The API's `publicKey.extensions.prf`, still JSON; used only when the caller opts in. Every other extension is dropped. */
   readonly serverPrf: unknown;
 }
 
@@ -718,8 +721,10 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
       }
       check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll });
-      // Refused before the owner is shown the step: malformed inputs, or inputs from both the API and the page.
-      const prfInputs = prfExtensionInputs(prepared.serverPrf, prf, {
+      // An approval asks for PRF only when the page opted in: a sealing request never rides an approval
+      // the page did not ask to carry it. Refused before the owner is shown the step: malformed inputs,
+      // or inputs from both the API and the page.
+      const prfInputs = prfExtensionInputs(prf === undefined ? undefined : prepared.serverPrf, prf, {
         kind: 'get', allowedCredentialIds: [config.identity.credential.credentialId],
       });
       const view = {

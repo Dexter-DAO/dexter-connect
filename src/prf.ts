@@ -221,10 +221,10 @@ export function prfExtensionInputs(server: unknown, caller: DexterPrfRequest | u
  * Put the converted `prf` input into a ceremony's options. Without one, the
  * options are returned as they were (the same object).
  */
-export function withPrfExtension<T extends { extensions?: unknown }>(options: T, prf: PrfExtensionInputs | undefined): T {
+export function withPrfExtension<T extends object>(options: T, prf: PrfExtensionInputs | undefined): T {
   if (prf === undefined) return options;
-  const extensions = record(options.extensions) ? options.extensions : {};
-  return { ...options, extensions: { ...extensions, prf } };
+  const current = (options as { extensions?: unknown }).extensions;
+  return { ...options, extensions: { ...(record(current) ? current : {}), prf } };
 }
 
 /** The `prf` member of a server's JSON options, if its `extensions` is an object. */
