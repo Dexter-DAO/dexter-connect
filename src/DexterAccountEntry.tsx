@@ -130,7 +130,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         <p className="dx-acct-hint" id={hintId}>This is the name your phone or browser shows when it asks which passkey to use.</p>
         {error && <p className="dx-acct-error" role="alert">{error}</p>}
         <div className="dx-entry-actions">
-          <button type="submit" className="dx-acct-primary" disabled={busy}>Create my account</button>
+          <button type="submit" className="dx-acct-primary" disabled={busy}>Create my Account</button>
           <button type="button" className="dx-acct-quiet" disabled={busy}
             onClick={() => { backFromNaming.current = true; setNaming(false); setError(null); }}>Back</button>
           {busy && <p className="dx-acct-hint" role="status">Waiting for your passkey…</p>}
@@ -138,17 +138,17 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         {children}
       </form> : <div className="dx-entry-content">
         <h1 ref={heading} tabIndex={-1} id={titleId}>Welcome to Dexter</h1>
-        <p className="dx-entry-intro">Use your account across the apps you connect. You choose what your agents can do.</p>
+        <p className="dx-entry-intro">Use your Account across the apps you connect. You choose what your agents can do.</p>
         {error && <p className="dx-acct-error" role="alert">{error}</p>}
         <div className="dx-entry-actions">
           {/* Returning owners and new ones get the same weight: the same orange button, neither path the default. */}
           <div className="dx-entry-choices">
             <button type="button" className="dx-acct-primary" disabled={busy} onClick={() => void run(false)} aria-describedby={hintId}>Sign in</button>
             <button type="button" className="dx-acct-primary" ref={createButton} disabled={busy || signInOnly}
-              onClick={() => { setError(null); setNaming(true); }} aria-describedby={hintId}>Create my account</button>
+              onClick={() => { setError(null); setNaming(true); }} aria-describedby={hintId}>Create my Account</button>
           </div>
           <p className="dx-acct-hint" id={hintId}>Either way, your device asks for a passkey.</p>
-          {busy && <p className="dx-acct-hint" role="status">Waiting for your account…</p>}
+          {busy && <p className="dx-acct-hint" role="status">Waiting for your Account…</p>}
         </div>
         {children}
       </div>}

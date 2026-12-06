@@ -256,7 +256,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
           {creating ? <>
             <div className="dx-account-creation">
               <h2 id={`${id}-title`} tabIndex={-1} ref={welcomeTitle}>Welcome to Dexter</h2>
-              <p className="dx-welcome-intro">Use your account across the apps you connect. You choose what your agents can do.</p>
+              <p className="dx-welcome-intro">Use your Account across the apps you connect. You choose what your agents can do.</p>
               <CreateWalletPanel agentDelegation="deferred" terminology="account" showName="on-request" withMark={false}
                 secondaryAction={{
                   label: 'Sign in',

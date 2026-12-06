@@ -52,7 +52,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     view = await render(<DexterAccountControl connection={c} credentialAccess={access}/>);
     await open(); await click(button('Connect Dexter'));
     expect(access.accept).toHaveBeenCalledWith(result);
-    await open(); await click(button('Create an account')); await click(button('Create my account'));
+    await open(); await click(button('Create an account')); await click(button('Create my Account'));
     expect(credentials.enroll).toHaveBeenCalledOnce();
     expect(access.accept).toHaveBeenCalledTimes(2);
     expect(creation).not.toHaveBeenCalled(); expect(c.connect).not.toHaveBeenCalled();
@@ -233,7 +233,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(heading.textContent).toBe('Welcome to Dexter');
     expect(view.container.querySelector('[role="dialog"]')?.getAttribute('aria-labelledby')).toBe(heading.id);
     expect(document.activeElement).toBe(heading);
-    const create = button('Create my account');
+    const create = button('Create my Account');
     const signIn = button('Sign in');
     const hint = 'Either way, your device asks for a passkey.';
     expect(document.getElementById(create.getAttribute('aria-describedby')!)?.textContent).toBe(hint);
@@ -277,7 +277,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     await click(button('Create an account'));
     await click(view.container.querySelector('summary'));
     await typeText(view.container.querySelector('input'), 'Branch');
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     expect(credentials.enroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Branch' }));
     expect(creation).not.toHaveBeenCalled();
     expect(view.container.textContent).toContain("Your Dexter Account is ready. It works at dexter.cash; this app can't use it yet.");

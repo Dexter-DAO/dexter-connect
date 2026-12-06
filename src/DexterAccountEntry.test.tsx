@@ -53,7 +53,7 @@ describe('DexterAccountEntry', () => {
     view = await render(<DexterAccountEntry/>);
     const choices = view.container.querySelector('.dx-entry-choices')!;
     const buttons = Array.from(choices.querySelectorAll('button'));
-    expect(buttons.map(node => node.textContent)).toEqual(['Sign in', 'Create my account']);
+    expect(buttons.map(node => node.textContent)).toEqual(['Sign in', 'Create my Account']);
     // One style for both: same class, so the same size, weight, hover, pressed, focus, disabled and busy looks.
     expect(buttons.map(node => node.className)).toEqual(['dx-acct-primary', 'dx-acct-primary']);
     for (const node of buttons) {
@@ -91,13 +91,13 @@ describe('DexterAccountEntry', () => {
     view = await render(<DexterAccountEntry/>);
     expect(document.activeElement).toBe(heading());
     expect(heading()!.textContent).toBe('Welcome to Dexter');
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     expect(heading()!.textContent).toBe('Name your Account');
     expect(document.activeElement).toBe(heading());
     expect(ids.enroll).not.toHaveBeenCalled();
     await click(button('Back'));
     expect(heading()!.textContent).toBe('Welcome to Dexter');
-    expect(document.activeElement).toBe(button('Create my account'));
+    expect(document.activeElement).toBe(button('Create my Account'));
   });
 
   it('asks for the Account\'s name, prefilled, and gives it to the passkey', async () => {
@@ -105,7 +105,7 @@ describe('DexterAccountEntry', () => {
     let signedIn: AccountIdentityResult | null = null;
     function Probe() { signedIn = useDexterAccountSession().identity; return null; }
     view = await render(<><DexterAccountEntry/><Probe/></>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     const field = input();
     expect(field.value).toBe('Dexter Account');
     expect(field.closest('label')!.textContent).toContain('Account name');
@@ -123,7 +123,7 @@ describe('DexterAccountEntry', () => {
     ids.enroll.mockResolvedValueOnce(identity);
     const onSignedIn = vi.fn();
     view = await render(<DexterAccountEntry onSignedIn={onSignedIn}/>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await type(input(), '   ');
     await submitName();
     expect(ids.enroll).toHaveBeenCalledWith({ name: 'Dexter Account', transport: 'inline' });
@@ -134,7 +134,7 @@ describe('DexterAccountEntry', () => {
   it('saves the name only after the first opening step is prepared, once', async () => {
     ids.enroll.mockResolvedValueOnce(identity);
     view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await type(input(), 'Branch');
     await submitName();
     // Before the opening's first step is prepared, the API refuses a name: nothing is sent.
@@ -162,11 +162,11 @@ describe('DexterAccountEntry', () => {
   it('turns to Sign in only when the passkey already exists', async () => {
     ids.enroll.mockRejectedValueOnce(Object.assign(new Error('exists'), { code: 'credential_exists' }));
     view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await submitName();
     expect(heading()!.textContent).toBe('Welcome to Dexter');
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your account.');
-    expect(button('Create my account').disabled).toBe(true);
+    expect(button('Create my Account').disabled).toBe(true);
     expect(button('Sign in').disabled).toBe(false);
   });
 
@@ -182,8 +182,8 @@ describe('DexterAccountEntry', () => {
       await click(button('Sign in'));
       await flush();
       expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-      expect(button('Create my account').disabled).toBe(false);
-      expect(document.activeElement).toBe(button('Create my account'));
+      expect(button('Create my Account').disabled).toBe(false);
+      expect(document.activeElement).toBe(button('Create my Account'));
       await view.unmount(); view = undefined;
     }
   });
@@ -195,7 +195,7 @@ describe('DexterAccountEntry', () => {
     await flush();
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
     expect(ERROR_NOT_AN_ACCOUNT).toBe('This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.');
-    const create = button('Create my account');
+    const create = button('Create my Account');
     expect(create.disabled).toBe(false);
     expect(document.activeElement).toBe(create);
     // The line sits right above the two choices, with Create among them.
@@ -214,21 +214,21 @@ describe('DexterAccountEntry', () => {
     await click(button('Sign in'));
     await flush();
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-    expect(document.activeElement).toBe(button('Create my account'));
+    expect(document.activeElement).toBe(button('Create my Account'));
   });
 
   it('reopens Create when a passkey from an uncertain Create turns out not to be an Account\'s', async () => {
     ids.enroll.mockRejectedValueOnce(new ConnectError('account_identity_request_uncertain'));
     ids.signIn.mockRejectedValueOnce(new ConnectError('credential_unknown'));
     view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await submitName();
-    expect(button('Create my account').disabled).toBe(true);
+    expect(button('Create my Account').disabled).toBe(true);
     await click(button('Sign in'));
     await flush();
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-    expect(button('Create my account').disabled).toBe(false);
-    expect(document.activeElement).toBe(button('Create my account'));
+    expect(button('Create my Account').disabled).toBe(false);
+    expect(document.activeElement).toBe(button('Create my Account'));
   });
 
   it('keeps the retry line for ordinary sign-in failures, including a failed passkey check', async () => {
@@ -245,7 +245,7 @@ describe('DexterAccountEntry', () => {
   it('never shows the not-an-Account line for Create', async () => {
     ids.enroll.mockRejectedValueOnce(new ConnectError('credential_unknown'));
     view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await submitName();
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your account could not be verified. Try the passkey again.');
   });
@@ -269,7 +269,7 @@ describe('DexterAccountEntry', () => {
     await click(button('Sign in'));
     await flush();
     expect(ids.signInAccess).toHaveBeenCalledWith({ accountRequest: request });
-    await click(button('Create my account'));
+    await click(button('Create my Account'));
     await type(input(), 'Work');
     await submitName();
     expect(ids.enrollAccess).toHaveBeenCalledWith({ accountRequest: request, name: 'Work' });

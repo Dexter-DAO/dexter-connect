@@ -449,7 +449,7 @@ const { identity, loading } = useDexterAccountSession();
 if (!loading && !identity) return <DexterAccountEntry />;
 ```
 
-Sign in and Create my account sit side by side at the same size, and stack on a
+Sign in and Create my Account sit side by side at the same size, and stack on a
 phone. Either way the device asks for a passkey.
 
 - Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
