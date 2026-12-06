@@ -39,8 +39,11 @@ const ERROR_SIGN_IN = 'Sign in with the passkey you created to finish setting up
  */
 export const ERROR_NOT_AN_ACCOUNT = 'This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.';
 
-/** The API's refusal of a sign-in passkey it has no Dexter Account for, as connect's ConnectError code. */
-const NOT_AN_ACCOUNT_CODE = 'credential_unknown';
+/**
+ * The API's refusals of a sign-in passkey that isn't a Dexter Account's, as connect's ConnectError
+ * codes: a Wallet-era passkey (409), and one Dexter doesn't know at all.
+ */
+export const NOT_A_DEXTER_ACCOUNT_CODES: readonly string[] = Object.freeze(['account_identity_wallet_passkey', 'credential_unknown']);
 
 /**
  * Sign in or Create a Dexter Account, at equal weight. Create asks for the
@@ -97,7 +100,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         setSignInOnly(true);
         setNaming(false);
         setError(ERROR_SIGN_IN);
-      } else if (!enroll && code === NOT_AN_ACCOUNT_CODE) {
+      } else if (!enroll && code !== undefined && NOT_A_DEXTER_ACCOUNT_CODES.includes(code)) {
         // Create stays available next to the line; there is no way to reuse this passkey for a new Account.
         setError(ERROR_NOT_AN_ACCOUNT);
         // A Create whose result was uncertain didn't keep that passkey after all: Create is open again.

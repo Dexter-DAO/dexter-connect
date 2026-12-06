@@ -66,7 +66,7 @@ export {
   ACCOUNT_NAME_MAX,
 } from './accountName';
 export type { AccountNameSave } from './accountName';
-export { DexterAccountEntry } from './DexterAccountEntry';
+export { DexterAccountEntry, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
 export type { DexterAccountEntryProps } from './DexterAccountEntry';
 export { DexterAccountApproval, useDexterApprovalGate } from './DexterAccountApproval';
 export type { DexterAccountApprovalProps, DexterApprovalGate } from './DexterAccountApproval';

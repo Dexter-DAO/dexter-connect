@@ -16,7 +16,7 @@ vi.mock('./accountOperations', async (original) => ({
   ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName,
 }));
 
-import { DexterAccountEntry, ERROR_NOT_AN_ACCOUNT } from './DexterAccountEntry';
+import { DexterAccountEntry, ERROR_NOT_AN_ACCOUNT, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
 import { ConnectError } from './types';
 import { useDexterAccountSession, resetAccountSessionForTests } from './accountSession';
 import { resetAccountNamesForTests, saveNameAfterOpeningStep } from './accountName';
@@ -149,6 +149,24 @@ describe('DexterAccountEntry', () => {
     expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your account.');
     expect(button('Create my account').disabled).toBe(true);
     expect(button('Sign in').disabled).toBe(false);
+  });
+
+  it('maps both refusals of a passkey that isn\'t a Dexter Account\'s', () => {
+    expect([...NOT_A_DEXTER_ACCOUNT_CODES].sort()).toEqual(['account_identity_wallet_passkey', 'credential_unknown']);
+  });
+
+  it.each(['account_identity_wallet_passkey', 'credential_unknown'])('answers %s with its own line and Create, for ordinary and request sign-in', async code => {
+    const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
+    for (const onRequest of [false, true]) {
+      (onRequest ? ids.signInAccess : ids.signIn).mockRejectedValueOnce(new ConnectError(code));
+      view = await render(onRequest ? <DexterAccountEntry accountRequest={request} onAccess={vi.fn()}/> : <DexterAccountEntry onSignedIn={vi.fn()}/>);
+      await click(button('Sign in'));
+      await flush();
+      expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
+      expect(button('Create my account').disabled).toBe(false);
+      expect(document.activeElement).toBe(button('Create my account'));
+      await view.unmount(); view = undefined;
+    }
   });
 
   it('says when the chosen passkey isn\'t a Dexter Account\'s, and keeps Create visible and focused', async () => {

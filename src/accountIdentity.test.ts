@@ -79,6 +79,10 @@ describe('new Account credential identity', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'credential_unknown' }), { status: 404 })));
     await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'credential_unknown' });
+    // A Wallet-era passkey at the Account sign-in: dexter-api's deliberate 409.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_wallet_passkey' }), { status: 409 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_wallet_passkey' });
     // What dexter-api sends today for every refused sign-in, an unknown passkey included.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_verification_failed' }), { status: 400 })));
@@ -270,6 +274,13 @@ describe('first-party proof for one pending request', () => {
   function at(url: string) {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
   }
+
+  it('passes a Wallet-era passkey\'s 409 refusal through on the request\'s sign-in', async () => {
+    at(review);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_wallet_passkey' }), { status: 409 })));
+    await expect(signInAccountAccess({ accountRequest: request })).rejects.toMatchObject({ code: 'account_identity_wallet_passkey' });
+  });
 
   it.each(['login', 'enroll'])('binds the challenge and %s completion to the original ticket', async operation => {
     at(review);

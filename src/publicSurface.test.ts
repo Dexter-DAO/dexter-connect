@@ -18,7 +18,7 @@ describe('Connect 0.29 public surface', () => {
 
   it('ships the Dexter Account pieces from the same entry as DexterAccountControl', () => {
     for (const name of ['DexterAccountControl', 'DexterAccountEntry', 'DexterAccountApproval', 'useDexterApprovalGate',
-      'useDexterAccountSession', 'useDexterAccountName', 'saveAccountName', 'rememberAccountName', 'rememberOverviewName',
+      'useDexterAccountSession', 'useDexterAccountName', 'NOT_A_DEXTER_ACCOUNT_CODES', 'saveAccountName', 'rememberAccountName', 'rememberOverviewName',
       'saveNameAfterOpeningStep', 'accountNameFrom', 'DEFAULT_ACCOUNT_NAME', 'ACCOUNT_NAME_MAX']) {
       expect(react).toHaveProperty(name);
     }
