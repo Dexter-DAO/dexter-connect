@@ -118,6 +118,7 @@ export type {
   AccountAmount,
   AccountConnectionLimits,
   AccountConnectionClient,
+  AccountConnectionClientRegistration,
   AccountConnectionDetails,
   AccountConnectionReview,
   AccountConnection,

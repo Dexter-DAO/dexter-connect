@@ -194,6 +194,23 @@ export interface AccountConnectionClient {
   readonly verified: boolean;
   readonly name: string | null;
   readonly kind: 'chatgpt' | 'claude' | 'other';
+  /**
+   * The app's OAuth registration, as the API recorded it. Present only when
+   * the API sends a well-formed one. Nothing in it changes `verified`, `name`
+   * or `kind`.
+   */
+  readonly registered?: AccountConnectionClientRegistration;
+}
+
+/** An app's OAuth client registration, passed through from the API unchanged. */
+export interface AccountConnectionClientRegistration {
+  readonly clientId: string;
+  /** How the client registered: a client ID metadata document, dynamic registration, or a static entry. */
+  readonly clientKind: 'cimd' | 'dcr' | 'static';
+  /** The full registered callback; `null` for a request started from a printed code. */
+  readonly redirectUri: string | null;
+  /** The name the client registered with: the app's own claim, not a name Dexter has verified. */
+  readonly registeredClientName: string | null;
 }
 
 /** What a connection approval or stop is about, as the API prepared it. */
@@ -497,6 +514,21 @@ const time = (value: unknown) => text(value, 40) && !Number.isNaN(Date.parse(val
 const hostName = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i.test(value) && value.includes('.');
 
+const nullableText = (value: unknown, max: number): value is string | null => value === null || text(value, max);
+
+/** `client.registered` as the API sent it, or `undefined` when it is absent or malformed (dropped, never a throw). */
+function registrationFrom(value: unknown): AccountConnectionClientRegistration | undefined {
+  if (!record(value) || !text(value.clientId, 2048) ||
+      (value.clientKind !== 'cimd' && value.clientKind !== 'dcr' && value.clientKind !== 'static') ||
+      !nullableText(value.redirectUri, 2048) || !nullableText(value.registeredClientName, 200)) {
+    return undefined;
+  }
+  return Object.freeze({
+    clientId: value.clientId, clientKind: value.clientKind,
+    redirectUri: value.redirectUri, registeredClientName: value.registeredClientName,
+  });
+}
+
 function clientFrom(value: unknown): AccountConnectionClient {
   if (!record(value) || !hostName(value.host) || typeof value.verified !== 'boolean') malformed();
   const verified = value.verified;
@@ -505,7 +537,9 @@ function clientFrom(value: unknown): AccountConnectionClient {
   const host = value.host.toLowerCase();
   const kind = !verified ? 'other' : value.kind === 'chatgpt' || value.kind === 'claude' ? value.kind
     : host === 'chatgpt.com' || host === 'chat.openai.com' ? 'chatgpt' : host === 'claude.ai' || host === 'claude.com' ? 'claude' : 'other';
-  return Object.freeze({ host, verified, name, kind });
+  // The registration rides along for display and audit. `verified`, `name` and `kind` above never read it.
+  const registered = registrationFrom(value.registered);
+  return Object.freeze({ host, verified, name, kind, ...(registered === undefined ? {} : { registered }) });
 }
 
 /** How a page names the app: the verified name, or else the host itself. */

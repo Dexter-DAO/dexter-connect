@@ -467,6 +467,60 @@ describe('agent connections', () => {
     await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
   });
 
+  describe('the client\'s registration (client.registered)', () => {
+    const registered = {
+      clientId: 'https://chatgpt.com/.well-known/oauth-client', clientKind: 'cimd',
+      redirectUri: 'https://chatgpt.com/connector/oauth/callback', registeredClientName: 'ChatGPT',
+    };
+    const unverified = { host: 'agent.example', verified: false, name: 'Claude', kind: 'claude' };
+
+    it('passes a well-formed registration through unchanged, without touching verified, name or kind', async () => {
+      for (const client of [review.client, unverified]) {
+        replies.push(json({ ...review, client }), json({ ...review, client: { ...client, registered } }));
+        const without = await getConnectionRequest({ identity, requestId: 'req_1' });
+        const withIt = await getConnectionRequest({ identity, requestId: 'req_1' });
+        expect(withIt.client.registered).toEqual(registered);
+        const { registered: _passed, ...rest } = withIt.client;
+        expect(rest).toEqual(without.client);
+        expect(without.client).not.toHaveProperty('registered');
+      }
+      // A code-started request's registration has no callback; a registration may have no name.
+      const code = { ...registered, clientKind: 'dcr', redirectUri: null, registeredClientName: null };
+      replies.push(json({ ...review, client: { ...unverified, registered: code } }));
+      const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+      expect(read.client).toEqual({ host: 'agent.example', verified: false, name: null, kind: 'other', registered: code });
+    });
+
+    it.each([
+      ['null', null],
+      ['a string', 'cimd'],
+      ['an unknown clientKind', { ...registered, clientKind: 'oauth' }],
+      ['a numeric clientId', { ...registered, clientId: 7 }],
+      ['an empty clientId', { ...registered, clientId: '' }],
+      ['an over-long clientId', { ...registered, clientId: `https://x.example/${'a'.repeat(2048)}` }],
+      ['a numeric redirectUri', { ...registered, redirectUri: 5 }],
+      ['a missing redirectUri', { clientId: registered.clientId, clientKind: 'cimd', registeredClientName: 'ChatGPT' }],
+      ['an over-long registeredClientName', { ...registered, registeredClientName: 'C'.repeat(201) }],
+    ])('drops %s without failing the read, and leaves verified, name and kind as they were', async (_label, bad) => {
+      replies.push(json({ ...review, client: { ...unverified, registered: bad } }), json({ ...review, client: { ...review.client, registered: bad } }));
+      expect((await getConnectionRequest({ identity, requestId: 'req_1' })).client)
+        .toEqual({ host: 'agent.example', verified: false, name: null, kind: 'other' });
+      expect((await getConnectionRequest({ identity, requestId: 'req_1' })).client)
+        .toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
+    });
+
+    it('carries it on the connections list and on a single connection read', async () => {
+      const client = { ...review.client, registered };
+      const connection = { connectionId: 'conn_1', client, limits, state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
+      replies.push(json({ connections: [connection, { ...connection, connectionId: 'conn_2', client: review.client }] }), json(connection));
+      const listed = await listConnections({ identity });
+      expect(listed[0].client.registered).toEqual(registered);
+      expect(listed[1].client).not.toHaveProperty('registered');
+      expect((await getConnection({ identity, connectionId: 'conn_1' })).client)
+        .toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt', registered });
+    });
+  });
+
   it('never shows a name for a host Dexter has not verified', async () => {
     replies.push(json({ ...review, client: { host: 'ChatGPT.Example', verified: false, name: 'ChatGPT', kind: 'chatgpt' } }));
     const read = await getConnectionRequest({ identity, requestId: 'req_1' });
