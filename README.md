@@ -635,6 +635,38 @@ export async function handler(req: Request) {
 The server entry verifies ES256 signatures against Dexter's JWKS and checks the
 issuer and audience. `verifyDexterSession` verifies a token directly.
 
+### Dexter Account sessions
+
+A Dexter Account sign-in (`signInAccountIdentity`, `enrollAccountIdentity`,
+`DexterAccountEntry`, `useDexterAccountSession`) carries a session issued by
+Dexter's API, not the token `createDexterClient` checks. A backend that receives
+one checks it with `verifyAccountIdentitySession`:
+
+```ts
+import { authenticateAccountRequest, verifyAccountIdentitySession } from '@dexterai/connect/server';
+
+export async function handler(req: Request) {
+  const account = await authenticateAccountRequest(req); // or verifyAccountIdentitySession(token)
+  if (!account.isSignedIn) {
+    return new Response(account.reason, { status: account.reason === 'unavailable' ? 503 : 401 });
+  }
+  account.principal;  // the Account's passkey user handle: stable across sign-ins
+  account.credential; // { userHandle, credentialId, publicKey }
+  account.expiresAt;  // unix seconds
+  account.sessionId;  // this session's id, or null on older sessions
+}
+```
+
+It asks Dexter's fixed session endpoint
+(`https://api.dexter.cash/api/connect/account-identity/session`), because Dexter
+records sign-outs and checks that the passkey is still the one it stored; the
+token alone can't show either. It never throws. When it fails, `reason` is
+`no_token`, `invalid` (forged, signed out, the passkey changed, or a malformed
+answer), `expired`, or `unavailable` (Dexter couldn't be reached or failed:
+neither signed in nor signed out, so try again). Options: `fetch`, `signal`, and
+`timeoutMs` (default 10 000). The session identifies the person; it grants no
+spending authority.
+
 ## Agent authority
 
 Agent connections on the Dexter Account use `grantConnection` (see

@@ -258,3 +258,100 @@ export function verifyDexterSession(
 ): Promise<DexterSession> {
   return createDexterClient(options).verifyDexterSession(token);
 }
+
+// ── Dexter Account sessions ──────────────────────────────────────────────────
+// A Dexter Account sign-in (`signInAccountIdentity`, `enrollAccountIdentity`,
+// `DexterAccountEntry`) carries a session minted by dexter-api, not Supabase.
+// Dexter records sign-outs and checks the passkey is still the stored one, so a
+// backend asks Dexter's session endpoint rather than checking the token alone.
+
+/** Dexter's fixed Account session endpoint. Not configurable: the token goes nowhere else. */
+export const ACCOUNT_IDENTITY_SESSION_URL = 'https://api.dexter.cash/api/connect/account-identity/session';
+
+export type AccountSessionFailureReason =
+  /** No token was given. */
+  | 'no_token'
+  /** Dexter refused it: forged, signed out, the passkey changed, or the answer was malformed. */
+  | 'invalid'
+  /** Dexter accepted it, but it expires now or has already. */
+  | 'expired'
+  /** Dexter could not be reached or answered with a server error. Neither signed in nor signed out: try again. */
+  | 'unavailable';
+
+export type AccountSessionCheck =
+  | {
+      isSignedIn: true;
+      /** The Account's principal: the passkey's 16-byte user handle, base64url. Stable across sign-ins. */
+      principal: string;
+      credential: { userHandle: string; credentialId: string; publicKey: string };
+      /** Unix seconds. */
+      expiresAt: number;
+      /** This session's own id, for matching a sign-out. Null on sessions minted before it existed. */
+      sessionId: string | null;
+    }
+  | { isSignedIn: false; reason: AccountSessionFailureReason };
+
+export interface VerifyAccountSessionOptions {
+  /** A fetch implementation; defaults to the global one. */
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+  /** Gives up after this many milliseconds with `unavailable`. Default 10 000. */
+  timeoutMs?: number;
+}
+
+/**
+ * Check a Dexter Account session token with Dexter. Returns the principal,
+ * credential and expiry, or why it isn't a signed-in Account. Never throws.
+ * The session identifies the person; it grants no spending authority.
+ */
+export async function verifyAccountIdentitySession(
+  token: string | null | undefined,
+  options: VerifyAccountSessionOptions = {},
+): Promise<AccountSessionCheck> {
+  if (typeof token !== 'string' || token.length === 0) return { isSignedIn: false, reason: 'no_token' };
+  if (/\s/.test(token) || token.length > 8192) return { isSignedIn: false, reason: 'invalid' };
+  const request = options.fetch ?? globalThis.fetch;
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 10_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await request(ACCOUNT_IDENTITY_SESSION_URL, {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal,
+    });
+  } catch {
+    return { isSignedIn: false, reason: 'unavailable' };
+  }
+  if (response.status === 401 || response.status === 403) return { isSignedIn: false, reason: 'invalid' };
+  if (!response.ok) return { isSignedIn: false, reason: 'unavailable' };
+  let body: unknown;
+  try { body = await response.json(); } catch { return { isSignedIn: false, reason: 'invalid' }; }
+  if (!isRecord(body) || body.profile !== 'account-identity-v1' || !isRecord(body.credential)) {
+    return { isSignedIn: false, reason: 'invalid' };
+  }
+  const { userHandle, credentialId, publicKey } = body.credential;
+  const { expiresAt, jti } = body;
+  if (!isUserHandle(userHandle) ||
+      typeof credentialId !== 'string' || !/^[A-Za-z0-9_-]{1,1400}$/.test(credentialId) ||
+      typeof publicKey !== 'string' || !/^[A-Za-z0-9+/]{44}$/.test(publicKey) ||
+      typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) ||
+      (jti !== undefined && jti !== null && (typeof jti !== 'string' || !/^[0-9a-f]{32}$/.test(jti)))) {
+    return { isSignedIn: false, reason: 'invalid' };
+  }
+  if (expiresAt <= Math.floor(Date.now() / 1000)) return { isSignedIn: false, reason: 'expired' };
+  return {
+    isSignedIn: true,
+    principal: userHandle,
+    credential: { userHandle, credentialId, publicKey },
+    expiresAt,
+    sessionId: typeof jti === 'string' ? jti : null,
+  };
+}
+
+/** `verifyAccountIdentitySession` on a request's `Authorization: Bearer` header. */
+export function authenticateAccountRequest(
+  req: RequestLike,
+  options: VerifyAccountSessionOptions = {},
+): Promise<AccountSessionCheck> {
+  return verifyAccountIdentitySession(bearerFrom(req), options);
+}
