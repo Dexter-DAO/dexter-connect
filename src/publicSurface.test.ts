@@ -16,6 +16,17 @@ describe('Connect 0.29 public surface', () => {
     expect(connect).toHaveProperty('enrollAccountIdentity');
   });
 
+  it('ships the Dexter Account pieces from the same entry as DexterAccountControl', () => {
+    for (const name of ['DexterAccountControl', 'DexterAccountEntry', 'DexterAccountApproval', 'useDexterApprovalGate',
+      'useDexterAccountSession', 'useDexterAccountName', 'saveAccountName', 'rememberAccountName', 'rememberOverviewName',
+      'saveNameAfterOpeningStep', 'accountNameFrom', 'DEFAULT_ACCOUNT_NAME', 'ACCOUNT_NAME_MAX']) {
+      expect(react).toHaveProperty(name);
+    }
+    for (const name of ['resetAccountNamesForTests', 'resetAccountSessionForTests', 'nameAtCreate', 'useAccountSessionStore']) {
+      expect(react).not.toHaveProperty(name);
+    }
+  });
+
   it('keeps the browser roster and partial-session controls private', () => {
     for (const name of [
       'getActiveHandle',

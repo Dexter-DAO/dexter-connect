@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, click, flush, type, type RenderHandle } from './testRender';
+import type { AccountIdentityResult } from './accountIdentity';
+import type { AccountStepView } from './accountOperations';
+
+const ids = vi.hoisted(() => ({ enroll: vi.fn(), signIn: vi.fn(), enrollAccess: vi.fn(), signInAccess: vi.fn() }));
+vi.mock('./accountIdentity', async (original) => ({
+  ...await original<typeof import('./accountIdentity')>(),
+  enrollAccountIdentity: ids.enroll, signInAccountIdentity: ids.signIn,
+  enrollAccountAccess: ids.enrollAccess, signInAccountAccess: ids.signInAccess,
+}));
+const ops = vi.hoisted(() => ({ setOwnerName: vi.fn(async (_config: unknown) => ({ owner: { name: 'x', kind: 'person' } })) }));
+vi.mock('./accountOperations', async (original) => ({
+  ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName,
+}));
+
+import { DexterAccountEntry } from './DexterAccountEntry';
+import { useDexterAccountSession, resetAccountSessionForTests } from './accountSession';
+import { resetAccountNamesForTests, saveNameAfterOpeningStep } from './accountName';
+
+const identity: AccountIdentityResult = {
+  profile: 'account-identity-v1',
+  session: { accessToken: 'token-abc', expiresAt: 4_102_444_800, expiresIn: 600, tokenType: 'Bearer' },
+  credential: { userHandle: 'A'.repeat(22), credentialId: 'Y3JlZGVudGlhbC1pZA', publicKey: 'A'.repeat(44) },
+};
+const step = (phase: AccountStepView['phase']): AccountStepView => ({
+  step: 'create-account', summary: '', statement: null, stepsRemaining: 2, details: null, connection: null, tab: null,
+  stopAll: null, signature: null, phase,
+});
+
+let view: RenderHandle | undefined;
+beforeEach(() => { sessionStorage.clear(); resetAccountSessionForTests(); resetAccountNamesForTests(); });
+afterEach(async () => { await view?.unmount(); view = undefined; vi.clearAllMocks(); });
+
+function button(label: string): HTMLButtonElement {
+  const found = Array.from(view!.container.querySelectorAll('button')).find(node => node.textContent?.trim() === label);
+  if (!found) throw new Error(`Missing button ${label}`);
+  return found;
+}
+const heading = () => view!.container.querySelector('h1');
+const input = () => view!.container.querySelector('input')!;
+async function submitName() {
+  const form = view!.container.querySelector('form')!;
+  await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await flush();
+}
+
+describe('DexterAccountEntry', () => {
+  it('offers Sign in and Create side by side at the same weight, each a 44px+ native button', async () => {
+    view = await render(<DexterAccountEntry/>);
+    const choices = view.container.querySelector('.dx-entry-choices')!;
+    const buttons = Array.from(choices.querySelectorAll('button'));
+    expect(buttons.map(node => node.textContent)).toEqual(['Sign in', 'Create my account']);
+    for (const node of buttons) {
+      expect(node.type).toBe('button');
+      expect(node.getAttribute('aria-describedby')).toBe(view.container.querySelector('.dx-acct-hint')!.id);
+    }
+    expect(view.container.textContent).toContain('Either way, your device asks for a passkey.');
+    const css = view.container.querySelector('style')!.textContent!;
+    expect(css).toMatch(/\.dx-entry-choices\{display:grid;grid-template-columns:repeat\(2,minmax\(0,12\.5rem\)\)/);
+    expect(css).toMatch(/min-height:48px/);
+    expect(css).toMatch(/min-height:44px/);
+    expect(css).toMatch(/:focus-visible\{outline:3px solid #994018/);
+    expect(css).toMatch(/prefers-reduced-motion:reduce/);
+    expect(view.container.textContent).not.toMatch(/Face ID|wallet|Solana|devnet|mainnet|demo|sandbox/i);
+  });
+
+  it('puts focus on the heading, moves it to the naming step, and returns it to Create on Back', async () => {
+    view = await render(<DexterAccountEntry/>);
+    expect(document.activeElement).toBe(heading());
+    expect(heading()!.textContent).toBe('Welcome to Dexter');
+    await click(button('Create my account'));
+    expect(heading()!.textContent).toBe('Name your Account');
+    expect(document.activeElement).toBe(heading());
+    expect(ids.enroll).not.toHaveBeenCalled();
+    await click(button('Back'));
+    expect(heading()!.textContent).toBe('Welcome to Dexter');
+    expect(document.activeElement).toBe(button('Create my account'));
+  });
+
+  it('asks for the Account\'s name, prefilled, and gives it to the passkey', async () => {
+    ids.enroll.mockResolvedValueOnce(identity);
+    let signedIn: AccountIdentityResult | null = null;
+    function Probe() { signedIn = useDexterAccountSession().identity; return null; }
+    view = await render(<><DexterAccountEntry/><Probe/></>);
+    await click(button('Create my account'));
+    const field = input();
+    expect(field.value).toBe('Dexter Account');
+    expect(field.closest('label')!.textContent).toContain('Account name');
+    const hint = document.getElementById(field.getAttribute('aria-describedby')!)!;
+    expect(hint.textContent).toBe('This is the name your phone or browser shows when it asks which passkey to use.');
+    await type(field, '  Branch  ');
+    // Enter in the field submits the form.
+    await submitName();
+    expect(ids.enroll).toHaveBeenCalledWith({ name: 'Branch', transport: 'inline' });
+    expect(signedIn).toEqual(identity);
+    expect(sessionStorage.getItem('dexter.account.credential-session.v1')).toBe('token-abc');
+  });
+
+  it('gives an emptied name the default, never a bare "Dexter"', async () => {
+    ids.enroll.mockResolvedValueOnce(identity);
+    const onSignedIn = vi.fn();
+    view = await render(<DexterAccountEntry onSignedIn={onSignedIn}/>);
+    await click(button('Create my account'));
+    await type(input(), '   ');
+    await submitName();
+    expect(ids.enroll).toHaveBeenCalledWith({ name: 'Dexter Account', transport: 'inline' });
+    expect(onSignedIn).toHaveBeenCalledWith(identity);
+    expect(sessionStorage.getItem('dexter.account.credential-session.v1')).toBeNull();
+  });
+
+  it('saves the name only after the first opening step is prepared, once', async () => {
+    ids.enroll.mockResolvedValueOnce(identity);
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Create my account'));
+    await type(input(), 'Branch');
+    await submitName();
+    // Before the opening's first step is prepared, the API refuses a name: nothing is sent.
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
+    saveNameAfterOpeningStep(identity, step('preparing'));
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
+    saveNameAfterOpeningStep(identity, step('ready'));
+    expect(ops.setOwnerName).toHaveBeenCalledOnce();
+    expect(ops.setOwnerName).toHaveBeenCalledWith({ identity, name: 'Branch' });
+    saveNameAfterOpeningStep(identity, step('passkey'));
+    saveNameAfterOpeningStep(identity, step('confirmed'));
+    expect(ops.setOwnerName).toHaveBeenCalledOnce();
+  });
+
+  it('never saves a name for Sign in', async () => {
+    ids.signIn.mockResolvedValueOnce(identity);
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Sign in'));
+    await flush();
+    expect(ids.signIn).toHaveBeenCalledWith({ transport: 'inline' });
+    saveNameAfterOpeningStep(identity, step('ready'));
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
+  });
+
+  it('turns to Sign in only when the passkey already exists', async () => {
+    ids.enroll.mockRejectedValueOnce(Object.assign(new Error('exists'), { code: 'credential_exists' }));
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Create my account'));
+    await submitName();
+    expect(heading()!.textContent).toBe('Welcome to Dexter');
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your account.');
+    expect(button('Create my account').disabled).toBe(true);
+    expect(button('Sign in').disabled).toBe(false);
+  });
+
+  it('says when the passkey prompt closed', async () => {
+    ids.signIn.mockRejectedValueOnce(Object.assign(new Error('closed'), { code: 'user_cancelled' }));
+    view = await render(<DexterAccountEntry/>);
+    await click(button('Sign in'));
+    await flush();
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('The passkey prompt closed. You can try again.');
+  });
+
+  it('runs Sign in and Create on a first-party request and hands back its refusal proof', async () => {
+    const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
+    const access = { ...identity, refusalProof: identity.session };
+    ids.enrollAccess.mockResolvedValueOnce(access);
+    ids.signInAccess.mockResolvedValueOnce(access);
+    const onAccess = vi.fn();
+    view = await render(<DexterAccountEntry accountRequest={request} onAccess={onAccess}><p>ChatGPT is asking</p></DexterAccountEntry>);
+    expect(view.container.textContent).toContain('ChatGPT is asking');
+    await click(button('Sign in'));
+    await flush();
+    expect(ids.signInAccess).toHaveBeenCalledWith({ accountRequest: request });
+    await click(button('Create my account'));
+    await type(input(), 'Work');
+    await submitName();
+    expect(ids.enrollAccess).toHaveBeenCalledWith({ accountRequest: request, name: 'Work' });
+    expect(onAccess).toHaveBeenCalledTimes(2);
+    expect(onAccess).toHaveBeenLastCalledWith(access);
+    expect(ids.enroll).not.toHaveBeenCalled();
+    saveNameAfterOpeningStep(identity, step('ready'));
+    expect(ops.setOwnerName).toHaveBeenCalledWith({ identity, name: 'Work' });
+  });
+
+  it('takes a layout className without losing its own look', async () => {
+    view = await render(<DexterAccountEntry className="host-layout"/>);
+    const root = view.container.querySelector('section')!;
+    expect(root.className).toBe('dx-entry host-layout');
+    expect(view.container.querySelector('style')!.textContent).toContain(':where(.dx-entry){display:block;min-height:100svh}');
+  });
+});

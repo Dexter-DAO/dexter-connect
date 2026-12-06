@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, click, keydown, flush, type RenderHandle } from './testRender';
 import { DexterAccountControl } from './DexterAccountControl';
 import { ConnectError } from './types';
+import { resetAccountNamesForTests } from './accountName';
 
 const session = vi.hoisted(() => ({ signOut: vi.fn(async () => undefined) }));
 vi.mock('./accountIdentity', () => ({ signInAccountIdentity: vi.fn(), signOutAccountIdentity: session.signOut }));
@@ -16,7 +17,8 @@ vi.mock('./useAccountPortfolio', () => ({ useAccountPortfolio: balance }));
 vi.mock('framer-motion', async (original) => ({ ...await original<typeof import('framer-motion')>(), useReducedMotion: () => true }));
 
 let view: RenderHandle | undefined;
-afterEach(async () => { await view?.unmount(); view = undefined; vi.clearAllMocks(); });
+// The Account's name is remembered for the page; each test starts from a fresh page.
+afterEach(async () => { await view?.unmount(); view = undefined; vi.clearAllMocks(); resetAccountNamesForTests(); });
 
 const identity = {
   profile: 'account-identity-v1' as const,
@@ -73,6 +75,7 @@ describe('Account mode', () => {
     await open();
     expect(heading()).toBe('My laptop');
     await view.unmount();
+    resetAccountNamesForTests();
     overview.mockResolvedValue(me('Dexter Wallet', 'Dexter'));
     view = await render(<DexterAccountControl accountIdentity={identity}/>);
     await open();

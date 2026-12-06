@@ -4,7 +4,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ConnectError } from './types';
 import { signInAccountIdentity, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
-import { getAccountOverview } from './accountOperations';
+import { useDexterAccountName } from './accountName';
+import { useAccountSessionStore } from './accountSession';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
@@ -26,10 +27,11 @@ export interface DexterAccountControlProps {
   /**
    * The owner's Dexter Account session. The default balance reads this
    * Account; without it the default summary shows no balance. In Account
-   * mode, `null` means signed out.
+   * mode, `null` means signed out, and leaving it out uses the browser's own
+   * sign-in from `useDexterAccountSession`.
    */
   accountIdentity?: AccountIdentityResult | null;
-  /** Account mode: the host is still reading its stored session. */
+  /** Account mode with `accountIdentity`: the host is still reading its stored session. */
   accountLoading?: boolean;
   /**
    * Account mode: the heading. Left out, the control reads the owner's name
@@ -37,8 +39,10 @@ export interface DexterAccountControlProps {
    */
   accountName?: string | null;
   /**
-   * Account mode: forget the stored session. Called after Sign out has ended
-   * it on Dexter's servers, and when the Account API no longer accepts it.
+   * Account mode: called after Sign out has ended the session on Dexter's
+   * servers, and when the Account API no longer accepts it. A host that passes
+   * `accountIdentity` forgets its stored session here; with the browser's own
+   * sign-in the control has already forgotten it.
    */
   onSignOut?: () => void;
   open?: boolean;
@@ -333,12 +337,14 @@ const ACCOUNT_HOME = 'https://dexter.cash/account';
 const sessionEnded = (code: string | null | undefined) =>
   code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required';
 
-function AccountModeControl({ accountIdentity = null, accountLoading = false, accountName, onSignOut, open: controlledOpen,
+function AccountModeControl({ accountIdentity, accountLoading = false, accountName, onSignOut, open: controlledOpen,
   onOpenChange, navigation, items = [], LinkComponent = AccountLink, renderSummary, className = '', triggerClassName = '', styleNonce,
 }: DexterAccountControlProps) {
   const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
-  const [owner, setOwner] = useState<{ key: string; name: string | null } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  // The host's own sign-in when it passes one; otherwise the browser's, shared with every Account page.
+  const hostSession = accountIdentity !== undefined;
+  const browser = useAccountSessionStore(!hostSession);
   const control = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -346,11 +352,12 @@ function AccountModeControl({ accountIdentity = null, accountLoading = false, ac
   isOpen.current = open;
   const changeOpen = useRef(setOpen);
   changeOpen.current = setOpen;
-  const signedOut = useRef(onSignOut);
-  signedOut.current = onSignOut;
+  const signedOut = useRef(() => { if (!hostSession) browser.clear(); onSignOut?.(); });
+  signedOut.current = () => { if (!hostSession) browser.clear(); onSignOut?.(); };
   const reduced = useReducedMotion();
   const id = useId();
-  const identity = accountLoading ? null : accountIdentity;
+  const loading = hostSession ? accountLoading : browser.loading;
+  const identity = loading ? null : hostSession ? accountIdentity : browser.identity;
   const key = identity ? `${identity.credential.credentialId}:${identity.session.accessToken}` : null;
   const links = resolveAccountNavigation({ money: { href: ACCOUNT_HOME, label: 'Dexter Account' },
     agents: { href: ACCOUNT_HOME, label: 'Agents' }, ...navigation },
@@ -360,21 +367,9 @@ function AccountModeControl({ accountIdentity = null, accountLoading = false, ac
   const close = () => changeOpen.current(false);
   const dismiss = () => { close(); trigger.current?.focus(); };
 
-  // The heading: the owner's own name, else the passkey's. Read when the panel opens.
-  useEffect(() => {
-    if (!open || !identity || key === null || accountName !== undefined || owner?.key === key) return;
-    const controller = new AbortController();
-    getAccountOverview({ identity, signal: controller.signal }).then(overview => {
-      if (!controller.signal.aborted) setOwner({ key, name: usableName(overview.owner?.name) ?? usableName(overview.passkey?.name) });
-    }).catch(cause => {
-      if (controller.signal.aborted) return;
-      if (cause instanceof ConnectError && sessionEnded(cause.code)) signedOut.current?.();
-      else setOwner({ key, name: null });
-    });
-    return () => controller.abort();
-  }, [open, identity, key, accountName, owner?.key]);
-
-  const title = (identity && (accountName !== undefined ? usableName(accountName) : owner?.key === key ? owner?.name : null)) || 'Dexter Account';
+  // The heading: the owner's own name, else the passkey's, from the same store every Account page uses.
+  const storedName = useDexterAccountName(accountName !== undefined ? null : identity);
+  const title = (identity && usableName(accountName !== undefined ? accountName : storedName)) || 'Dexter Account';
   const hostItems = items.filter(item => item.requires === 'host' || (item.requires === 'account' && identity !== null));
 
   const signOut = async () => {
@@ -404,7 +399,7 @@ function AccountModeControl({ accountIdentity = null, accountLoading = false, ac
           if (isOpen.current && document.activeElement === trigger.current) panel.current?.querySelector<HTMLElement>('a[href], button:not(:disabled)')?.focus();
         }}>
         <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>{title}</h3></div></div>
-        {accountLoading ? <p className="dx-account-status" role="status">Checking your sign-in...</p>
+        {loading ? <p className="dx-account-status" role="status">Checking your sign-in...</p>
           : identity ? <div key={key}>
             {renderSummary ? renderSummary(close)
               : <AccountBalance identity={identity} navigation={links} LinkComponent={LinkComponent} onNavigate={close}

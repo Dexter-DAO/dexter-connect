@@ -224,7 +224,15 @@ for the apps that still use it.
 
 ### Account mode
 
-Leave out `connection` and pass the Account session as `accountIdentity`
+Leave out `connection`. With nothing else, the control uses the browser's own
+sign-in from [`useDexterAccountSession`](#the-sign-in-usedexteraccountsession),
+so a site that signs people in with `DexterAccountEntry` needs no wiring:
+
+```tsx
+<DexterAccountControl />
+```
+
+A host that keeps the Account session itself passes it as `accountIdentity`
 (`null` when signed out):
 
 ```tsx
@@ -238,12 +246,12 @@ import { DexterAccountControl } from '@dexterai/connect/react';
 />
 ```
 
-- Signed in, the heading is the owner's name (`owner.name` from the Account, else the passkey's name, else "Dexter Account"). Pass `accountName` to set it yourself. Below it are the Account's dollar balance, Send and Receive, Agents, and Sign out. Send, Receive, Agents and the balance open `https://dexter.cash/account`; `navigation` can point them elsewhere.
+- Signed in, the heading is the owner's name (`owner.name` from the Account, else the passkey's name, else "Dexter Account"), from the same store as `useDexterAccountName`, so a rename elsewhere on the page shows at once. Pass `accountName` to set it yourself. Below it are the Account's dollar balance, Send and Receive, Agents, and Sign out. Send, Receive, Agents and the balance open `https://dexter.cash/account`; `navigation` can point them elsewhere.
 - The balance uses the API's dollar total when it prices holdings, and otherwise counts USDC at a dollar. When something has no price the label reads Priced assets.
-- Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. `onSignOut` also runs when the Account API stops accepting the session.
+- Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. `onSignOut` also runs when the Account API stops accepting the session. On the browser's own sign-in, the control forgets the session itself before calling `onSignOut`.
 - An Account that isn't set up yet shows a link to open it instead of a balance.
 - Signed out, Sign in and Create sit side by side with the same weight, both to `https://dexter.cash/account` (set `navigation.signIn` and `navigation.create` to change them).
-- `accountLoading` shows "Checking your sign-in..." while the host reads its stored session.
+- `accountLoading` shows "Checking your sign-in..." while the host reads its stored session. On the browser's own sign-in, the control shows it while the saved sign-in is checked.
 - `items` with `requires: 'host'` always show; the host decides who sees them. `requires: 'account'` items show while signed in.
 - The panel shows no addresses and no network names. It closes on Escape and on a press or focus outside, returns focus to the trigger, keeps 16px from the viewport edges, and its controls are at least 44px tall.
 
@@ -314,6 +322,103 @@ avoid a second read, and keep the shared presentation. `--dx-account-font` sets
 the panel font; `styleNonce` supports a site's inline-style policy.
 
 Device removal belongs in account management and is absent from this menu.
+
+## Dexter Account pieces
+
+Four pieces that every site showing the Dexter Account uses, so sign-in, the
+Account's name and approvals behave and look the same on dexter.cash and
+elsewhere. All come from `@dexterai/connect/react`, next to
+`DexterAccountControl`. The components bring the look dexter.cash uses for its
+Account pages (colors, type, 44px minimum targets, focus rings, reduced
+motion) as scoped styles; a site adds no CSS. `className` changes layout only.
+`--dx-account-font` sets the font, and `styleNonce` supports a site's inline
+style policy.
+
+### The sign-in: `useDexterAccountSession`
+
+```tsx
+import { useDexterAccountSession } from '@dexterai/connect/react';
+
+const { identity, loading, accept, clear, signOut, signOutEverywhere } = useDexterAccountSession();
+```
+
+One sign-in per browser tab, shared by every component that reads it.
+
+- `identity` is the `AccountIdentityResult` to pass to Account operations, or `null`. `loading` is true until a saved sign-in has been checked.
+- Only the session token is saved, in `sessionStorage`. On the first read, the hook sends the token to Dexter's fixed session endpoint and uses it only if Dexter confirms it. A token Dexter refuses is forgotten.
+- `accept(identity)` keeps a sign-in from Sign in or Create. A request's refusal proof is never kept. The sign-in ends by itself when its session expires.
+- `signOut()` ends the session on Dexter's servers, then forgets it here, even when the servers can't be reached. `signOutEverywhere()` ends every session of the passkey; when that fails it throws and this device stays signed in so the person can try again. `clear()` forgets the sign-in here without asking Dexter.
+
+The sign-in identifies the person to the website. Work and payments run their own authority checks.
+
+### The Account's name: `useDexterAccountName`
+
+```tsx
+const name = useDexterAccountName(); // "Branch", or null when none is known
+```
+
+The owner's own name from the Account, else the name of its passkey as the
+passkey chooser shows it. Stand-ins ("Dexter", "Dexter Wallet") count as no
+name. The hook reads `getAccountOverview` once per sign-in, unless the page has
+already said the name. Pass an identity to name a sign-in the host keeps itself,
+or `null` to read nothing.
+
+- `rememberOverviewName(credentialId, overview)`: a page that read the overview for its own reasons hands the name over.
+- `rememberAccountName(credentialId, name)`: after a rename, every part of the page shows the new name.
+- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns `'stored'`, `'passkey-only'` (the API doesn't keep names), `'refused'` or `'failed'`.
+- `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
+
+### Sign in / Create: `DexterAccountEntry`
+
+```tsx
+import { DexterAccountEntry, useDexterAccountSession } from '@dexterai/connect/react';
+
+const { identity, loading } = useDexterAccountSession();
+if (!loading && !identity) return <DexterAccountEntry />;
+```
+
+Sign in and Create my account sit side by side at the same size, and stack on a
+phone. Either way the device asks for a passkey.
+
+- Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
+- The name is saved on the Account with `setOwnerName` once the Account's opening has started; before that the API refuses it. Call `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep`: it sends the name once, after the first opening step is prepared.
+- The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
+- `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
+- If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
+- `children` show under the buttons, for what the person is signing in for or a way back.
+- Focus moves to each step's heading. Back returns it to Create. Enter in the name field creates the Account.
+
+### Approval: `DexterAccountApproval` and `useDexterApprovalGate`
+
+```tsx
+import { DexterAccountApproval, saveNameAfterOpeningStep, useDexterApprovalGate } from '@dexterai/connect/react';
+import { openAccount, type AccountStepView } from '@dexterai/connect';
+
+const { confirmStep, approve } = useDexterApprovalGate();
+const [view, setView] = useState<AccountStepView | null>(null);
+
+useEffect(() => {
+  const controller = new AbortController();
+  void openAccount({ identity, signal: controller.signal, confirmStep, onStep: next => {
+    saveNameAfterOpeningStep(identity, next);
+    setView(next);
+  } });
+  return () => controller.abort();
+}, [identity, confirmStep]);
+
+return view && <DexterAccountApproval view={view} onApprove={approve}>
+  <p>Your passkey approves everything in this Account.</p>
+</DexterAccountApproval>;
+```
+
+The gate holds each prepared step until the owner taps Approve with passkey.
+`approve` runs inside that tap, so browsers that need a user gesture for a
+passkey prompt see it as coming from the tap. It works with every Account flow
+that takes `confirmStep`.
+
+- The button is enabled only when the step is ready. The line under it reads Getting this ready…, Waiting for your passkey…, Sending… or Done., and before a step with more to come, "One more approval follows." or "N more approvals follow." Pass `counted` when the page has already said how many approvals there are.
+- "Authorize as {name}" above the button tells the person which passkey to pick. The name comes from `useDexterAccountName`; `accountName` sets it, and `null` hides the line.
+- `children` show above the button: what the approval is for.
 
 ## Canonical React integration
 
