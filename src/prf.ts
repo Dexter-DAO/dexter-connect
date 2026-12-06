@@ -4,9 +4,9 @@
 // comes from their passkey's PRF output. Connect's part is narrow, and every
 // passkey ceremony uses these functions for it, so there is one copy:
 //
-// - Inputs go to the browser as bytes. A server sends them as base64url JSON
-//   (`extensions.prf.eval` / `evalByCredential`); `@simplewebauthn/browser`
-//   13.3 does not convert them, and the browser refuses text.
+// - The page is the only source of PRF inputs, as bytes. A PRF input in a
+//   server's options is never evaluated: `extensions.prf` is stripped before
+//   the ceremony (creation keeps a bare `prf: {}`, which only switches PRF on).
 // - The output is taken out of the browser's answer before anything can
 //   serialise it, and removed from the object that goes on. What is posted,
 //   stored, returned, logged or sent to another window never holds it.
@@ -30,21 +30,20 @@ export interface DexterPrfInputs {
 }
 
 /**
- * Ask for the passkey's PRF output on a ceremony. Inline on `https://dexter.cash`
- * only: the hosted popup refuses it before any window opens.
+ * Ask the passkey to evaluate its PRF on the page's own inputs in this
+ * ceremony. Without it, no ceremony asks for PRF output. Inline on
+ * `https://dexter.cash` only: the hosted popup refuses it before any window
+ * opens.
  */
 export interface DexterPrfRequest {
+  /** The inputs to evaluate, as bytes. The only PRF inputs connect sends. */
+  readonly inputs: DexterPrfInputs;
   /**
    * Receives the output in memory, once per passkey prompt that produced one,
    * after the call has accepted that prompt's answer. Not called when the
-   * passkey or browser gave no output, or when nobody asked for one.
+   * passkey or browser gave no output.
    */
   readonly onOutput: (output: DexterPrfOutput) => void;
-  /**
-   * Inputs fixed by the page instead of the server. A ceremony whose server
-   * options also carry inputs is refused with `prf_input_conflict`.
-   */
-  readonly inputs?: DexterPrfInputs;
 }
 
 /**
@@ -88,10 +87,9 @@ export class DexterPrfOutput {
 
 interface PrfValues { first: Uint8Array; second?: Uint8Array }
 
-/** The `prf` extension input as the browser takes it. */
+/** The `prf` extension input as the browser takes it: the page's inputs, as bytes. */
 export interface PrfExtensionInputs {
-  eval?: PrfValues;
-  evalByCredential?: Record<string, PrfValues>;
+  eval: PrfValues;
 }
 
 /** The output, copied out of the credential. Internal: never leaves this package in this form. */
@@ -110,25 +108,6 @@ function malformed(detail: string): never {
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], where: string): void {
   for (const key of Object.keys(value)) if (!allowed.includes(key)) malformed(`unknown field ${where}.${key}`);
-}
-
-function canonicalBytes(value: unknown, where: string): Uint8Array {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) malformed(`${where} is not base64url`);
-  let bytes: Uint8Array;
-  try { bytes = base64urlToBytes(value); } catch { malformed(`${where} is not base64url`); }
-  if (bytesToBase64url(bytes) !== value) malformed(`${where} is not canonical base64url`);
-  return bytes;
-}
-
-function serverValues(value: unknown, where: string): PrfValues {
-  if (!record(value)) malformed(`${where} is not an object`);
-  onlyKeys(value, ['first', 'second'], where);
-  const first = canonicalBytes(value.first, `${where}.first`);
-  if (first.length < PRF_MIN_INPUT_BYTES) malformed(`${where}.first is shorter than ${PRF_MIN_INPUT_BYTES} bytes`);
-  if (value.second === undefined) return { first };
-  const second = canonicalBytes(value.second, `${where}.second`);
-  if (second.length < PRF_MIN_INPUT_BYTES) malformed(`${where}.second is shorter than ${PRF_MIN_INPUT_BYTES} bytes`);
-  return { first, second };
 }
 
 function callerValues(value: unknown): PrfValues {
@@ -152,14 +131,14 @@ function callerValues(value: unknown): PrfValues {
  */
 export function checkPrfRequest(request: unknown): DexterPrfRequest | undefined {
   if (request === undefined) return undefined;
-  if (!record(request) || typeof request.onOutput !== 'function') {
-    throw new ConnectError('prf_request_malformed', 'prf needs an onOutput function');
+  if (!record(request) || typeof request.onOutput !== 'function' || request.inputs === undefined) {
+    throw new ConnectError('prf_request_malformed', 'prf needs inputs (bytes) and an onOutput function');
   }
   onlyKeys(request, ['onOutput', 'inputs'], 'prf');
-  const onOutput = request.onOutput as DexterPrfRequest['onOutput'];
-  return Object.freeze(request.inputs === undefined
-    ? { onOutput }
-    : { onOutput, inputs: Object.freeze(callerValues(request.inputs)) });
+  return Object.freeze({
+    onOutput: request.onOutput as DexterPrfRequest['onOutput'],
+    inputs: Object.freeze(callerValues(request.inputs)),
+  });
 }
 
 /**
@@ -174,62 +153,28 @@ export function refusePrfOverPopup(request: DexterPrfRequest | undefined): void 
 }
 
 /**
- * The `prf` extension input for one ceremony, as bytes.
+ * The options to hand the browser for one ceremony, with the `prf` extension
+ * decided here and nowhere else:
  *
- * `server` is the `prf` member of the server's JSON `extensions` (WebAuthn
- * JSON field names, base64url). `caller` is the page's checked request.
- * `allowedCredentialIds` is the ceremony's allow-list: `evalByCredential` may
- * name only those. Returns `undefined` when neither side mentions PRF. A bare
- * `prf: {}` from the server passes through unchanged.
+ * - A PRF input in the server's options is never evaluated. At sign-in and
+ *   approvals the server's `extensions.prf` is removed; at creation it becomes
+ *   a bare `prf: {}`, which only switches PRF on for the new passkey. A
+ *   malformed one is removed the same way, without an error.
+ * - The page's checked request, when given, supplies the only inputs:
+ *   `prf: { eval: inputs }`.
+ * - With neither, the options are returned as they were (the same object).
  */
-export function prfExtensionInputs(server: unknown, caller: DexterPrfRequest | undefined, ceremony: {
-  readonly kind: 'create' | 'get';
-  readonly allowedCredentialIds?: readonly string[];
-}): PrfExtensionInputs | undefined {
-  let fromServer: PrfExtensionInputs | undefined;
-  if (server !== undefined) {
-    if (!record(server)) malformed('extensions.prf is not an object');
-    onlyKeys(server, ['eval', 'evalByCredential'], 'extensions.prf');
-    fromServer = {};
-    if (server.eval !== undefined) fromServer.eval = serverValues(server.eval, 'extensions.prf.eval');
-    if (server.evalByCredential !== undefined) {
-      if (!record(server.evalByCredential)) malformed('extensions.prf.evalByCredential is not an object');
-      const byCredential: Record<string, PrfValues> = {};
-      for (const [id, values] of Object.entries(server.evalByCredential)) {
-        canonicalBytes(id, 'an evalByCredential credential id');
-        if (ceremony.kind === 'create' || !ceremony.allowedCredentialIds?.includes(id)) {
-          malformed('evalByCredential names a credential this ceremony does not allow');
-        }
-        byCredential[id] = serverValues(values, `extensions.prf.evalByCredential.${id}`);
-      }
-      fromServer.evalByCredential = byCredential;
-    }
-  }
-  const serverHasInputs = fromServer !== undefined &&
-    (fromServer.eval !== undefined || Object.keys(fromServer.evalByCredential ?? {}).length > 0);
-  if (caller?.inputs !== undefined) {
-    if (serverHasInputs) {
-      throw new ConnectError('prf_input_conflict',
-        'the server and the page both supplied PRF inputs; connect does not merge them');
-    }
-    return { ...fromServer, eval: { ...caller.inputs } };
-  }
-  return fromServer;
-}
-
-/**
- * Put the converted `prf` input into a ceremony's options. Without one, the
- * options are returned as they were (the same object).
- */
-export function withPrfExtension<T extends object>(options: T, prf: PrfExtensionInputs | undefined): T {
-  if (prf === undefined) return options;
+export function ceremonyOptions<T extends object>(options: T, request: DexterPrfRequest | undefined,
+  kind: 'create' | 'get'): T {
   const current = (options as { extensions?: unknown }).extensions;
-  return { ...options, extensions: { ...(record(current) ? current : {}), prf } };
-}
-
-/** The `prf` member of a server's JSON options, if its `extensions` is an object. */
-export function serverPrf(options: Record<string, unknown>): unknown {
-  return record(options.extensions) ? options.extensions.prf : undefined;
+  const serverPrf = record(current) && 'prf' in current;
+  if (!serverPrf && request === undefined) return options;
+  if (serverPrf && request === undefined && kind === 'create' && record(current.prf) && Object.keys(current.prf).length === 0) {
+    return options;
+  }
+  const { prf: _ignored, ...rest } = record(current) ? current : {};
+  const prf = request !== undefined ? { eval: { ...request.inputs } } : kind === 'create' ? {} : undefined;
+  return { ...options, extensions: { ...rest, ...(prf === undefined ? {} : { prf }) } };
 }
 
 function outputBytes(value: unknown): Uint8Array | null {

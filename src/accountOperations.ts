@@ -10,7 +10,7 @@ import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/br
 import type { AccountIdentityResult } from './accountIdentity';
 import { base64urlToBytes, bytesToBase64url } from './base64';
 import {
-  checkPrfRequest, deliverPrfOutput, prfExtensionInputs, takePrfOutput, wipePrfOutput,
+  ceremonyOptions, checkPrfRequest, deliverPrfOutput, takePrfOutput, wipePrfOutput,
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
@@ -256,12 +256,12 @@ export interface AccountOperationConfig {
   readonly confirmStep?: (view: AccountStepView) => Promise<void>;
   readonly signal?: AbortSignal;
   /**
-   * Opt in to PRF on this flow's approvals. Without it an approval never asks
-   * the passkey for PRF output, even when the prepared step's
-   * `publicKey.extensions.prf` carries inputs: those are dropped, as every other
-   * extension is. With it, the step's inputs (or `prf.inputs`, on every
-   * approval of the flow) go to the passkey, and the output reaches `onOutput`
-   * in memory after the step is confirmed. It is never sent to the API and
+   * Opt in to PRF on this flow's approvals: the passkey evaluates the page's
+   * `prf.inputs` in each approval of the flow, and the output reaches
+   * `onOutput` in memory after the step is confirmed. Without it no approval
+   * asks for PRF. A PRF input in the API's prepared step is never evaluated.
+   * Don't pass it to a flow whose approval commits an on-chain operation that
+   * must not share its assertion. The output is never sent to the API and
    * never part of the result.
    */
   readonly prf?: DexterPrfRequest;
@@ -330,8 +330,6 @@ interface PreparedStep {
     readonly userVerification: 'required';
     readonly timeout: number;
   };
-  /** The API's `publicKey.extensions.prf`, still JSON; used only when the caller opts in. Every other extension is dropped. */
-  readonly serverPrf: unknown;
 }
 
 type Flow = AccountFlowName;
@@ -603,7 +601,6 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
       allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
       userVerification: 'required', timeout,
     }),
-    serverPrf: record(options.extensions) ? options.extensions.prf : undefined,
   });
 }
 
@@ -755,12 +752,6 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
       }
       check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll });
-      // An approval asks for PRF only when the page opted in: a sealing request never rides an approval
-      // the page did not ask to carry it. Refused before the owner is shown the step: malformed inputs,
-      // or inputs from both the API and the page.
-      const prfInputs = prfExtensionInputs(prf === undefined ? undefined : prepared.serverPrf, prf, {
-        kind: 'get', allowedCredentialIds: [config.identity.credential.credentialId],
-      });
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
@@ -776,11 +767,11 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       config.onStep?.({ ...view, phase: 'passkey' });
       let credential;
       try {
-        credential = await startAuthentication({ optionsJSON: {
+        // The prepared step's extensions were dropped in preparedFrom. An approval asks for PRF only on
+        // the page's own inputs, when the page opted in.
+        credential = await startAuthentication({ optionsJSON: ceremonyOptions({
           ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials],
-          // The library's types predate prf; the browser takes these bytes as they are.
-          ...(prfInputs === undefined ? {} : { extensions: { prf: prfInputs } as Record<string, unknown> }),
-        } });
+        }, prf, 'get') });
       } catch (cause) {
         throw new ConnectError(cause instanceof Error &&
           (cause.name === 'NotAllowedError' || cause.name === 'AbortError') ? 'user_cancelled' : 'webauthn_failed');

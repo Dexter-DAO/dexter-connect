@@ -180,18 +180,21 @@ describe('the leak recorder itself', () => {
 });
 
 // ── Sign-in ───────────────────────────────────────────────────────────────────
+const pageInputs = { first: IN1, second: IN2 };
+const malformedServerPrf = { prf: { eval: { first: `${b64u(IN2)}=` }, evalByCredential: 'x', other: 1 } };
+
 describe('sign-in (signInAccountIdentity)', () => {
-  it.each(FORMS)('sends the server\'s base64url inputs as bytes and keeps a %s output out of the login body', async (form) => {
+  it.each(FORMS)('evaluates only the page\'s bytes and keeps a %s output out of the login body', async (form) => {
     const answer = assertion(form);
     webauthn.startAuthentication.mockResolvedValue(answer);
-    replies.push(json({ options: loginOptions(serverEval) }), json(identityResult));
+    // The server also sends an input: it is never evaluated.
+    replies.push(json({ options: loginOptions({ ...serverEval, credProps: true }) }), json(identityResult));
     const page = received();
-    const result = await signInAccountIdentity({ prf: { onOutput: page.onOutput } });
+    const result = await signInAccountIdentity({ prf: { inputs: pageInputs, onOutput: page.onOutput } });
 
     const { optionsJSON } = webauthn.startAuthentication.mock.calls[0][0];
+    expect(optionsJSON.extensions).toEqual({ credProps: true, prf: { eval: { first: IN1, second: IN2 } } });
     expect(optionsJSON.extensions.prf.eval.first).toBeInstanceOf(Uint8Array);
-    expect(optionsJSON.extensions.prf.eval.first).toEqual(IN1);
-    expect(optionsJSON.extensions.prf.eval.second).toEqual(IN2);
     expect(optionsJSON.challenge).toBe(challenge);
 
     expect(page.onOutput).toHaveBeenCalledOnce();
@@ -206,45 +209,41 @@ describe('sign-in (signInAccountIdentity)', () => {
     expectNoOutputAnywhere({ result, credentialObject: answer });
   });
 
-  it('strips an output the page did not ask for, and delivers nothing', async () => {
+  it.each([['well-formed', serverEval], ['malformed', malformedServerPrf]])(
+    'never evaluates a %s server PRF input at a plain sign-in, and does not throw', async (_label, extensions) => {
+      webauthn.startAuthentication.mockResolvedValue(assertion());
+      replies.push(json({ options: loginOptions({ ...extensions, credProps: true }) }), json(identityResult));
+      await signInAccountIdentity();
+      expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).toStrictEqual(
+        { ...loginOptions(), extensions: { credProps: true } });
+    });
+
+  it('strips an output the passkey returned unasked, and delivers nothing', async () => {
     webauthn.startAuthentication.mockResolvedValue(assertion('base64url'));
-    replies.push(json({ options: loginOptions(serverEval) }), json(identityResult));
+    replies.push(json({ options: loginOptions() }), json(identityResult));
     const result = await signInAccountIdentity();
+    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).not.toHaveProperty('extensions');
     expect(JSON.parse(fetchBodies()[1]).credential.clientExtensionResults).toEqual({ prf: {} });
     expectNoOutputAnywhere({ result });
   });
 
-  it('uses the page\'s own inputs when the server sends none, and refuses inputs from both', async () => {
-    webauthn.startAuthentication.mockResolvedValue(assertion('ArrayBuffer'));
-    replies.push(json({ options: loginOptions() }), json(identityResult));
-    const page = received();
-    await signInAccountIdentity({ prf: { onOutput: page.onOutput, inputs: { first: IN2 } } });
-    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON.extensions).toEqual({ prf: { eval: { first: IN2 } } });
-    expect(page.holder()?.first).toEqual(OUT1);
-    expectNoOutputAnywhere();
-
-    webauthn.startAuthentication.mockClear();
-    replies.push(json({ options: loginOptions(serverEval) }));
-    await expect(signInAccountIdentity({ prf: { onOutput: vi.fn(), inputs: { first: IN2 } } }))
-      .rejects.toMatchObject({ code: 'prf_input_conflict' });
-    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
-  });
-
   it.each([
-    ['padded', { prf: { eval: { first: `${b64u(IN1)}=` } } }],
-    ['15 bytes', { prf: { eval: { first: b64u(bytes(15, 3)) } } }],
-  ])('refuses %s server inputs before the prompt', async (_label, extensions) => {
-    replies.push(json({ options: loginOptions(extensions) }));
-    await expect(signInAccountIdentity({ prf: { onOutput: vi.fn() } })).rejects.toMatchObject({ code: 'prf_input_malformed' });
+    ['15-byte input', { inputs: { first: bytes(15, 3) }, onOutput: () => {} }],
+    ['base64url text', { inputs: { first: b64u(IN1) }, onOutput: () => {} }],
+    ['no inputs', { onOutput: () => {} }],
+  ])('refuses a page request with %s before any request or prompt', async (_label, prf) => {
+    await expect(signInAccountIdentity({ prf: prf as never })).rejects.toBeInstanceOf(Error);
+    await expect(signInAccountIdentity({ prf: prf as never })).rejects.toMatchObject({ code: expect.stringMatching(/^prf_(input|request)_malformed$/) });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    expect(fetchBodies()).toEqual([]);
   });
 
   it('delivers nothing when the server refuses the sign-in', async () => {
     webauthn.startAuthentication.mockResolvedValue(assertion('base64url'));
-    replies.push(json({ options: loginOptions(serverEval) }),
+    replies.push(json({ options: loginOptions() }),
       new Response(JSON.stringify({ error: 'account_identity_verification_failed' }), { status: 400 }));
     const page = received();
-    await expect(signInAccountIdentity({ prf: { onOutput: page.onOutput } }))
+    await expect(signInAccountIdentity({ prf: { inputs: pageInputs, onOutput: page.onOutput } }))
       .rejects.toMatchObject({ code: 'account_identity_verification_failed' });
     expect(page.onOutput).not.toHaveBeenCalled();
     expectNoOutputAnywhere();
@@ -253,22 +252,30 @@ describe('sign-in (signInAccountIdentity)', () => {
 
 // ── Creation ──────────────────────────────────────────────────────────────────
 describe('creation (enrollAccountIdentity)', () => {
-  it('passes prf: {} through unchanged and posts prf.enabled', async () => {
+  it('passes the server\'s prf: {} through unchanged and posts prf.enabled', async () => {
     webauthn.startRegistration.mockResolvedValue({ ...registration(), clientExtensionResults: { prf: { enabled: true } } });
-    replies.push(json({ options: enrollOptions({ credProps: true, prf: {} }) }), json(identityResult));
+    const options = enrollOptions({ credProps: true, prf: {} });
+    replies.push(json({ options }), json(identityResult));
     await enrollAccountIdentity({ name: 'Laptop' });
-    expect(webauthn.startRegistration.mock.calls[0][0].optionsJSON.extensions).toEqual({ credProps: true, prf: {} });
+    expect(webauthn.startRegistration.mock.calls[0][0].optionsJSON.extensions).toStrictEqual({ credProps: true, prf: {} });
     expect(JSON.parse(fetchBodies()[1]).credential.clientExtensionResults).toEqual({ prf: { enabled: true } });
   });
 
-  it.each(FORMS)('converts prf.eval and keeps a %s output at creation out of the enroll body', async (form) => {
+  it.each([['well-formed', serverEval], ['malformed', malformedServerPrf]])(
+    'keeps PRF switched on but never evaluates a %s server input at creation', async (_label, extensions) => {
+      webauthn.startRegistration.mockResolvedValue(registration());
+      replies.push(json({ options: enrollOptions({ credProps: true, ...extensions }) }), json(identityResult));
+      await enrollAccountIdentity({ name: 'Laptop' });
+      expect(webauthn.startRegistration.mock.calls[0][0].optionsJSON.extensions).toStrictEqual({ credProps: true, prf: {} });
+    });
+
+  it.each(FORMS)('evaluates the page\'s bytes at creation and keeps a %s output out of the enroll body', async (form) => {
     webauthn.startRegistration.mockResolvedValue(registration(form));
     replies.push(json({ options: enrollOptions({ credProps: true, ...serverEval }) }), json(identityResult));
     const page = received();
-    const result = await enrollAccountIdentity({ name: 'Laptop', prf: { onOutput: page.onOutput } });
-    const { extensions } = webauthn.startRegistration.mock.calls[0][0].optionsJSON;
-    expect(extensions.credProps).toBe(true);
-    expect(extensions.prf.eval.first).toEqual(IN1);
+    const result = await enrollAccountIdentity({ name: 'Laptop', prf: { inputs: pageInputs, onOutput: page.onOutput } });
+    expect(webauthn.startRegistration.mock.calls[0][0].optionsJSON.extensions)
+      .toEqual({ credProps: true, prf: { eval: { first: IN1, second: IN2 } } });
     expect(JSON.parse(fetchBodies()[1]).credential.clientExtensionResults).toEqual({ credProps: { rk: true }, prf: { enabled: true } });
     expect(page.holder()?.second).toEqual(OUT2);
     expectNoOutputAnywhere({ result });
@@ -285,18 +292,20 @@ describe('approvals (the shared approval step)', () => {
     },
   });
   const account = { principal: 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm', wallet: '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch', status: 'ready', nextStep: null };
+  const today = {
+    challenge, rpId: 'dexter.cash', allowCredentials: [{ type: 'public-key', id: credentialId }], userVerification: 'required', timeout: 120000,
+  };
 
-  it.each(FORMS)('sends the step\'s inputs as bytes and keeps a %s output out of complete', async (form) => {
+  it.each(FORMS)('evaluates only the page\'s bytes when it opts in, and keeps a %s output out of complete', async (form) => {
     webauthn.startAuthentication.mockResolvedValue(assertion(form));
     replies.push(json({ account: null }), json(prepared({ credProps: true, ...serverEval })),
       json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
     const page = received();
     let requestsBeforeOutput = -1;
     page.onOutput.mockImplementation(() => { requestsBeforeOutput = fetchBodies().length; });
-    const result = await openAccount({ identity, prf: { onOutput: page.onOutput } });
-    const { optionsJSON } = webauthn.startAuthentication.mock.calls[0][0];
-    // Only prf is carried; the API's other extensions stay dropped, as before.
-    expect(optionsJSON.extensions).toEqual({ prf: { eval: { first: IN1, second: IN2 } } });
+    const result = await openAccount({ identity, prf: { inputs: pageInputs, onOutput: page.onOutput } });
+    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).toStrictEqual(
+      { ...today, extensions: { prf: { eval: { first: IN1, second: IN2 } } } });
     expect(fetchBodies()[2]).toBe(JSON.stringify({
       operationId: 'op_create-account',
       assertion: { credentialId, authenticatorData: 'Yg', clientDataJSON: 'YQ', signature: 'Yw', userHandle },
@@ -307,36 +316,21 @@ describe('approvals (the shared approval step)', () => {
     expectNoOutputAnywhere({ result });
   });
 
-  it('asks the passkey for nothing when the page did not opt in, even if the step carries PRF inputs', async () => {
-    webauthn.startAuthentication.mockResolvedValue(assertion());
-    replies.push(json({ account: null }), json(prepared(serverEval)),
-      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
-    await openAccount({ identity });
-    const { optionsJSON } = webauthn.startAuthentication.mock.calls[0][0];
-    expect(optionsJSON).toStrictEqual({
-      challenge, rpId: 'dexter.cash', allowCredentials: [{ type: 'public-key', id: credentialId }],
-      userVerification: 'required', timeout: 120000,
+  it.each([['well-formed', serverEval], ['malformed', malformedServerPrf]])(
+    'never evaluates a %s PRF input in the prepared step, and does not throw', async (_label, extensions) => {
+      webauthn.startAuthentication.mockResolvedValue(assertion());
+      replies.push(json({ account: null }), json(prepared(extensions)),
+        json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
+      await openAccount({ identity });
+      expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).toStrictEqual(today);
     });
-    // A malformed step input is ignored the same way: without the opt-in it is never read.
-    webauthn.startAuthentication.mockClear();
-    replies.push(json({ account: null }), json(prepared({ prf: { eval: { first: 'short' } } })),
-      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json({ account }));
-    await openAccount({ identity });
-    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).not.toHaveProperty('extensions');
-  });
-
-  it('refuses inputs from both the API and the page before the owner is prompted', async () => {
-    replies.push(json({ account: null }), json(prepared(serverEval)));
-    await expect(openAccount({ identity, prf: { onOutput: vi.fn(), inputs: { first: IN2 } } }))
-      .rejects.toMatchObject({ code: 'prf_input_conflict' });
-    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
-  });
 
   it('delivers nothing for a step that does not confirm', async () => {
     webauthn.startAuthentication.mockResolvedValue({ ...assertion('base64url'), id: b64u(new Uint8Array(32).fill(9)) });
-    replies.push(json({ account: null }), json(prepared(serverEval)));
+    replies.push(json({ account: null }), json(prepared()));
     const page = received();
-    await expect(openAccount({ identity, prf: { onOutput: page.onOutput } })).rejects.toMatchObject({ code: 'account_credential_mismatch' });
+    await expect(openAccount({ identity, prf: { inputs: pageInputs, onOutput: page.onOutput } }))
+      .rejects.toMatchObject({ code: 'account_credential_mismatch' });
     expect(page.onOutput).not.toHaveBeenCalled();
     expectNoOutputAnywhere();
   });
@@ -358,6 +352,12 @@ describe('challenge signing (signAccountChallenge)', () => {
     });
     expect(page.holder()?.first).toEqual(OUT1);
     expectNoOutputAnywhere({ result });
+  });
+
+  it('asks for no PRF without the page\'s request', async () => {
+    webauthn.startAuthentication.mockResolvedValue(assertion());
+    await signAccountChallenge({ challenge: new Uint8Array(32).fill(4) });
+    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON).not.toHaveProperty('extensions');
   });
 
   it('refuses a malformed request in its own result shape, without prompting', async () => {
@@ -383,22 +383,24 @@ describe('challenge signing (signAccountChallenge)', () => {
 describe('the hosted popup', () => {
   it('refuses a PRF request over the popup transport before any window opens', async () => {
     const open = vi.spyOn(window, 'open');
-    await expect(signInAccountIdentity({ transport: 'popup', prf: { onOutput: vi.fn() } }))
+    await expect(signInAccountIdentity({ transport: 'popup', prf: { inputs: pageInputs, onOutput: vi.fn() } }))
       .rejects.toMatchObject({ code: 'prf_requires_first_party' });
-    await expect(enrollAccountIdentity({ transport: 'popup', prf: { onOutput: vi.fn() } }))
+    await expect(enrollAccountIdentity({ transport: 'popup', prf: { inputs: pageInputs, onOutput: vi.fn() } }))
       .rejects.toMatchObject({ code: 'prf_requires_first_party' });
     // A third-party site's default transport is the popup.
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL('https://merchant.example/checkout');
-    await expect(signInAccountIdentity({ prf: { onOutput: vi.fn() } })).rejects.toMatchObject({ code: 'prf_requires_first_party' });
+    await expect(signInAccountIdentity({ prf: { inputs: pageInputs, onOutput: vi.fn() } })).rejects.toMatchObject({ code: 'prf_requires_first_party' });
     expect(open).not.toHaveBeenCalled();
     expect(records.filter(entry => entry.where === 'fetch')).toEqual([]);
   });
 
-  it('popup page: strips the output from what it posts back to the opener, even when the server asked', async () => {
+  it('popup page: never asks for PRF, and strips any output from what it posts back to the opener', async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL('https://dexter.cash/connect?op=account-signin');
+    // The server asks and the passkey answers with output anyway: neither reaches the opener.
     webauthn.startAuthentication.mockResolvedValue(assertion('base64url'));
     replies.push(json({ options: loginOptions(serverEval) }), json(identityResult));
     const result = await runHostedCeremony({ operation: 'account-signin' });
+    expect(webauthn.startAuthentication.mock.calls[0][0].optionsJSON.extensions).toEqual({});
     expect(result).toEqual(identityResult);
     // What dexter-fe's /connect page then posts to the opener (app/connect/page.tsx).
     (window.opener as Window).postMessage({
@@ -411,7 +413,7 @@ describe('the hosted popup', () => {
 
   it('popup page: refuses a hosted request that carries prf', async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL('https://dexter.cash/connect');
-    await expect(runHostedCeremony({ operation: 'account-signin', prf: { onOutput: vi.fn() } } as never))
+    await expect(runHostedCeremony({ operation: 'account-signin', prf: { inputs: pageInputs, onOutput: vi.fn() } } as never))
       .rejects.toMatchObject({ code: 'prf_requires_first_party' });
     expect(records.filter(entry => entry.where === 'fetch')).toEqual([]);
   });

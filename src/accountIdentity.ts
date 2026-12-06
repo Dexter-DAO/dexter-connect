@@ -9,8 +9,8 @@ import { base64ToBytes, base64urlToBytes, bytesToBase64, bytesToBase64url } from
 import { readErrorCode } from './httpError';
 import { openCeremonyPopup, shouldUsePopup } from './popup';
 import {
-  checkPrfRequest, deliverPrfOutput, prfExtensionInputs, refusePrfOverPopup, serverPrf, takePrfOutput, wipePrfOutput,
-  withPrfExtension, type DexterPrfRequest, type PrfOutputBytes,
+  ceremonyOptions, checkPrfRequest, deliverPrfOutput, refusePrfOverPopup, takePrfOutput, wipePrfOutput,
+  type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
 import { DEXTER_RP_ID, resolveDexterApiBase, resolveDexterConnectHost } from './trust';
 import { ConnectError, type CeremonyPhase } from './types';
@@ -55,9 +55,11 @@ interface AccountIdentityConfig {
   readonly transport?: 'auto' | 'popup' | 'inline';
   readonly onPhase?: (phase: CeremonyPhase) => void;
   /**
-   * Receive the passkey's PRF output in memory when the ceremony asks for it
-   * (the server's options or `prf.inputs`). Inline on `https://dexter.cash`
-   * only: with the popup transport the call fails with
+   * Evaluate the passkey's PRF on the page's own `prf.inputs` in this
+   * ceremony and receive the output in memory. Pass it only for an explicit
+   * unlock the person asked for (or at creation); a plain sign-in never asks
+   * for PRF. A PRF input in the server's options is ignored. Inline on
+   * `https://dexter.cash` only: with the popup transport the call fails with
    * `prf_requires_first_party` before any window opens. The output is never
    * part of the result, never posted and never stored.
    */
@@ -280,10 +282,8 @@ async function signIn<T extends AccountIdentityResult>(config: SignInAccountIden
       } else {
         assertInlineOrigin();
         onPhase?.('challenge');
-        const options = loginOptions(await post(apiBase, 'login-challenge', context));
-        const optionsJSON = withPrfExtension(options, prfExtensionInputs(serverPrf(options as unknown as Record<string, unknown>), prf, {
-          kind: 'get', allowedCredentialIds: options.allowCredentials?.map(entry => entry.id),
-        }));
+        // A server's PRF input is never evaluated; the page's inputs are the only ones.
+        const optionsJSON = ceremonyOptions(loginOptions(await post(apiBase, 'login-challenge', context)), prf, 'get');
         onPhase?.('passkey');
         let credential;
         try { credential = await startAuthentication({ optionsJSON }); }
@@ -355,9 +355,10 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
     onPhase?.('challenge');
     const options = enrollmentOptions(await post(apiBase, 'enroll-challenge', context));
     const expectedUserHandle = options.user.id;
-    const optionsJSON = withPrfExtension({
+    // The server's `prf: {}` switches PRF on for the new passkey; any input it carries is never evaluated.
+    const optionsJSON = ceremonyOptions({
       ...options, rp: { ...options.rp, name: 'Dexter' }, user: { ...options.user, name, displayName: name },
-    }, prfExtensionInputs(serverPrf(options as unknown as Record<string, unknown>), prf, { kind: 'create' }));
+    }, prf, 'create');
     onPhase?.('passkey');
     let credential;
     try { credential = await startRegistration({ optionsJSON }); }

@@ -3,8 +3,7 @@ import { inspect } from 'node:util';
 
 import { bytesToBase64url } from './base64';
 import {
-  DexterPrfOutput, checkPrfRequest, deliverPrfOutput, prfExtensionInputs, refusePrfOverPopup, takePrfOutput,
-  withPrfExtension,
+  DexterPrfOutput, ceremonyOptions, checkPrfRequest, deliverPrfOutput, refusePrfOverPopup, takePrfOutput,
 } from './prf';
 
 const bytes = (length: number, seed: number) => Uint8Array.from({ length }, (_, i) => (i * seed + 11) & 255);
@@ -49,76 +48,62 @@ describe('DexterPrfOutput', () => {
   });
 });
 
-describe('PRF inputs become bytes', () => {
-  it('converts the server\'s base64url eval and evalByCredential to bytes', () => {
-    const id = b64u(bytes(16, 3));
-    const prf = prfExtensionInputs({
-      eval: { first: b64u(IN1), second: b64u(IN2) }, evalByCredential: { [id]: { first: b64u(IN2) } },
-    }, undefined, { kind: 'get', allowedCredentialIds: [id] });
-    expect(prf?.eval?.first).toBeInstanceOf(Uint8Array);
-    expect(prf?.eval?.first).toEqual(IN1);
-    expect(prf?.eval?.second).toEqual(IN2);
-    expect(prf?.evalByCredential?.[id].first).toEqual(IN2);
+describe('PRF inputs come from the page only', () => {
+  const request = (inputs: unknown = { first: IN1, second: IN2 }) => checkPrfRequest({ inputs, onOutput: () => {} });
+  const serverInputs = { prf: { eval: { first: b64u(IN2) }, evalByCredential: { [b64u(bytes(16, 3))]: { first: b64u(IN2) } } } };
+
+  it('sends the page\'s bytes, copied, as prf.eval', () => {
+    const first = new Uint8Array(IN1);
+    const checked = request({ first });
+    first.fill(0);
+    expect(ceremonyOptions({ challenge: 'c' }, checked, 'get')).toEqual({ challenge: 'c', extensions: { prf: { eval: { first: IN1 } } } });
+    expect(ceremonyOptions({ challenge: 'c', extensions: { credProps: true } }, request(), 'create'))
+      .toEqual({ challenge: 'c', extensions: { credProps: true, prf: { eval: { first: IN1, second: IN2 } } } });
   });
 
-  it('passes a bare prf: {} through and returns nothing when PRF is not mentioned', () => {
-    expect(prfExtensionInputs({}, undefined, { kind: 'create' })).toEqual({});
-    expect(prfExtensionInputs(undefined, undefined, get)).toBeUndefined();
-    const options = { challenge: 'x' };
-    expect(withPrfExtension(options, undefined)).toBe(options);
-    expect(withPrfExtension({ challenge: 'x', extensions: { credProps: true } }, { eval: { first: IN1 } }))
-      .toEqual({ challenge: 'x', extensions: { credProps: true, prf: { eval: { first: IN1 } } } });
+  it('never evaluates a server input: removed at sign-in and approvals, a bare prf: {} at creation', () => {
+    const options = { challenge: 'c', extensions: { credProps: true, ...serverInputs } };
+    expect(ceremonyOptions(options, undefined, 'get')).toEqual({ challenge: 'c', extensions: { credProps: true } });
+    expect(ceremonyOptions(options, undefined, 'create')).toEqual({ challenge: 'c', extensions: { credProps: true, prf: {} } });
+    // With the page's request, the page's bytes replace the server's input entirely.
+    expect(ceremonyOptions(options, request({ first: IN1 }), 'get'))
+      .toEqual({ challenge: 'c', extensions: { credProps: true, prf: { eval: { first: IN1 } } } });
   });
 
   it.each([
     ['padded base64', { eval: { first: `${b64u(IN1)}=` } }],
-    ['standard base64 characters', { eval: { first: b64u(IN1).replace(/-|_/g, '+') + '+/' } }],
-    ['non-canonical trailing bits', { eval: { first: `${b64u(bytes(16, 5)).slice(0, -1)}B` } }],
-    ['bytes, not text', { eval: { first: IN1 } }],
-    ['15 bytes', { eval: { first: b64u(bytes(15, 7)) } }],
-    ['a short second input', { eval: { first: b64u(IN1), second: b64u(bytes(8, 7)) } }],
-    ['an unknown prf field', { eval: { first: b64u(IN1) }, enable: true }],
-    ['an unknown eval field', { eval: { first: b64u(IN1), third: b64u(IN2) } }],
-    ['eval that is not an object', { eval: b64u(IN1) }],
-    ['prf that is not an object', 'yes'],
-    ['evalByCredential for a credential not allowed', { evalByCredential: { [b64u(bytes(16, 9))]: { first: b64u(IN1) } } }],
-  ])('refuses %s with prf_input_malformed', (_label, server) => {
-    expect(() => prfExtensionInputs(server, undefined, { kind: 'get', allowedCredentialIds: [b64u(bytes(16, 3))] }))
-      .toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
+    ['bytes', { eval: { first: IN1 } }],
+    ['a string', 'yes'],
+    ['null', null],
+    ['unknown fields', { enable: true }],
+  ])('drops a malformed server prf (%s) without an error', (_label, prf) => {
+    expect(ceremonyOptions({ extensions: { prf } }, undefined, 'get')).toEqual({ extensions: {} });
+    expect(ceremonyOptions({ extensions: { prf } }, undefined, 'create')).toEqual({ extensions: { prf: {} } });
   });
 
-  it('refuses evalByCredential at creation and on a sign-in without an allow-list', () => {
-    const id = b64u(bytes(16, 3));
-    const server = { evalByCredential: { [id]: { first: b64u(IN1) } } };
-    expect(() => prfExtensionInputs(server, undefined, { kind: 'create' })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
-    expect(() => prfExtensionInputs(server, undefined, get)).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
-  });
-
-  it('takes the page\'s own inputs as copied bytes, and refuses inputs from both sides', () => {
-    const first = new Uint8Array(IN1);
-    const request = checkPrfRequest({ onOutput: () => {}, inputs: { first } });
-    first.fill(0);
-    expect(prfExtensionInputs(undefined, request, get)).toEqual({ eval: { first: IN1 } });
-    expect(prfExtensionInputs({}, request, get)).toEqual({ eval: { first: IN1 } });
-    expect(() => prfExtensionInputs({ eval: { first: b64u(IN2) } }, request, get))
-      .toThrow(expect.objectContaining({ code: 'prf_input_conflict' }));
-    // Without page inputs, the page's request only receives the server's output.
-    expect(prfExtensionInputs({ eval: { first: b64u(IN2) } }, checkPrfRequest({ onOutput: () => {} }), get))
-      .toEqual({ eval: { first: IN2 } });
+  it('returns the same options object when neither side mentions PRF, and keeps a bare server prf: {} at creation as it was', () => {
+    const plain = { challenge: 'c', extensions: { credProps: true } };
+    expect(ceremonyOptions(plain, undefined, 'get')).toBe(plain);
+    expect(ceremonyOptions(plain, undefined, 'create')).toBe(plain);
+    const switchOn = { challenge: 'c', extensions: { prf: {}, credProps: true } };
+    expect(ceremonyOptions(switchOn, undefined, 'create')).toBe(switchOn);
   });
 
   it('refuses a malformed page request', () => {
     expect(() => checkPrfRequest({})).toThrow(expect.objectContaining({ code: 'prf_request_malformed' }));
-    expect(() => checkPrfRequest({ onOutput: () => {}, salt: IN1 })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
-    expect(() => checkPrfRequest({ onOutput: () => {}, inputs: { first: bytes(15, 1) } }))
+    expect(() => checkPrfRequest({ onOutput: () => {} })).toThrow(expect.objectContaining({ code: 'prf_request_malformed' }));
+    expect(() => checkPrfRequest({ inputs: { first: IN1 } })).toThrow(expect.objectContaining({ code: 'prf_request_malformed' }));
+    expect(() => request({ first: IN1, third: IN2 })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
+    expect(() => checkPrfRequest({ onOutput: () => {}, inputs: { first: IN1 }, salt: IN1 }))
       .toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
-    expect(() => checkPrfRequest({ onOutput: () => {}, inputs: { first: b64u(IN1) } }))
-      .toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
+    expect(() => request({ first: bytes(15, 1) })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
+    expect(() => request({ first: IN1, second: bytes(8, 1) })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
+    expect(() => request({ first: b64u(IN1) })).toThrow(expect.objectContaining({ code: 'prf_input_malformed' }));
     expect(checkPrfRequest(undefined)).toBeUndefined();
   });
 
   it('refuses any PRF request over the popup transport', () => {
-    expect(() => refusePrfOverPopup({ onOutput: () => {} })).toThrow(expect.objectContaining({ code: 'prf_requires_first_party' }));
+    expect(() => refusePrfOverPopup(request())).toThrow(expect.objectContaining({ code: 'prf_requires_first_party' }));
     expect(() => refusePrfOverPopup(undefined)).not.toThrow();
   });
 });
@@ -168,7 +153,7 @@ describe('PRF output is taken out of the credential', () => {
   it('delivers a holder to the page that asked, and zeroes an output nobody asked for', () => {
     const onOutput = vi.fn();
     const asked = { first: new Uint8Array(OUT1), second: null };
-    deliverPrfOutput(asked, { onOutput });
+    deliverPrfOutput(asked, { inputs: { first: IN1 }, onOutput });
     expect(onOutput).toHaveBeenCalledOnce();
     const holder = onOutput.mock.calls[0][0];
     expect(holder).toBeInstanceOf(DexterPrfOutput);

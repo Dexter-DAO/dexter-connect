@@ -63,27 +63,32 @@ checks do not establish package publication or production availability.
 A passkey can compute a secret from an input with the WebAuthn `prf`
 extension: the same passkey and input always give the same 32 bytes. Dexter
 uses that output to seal a person's details in their own browser. Connect
-carries the request to the passkey and hands the output to your page. It does
-not derive keys, seal anything or choose inputs.
+carries the page's inputs to the passkey and hands the output back to the
+page. It does not choose inputs, derive keys or seal anything.
 
-Pass `prf` to `signInAccountIdentity`, `enrollAccountIdentity`, any Account
-approval (`openAccount`, `sendFromAccount`, `grantConnection` and the other
-flows take it in their config), or `signAccountChallenge`:
+Pass `prf: { inputs, onOutput }` to `signInAccountIdentity`,
+`enrollAccountIdentity`, an Account approval flow (`openAccount`,
+`grantConnection` and the others take it in their config), or
+`signAccountChallenge`:
 
 ```ts
 import { signInAccountIdentity, type DexterPrfOutput } from '@dexterai/connect';
 
 let output: DexterPrfOutput | undefined;
-const identity = await signInAccountIdentity({ prf: { onOutput: (value) => { output = value; } } });
+// An unlock the person asked for. `input` is the page's 32 bytes.
+const identity = await signInAccountIdentity({
+  prf: { inputs: { first: input }, onOutput: (value) => { output = value; } },
+});
 if (output) {
   const key = await crypto.subtle.importKey('raw', output.first, 'HKDF', false, ['deriveKey']);
   output.wipe();
 }
 ```
 
-- At sign-in and creation the server decides when to ask. When its options carry `extensions.prf.eval` or `evalByCredential` (base64url, the WebAuthn JSON names), connect converts the inputs to bytes before the browser sees them. An input that isn't canonical base64url, or is shorter than 16 bytes, fails with `prf_input_malformed` before any prompt.
-- An approval asks for PRF only when the page passes `prf` to that flow. Without it, a prepared step's `publicKey.extensions.prf` is dropped like every other extension, and the approval's assertion carries no PRF request. Ask for a sealing key in its own prompt (sign-in or `signAccountChallenge`), not on the assertion that approves an on-chain operation.
-- `prf.inputs` (`{ first, second? }`, bytes) lets the page fix the inputs instead. If the server's options also carry inputs, the call fails with `prf_input_conflict`; connect never merges the two. `signAccountChallenge` has no server options, so `prf.inputs` is its only source, and a bad request returns `{ status: 'refused', reason: 'invalid_prf_request' }`.
+- The page is the only source of PRF inputs: `inputs` is `{ first, second? }`, each at least 16 bytes. A malformed request fails with `prf_request_malformed` or `prf_input_malformed` before any request or prompt (`signAccountChallenge` returns `{ status: 'refused', reason: 'invalid_prf_request' }` instead, as it does for its other refusals).
+- A PRF input in a server's options is never evaluated. Connect removes `extensions.prf` from the options for sign-in and approvals, without an error, even when it is malformed. At creation the server's `prf: {}` still passes through, because it only switches PRF on for the new passkey, and any input in it is dropped.
+- A plain sign-in never asks for PRF. Pass `prf` to `signInAccountIdentity` only for an explicit unlock the person asked for.
+- An approval asks for PRF only when the page passes `prf` to that flow, and then in every approval of the flow. Don't pass it to a flow whose approval commits an on-chain operation that must have its own prompt.
 - `onOutput` runs once for each passkey prompt that returned output, after the call accepted that prompt's answer: after the server's sign-in or enrollment reply, or after an approval step is confirmed. It does not run when the passkey or browser has no PRF support, or when the call fails.
 - The output never leaves the device. Connect takes it out of the passkey's answer before anything serialises it, so it is in no request to Dexter, no result, no storage and no log. `prf.enabled` from passkey creation is still sent, because Dexter's servers record it.
 - `DexterPrfOutput` keeps the bytes in private fields. `JSON.stringify` drops it, its string form is the word `DexterPrfOutput`, and `postMessage` or `structuredClone` copy none of its bytes. `output.first` and `output.second` return the bytes and `wipe()` zeroes them.
@@ -619,10 +624,10 @@ package continues to expose the complete identity transition rather than its
 private login and browser-roster steps.
 
 A hosted request never carries `prf`: `runHostedCeremony` refuses one with
-`prf_requires_first_party`. If the server's sign-in options ask the passkey for
-PRF output anyway, connect strips the output from the passkey's answer and
-drops it, so the result the page posts to the opener holds only the identity
-fields.
+`prf_requires_first_party`. A PRF input in the server's sign-in options is
+removed before the ceremony, and any output the passkey returns is stripped
+from its answer and dropped, so the result the page posts to the opener holds
+only the identity fields.
 
 ### Repair a missing Vault record (deprecated)
 

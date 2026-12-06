@@ -9,8 +9,7 @@
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import { bytesToBase64url } from './base64';
 import {
-  checkPrfRequest, deliverPrfOutput, prfExtensionInputs, takePrfOutput, wipePrfOutput,
-  type DexterPrfRequest, type PrfExtensionInputs,
+  ceremonyOptions, checkPrfRequest, deliverPrfOutput, takePrfOutput, wipePrfOutput, type DexterPrfRequest,
 } from './prf';
 import { ConnectError } from './types';
 
@@ -42,9 +41,11 @@ export interface SignAccountChallengeConfig {
   connectionRequest?: AccountConnectionRequest;
   principal?: AccountPrincipalContext;
   /**
-   * Evaluate the passkey's PRF on `prf.inputs` in the same assertion and
-   * receive the output in memory. It is never part of the result. A malformed
-   * request is refused with reason `invalid_prf_request`.
+   * Evaluate the passkey's PRF on the page's `prf.inputs` in the same
+   * assertion and receive the output in memory. It is never part of the
+   * result. A malformed request is refused with reason `invalid_prf_request`.
+   * Don't add it to an assertion that approves an on-chain operation that must
+   * not share its prompt.
    */
   prf?: DexterPrfRequest;
 }
@@ -88,25 +89,21 @@ export async function signAccountChallenge(config: SignAccountChallengeConfig): 
   const allow = config.allowCredentialIds?.filter((id) => typeof id === 'string' && id.length > 0) ?? [];
   // There are no server options here: the page's own inputs are the only PRF inputs.
   let prf: DexterPrfRequest | undefined;
-  let prfInputs: PrfExtensionInputs | undefined;
   try {
     prf = checkPrfRequest(config.prf);
-    prfInputs = prfExtensionInputs(undefined, prf, { kind: 'get', allowedCredentialIds: allow });
   } catch (cause) {
     return refused('invalid_prf_request', cause instanceof ConnectError ? cause.code : undefined);
   }
   let credential;
   try {
     credential = await startAuthentication({
-      optionsJSON: {
+      optionsJSON: ceremonyOptions({
         challenge: bytesToBase64url(config.challenge),
         ...(config.rpId ? { rpId: config.rpId } : {}),
         ...(allow.length ? { allowCredentials: allow.map((id) => ({ id, type: 'public-key' as const })) } : {}),
-        userVerification: 'required',
+        userVerification: 'required' as const,
         ...(config.timeoutMs ? { timeout: config.timeoutMs } : {}),
-        // The library's types predate prf; the browser takes these bytes as they are.
-        ...(prfInputs === undefined ? {} : { extensions: { prf: prfInputs } as Record<string, unknown> }),
-      },
+      }, prf, 'get'),
     });
   } catch (cause) {
     const name = cause instanceof Error ? cause.name : '';
