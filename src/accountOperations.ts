@@ -186,12 +186,15 @@ export const budgetCeiling = (budget: AccountConnectionBudget): AccountAmount =>
   budget.kind === 'total' ? budget.total : budget.amount;
 
 /**
- * The app asking, known by the host it returns to. `name` is set only when
- * Dexter has verified that host; an app's own claim about its name never shows.
+ * The app asking. Through the browser (`door: 'browser'`) it is known by the
+ * host it returns to, and `name` is set only when Dexter has verified that
+ * host. Started from a typed code (`door: 'code'`) it has no host: `name` is
+ * the registered program's name, or `null` for an app Dexter doesn't
+ * recognise, never the app's own claim, and `userCode` is the code typed.
  */
-export interface AccountConnectionClient {
-  readonly host: string;
-  readonly verified: boolean;
+export type AccountConnectionClient = AccountBrowserClient | AccountCodeClient;
+
+interface AccountClientBase {
   readonly name: string | null;
   readonly kind: 'chatgpt' | 'claude' | 'other';
   /**
@@ -200,6 +203,21 @@ export interface AccountConnectionClient {
    * or `kind`.
    */
   readonly registered?: AccountConnectionClientRegistration;
+}
+
+export interface AccountBrowserClient extends AccountClientBase {
+  readonly door: 'browser';
+  readonly host: string;
+  readonly verified: boolean;
+}
+
+export interface AccountCodeClient extends AccountClientBase {
+  readonly door: 'code';
+  readonly host: null;
+  readonly verified: false;
+  readonly kind: 'other';
+  /** The code the person typed, e.g. `K7Q2-9F3M`. */
+  readonly userCode: string;
 }
 
 /** An app's OAuth client registration, passed through from the API unchanged. */
@@ -527,8 +545,22 @@ function registrationFrom(value: unknown): AccountConnectionClientRegistration |
   });
 }
 
+const USER_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+
 function clientFrom(value: unknown): AccountConnectionClient {
-  if (!record(value) || !hostName(value.host) || typeof value.verified !== 'boolean') malformed();
+  if (record(value) && value.door === 'code') {
+    // A code-started request has no host, is never verified, and is named only by the registered program.
+    if ((value.host !== null && value.host !== undefined) || value.verified === true ||
+        typeof value.userCode !== 'string' || !USER_CODE.test(value.userCode) ||
+        (value.name !== null && value.name !== undefined && !text(value.name, 80))) malformed();
+    const registered = registrationFrom(value.registered);
+    return Object.freeze({
+      door: 'code', host: null, verified: false, name: (value.name as string | null | undefined) ?? null, kind: 'other',
+      userCode: value.userCode, ...(registered === undefined ? {} : { registered }),
+    });
+  }
+  if (!record(value) || (value.door !== undefined && value.door !== 'browser') || !hostName(value.host) ||
+      typeof value.verified !== 'boolean') malformed();
   const verified = value.verified;
   // An unverified host's claimed name is dropped here, so no page can show it.
   const name = verified && text(value.name, 80) ? value.name : null;
@@ -537,11 +569,16 @@ function clientFrom(value: unknown): AccountConnectionClient {
     : host === 'chatgpt.com' || host === 'chat.openai.com' ? 'chatgpt' : host === 'claude.ai' || host === 'claude.com' ? 'claude' : 'other';
   // The registration rides along for display and audit. `verified`, `name` and `kind` above never read it.
   const registered = registrationFrom(value.registered);
-  return Object.freeze({ host, verified, name, kind, ...(registered === undefined ? {} : { registered }) });
+  return Object.freeze({ door: 'browser', host, verified, name, kind, ...(registered === undefined ? {} : { registered }) });
 }
 
-/** How a page names the app: the verified name, or else the host itself. */
+/**
+ * How a page names the app: the verified name, or else the host itself. A
+ * code-started app has no host: its registered program's name, or "an
+ * unrecognized app" (the API's own words for it on the code page).
+ */
 export function connectionClientLabel(client: AccountConnectionClient): string {
+  if (client.door === 'code') return client.name ?? 'an unrecognized app';
   return client.verified && client.name ? client.name : client.host;
 }
 
@@ -1088,7 +1125,9 @@ export function parseAccountAmount(input: string, decimals: number): string | nu
 /** An OAuth request for an agent connection, as the owner reviews it. */
 export interface AccountConnectionReview {
   readonly requestId: string;
-  /** `client.host` is where the person goes back to after approving. */
+  /** `code` for a request started from a typed code; `browser` for every other. Always `client.door`. */
+  readonly door: 'browser' | 'code';
+  /** Through the browser, `client.host` is where the person goes back to after approving. */
   readonly client: AccountConnectionClient;
   readonly scope: string;
   /** The starting figures. The owner may change them; see grantConnection. */
@@ -1139,10 +1178,42 @@ export async function getConnectionRequest(config: Pick<AccountOperationConfig, 
   if (!connectionKey(config.requestId)) throw new ConnectError('invalid_connection_request');
   const value = await call(config.identity, 'GET', `/connections/requests/${config.requestId}`, undefined, false, config.signal);
   if (!record(value) || value.requestId !== config.requestId || !text(value.scope, 80)) malformed();
+  const client = clientFrom(value.client);
+  // The top-level door and the client's must agree; an API from before doors sends neither (a browser request).
+  if ((value.door ?? 'browser') !== client.door) malformed();
   return Object.freeze({
-    requestId: value.requestId, client: clientFrom(value.client),
+    requestId: value.requestId, door: client.door, client,
     scope: value.scope, limits: limitsFrom(value.limits), payee: payeeFrom(value.payee), expiresAt: time(value.expiresAt),
   });
+}
+
+/** Where the site's closing screen is: the code door's redirect after an approval or a no. */
+const CODE_DOOR_DONE = 'https://dexter.cash/account/connect/done';
+
+function codeDoorDone(value: unknown, result: 'connected' | 'denied'): string {
+  let target: URL;
+  try { target = new URL(String(value)); } catch { throw new ConnectError('connection_redirect_refused'); }
+  if (`${target.origin}${target.pathname}` !== CODE_DOOR_DONE || target.searchParams.get('result') !== result) {
+    throw new ConnectError('connection_redirect_refused');
+  }
+  return target.toString();
+}
+
+/**
+ * Say no to a connection request (the review's "Don't connect"). Resolves with
+ * the closing screen to go to; a code-started request's program learns of it
+ * on its next poll. The API's refusals pass through: `request_used`,
+ * `grant_sent` (the approval already went out: stop the connection instead),
+ * `request_expired`, `unknown_request`.
+ */
+export async function denyConnectionRequest(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly requestId: string;
+}): Promise<{ readonly state: 'denied'; readonly redirectUrl: string | null }> {
+  if (!connectionKey(config.requestId)) throw new ConnectError('invalid_connection_request');
+  const value = await call(config.identity, 'POST', `/connections/requests/${config.requestId}/deny`, {}, false, config.signal);
+  if (!record(value) || value.state !== 'denied') malformed();
+  const redirectUrl = value.redirectUrl === undefined || value.redirectUrl === null ? null : codeDoorDone(value.redirectUrl, 'denied');
+  return Object.freeze({ state: 'denied' as const, redirectUrl });
 }
 
 /** List the owner's agent connections. */
@@ -1194,15 +1265,18 @@ const sameEnd = (a: string | null, b: string | null) =>
  * Approve an agent's spending permission with the owner's passkey, at the
  * limits the owner chose (the request's starting figures when `terms` is
  * left out). Resolves with the new connection and the address to return the
- * person to, which must be on the host the reviewed request named.
+ * person to, which must be on the host the reviewed request named. A request
+ * started from a typed code has no host: its address is the site's closing
+ * screen, and `redirectUrl` is `null` when the API sends none.
  */
 export async function grantConnection(config: AccountOperationConfig & {
   readonly request: Pick<AccountConnectionReview, 'requestId' | 'client' | 'limits'>;
   readonly terms?: AccountConnectionTerms;
-}): Promise<AccountFlowResult & { readonly connectionId: string; readonly redirectUrl: string }> {
+}): Promise<AccountFlowResult & { readonly connectionId: string; readonly redirectUrl: string | null }> {
   const { request } = config;
-  if (!record(request) || !connectionKey(request.requestId) || !record(request.client) || !hostName(request.client.host) ||
-      !record(request.limits)) {
+  const fromCode = record(request) && record(request.client) && request.client.door === 'code';
+  if (!record(request) || !connectionKey(request.requestId) || !record(request.client) ||
+      !(fromCode ? request.client.host === null : hostName(request.client.host)) || !record(request.limits)) {
     throw new ConnectError('invalid_connection_request');
   }
   const mint = request.limits.perPayment.mint;
@@ -1232,11 +1306,16 @@ export async function grantConnection(config: AccountOperationConfig & {
     });
   const connectionId = result.outcome.connectionId;
   const redirectUrl = result.outcome.redirectUrl;
-  if (!connectionKey(connectionId) || (promised !== null && connectionId !== promised) || !text(redirectUrl, 2048)) malformed();
+  if (!connectionKey(connectionId) || (promised !== null && connectionId !== promised)) malformed();
+  // Only a request the owner reviewed as code-started may end without an address, or on the site's closing screen.
+  if (fromCode) {
+    return Object.freeze({ ...result, connectionId, redirectUrl: redirectUrl === undefined ? null : codeDoorDone(redirectUrl, 'connected') });
+  }
+  if (!text(redirectUrl, 2048)) malformed();
   let target: URL;
   try { target = new URL(redirectUrl); } catch { throw new ConnectError('connection_redirect_refused'); }
   // The agent's code goes only back to the host the owner reviewed.
-  if (target.protocol !== 'https:' || target.host.toLowerCase() !== request.client.host.toLowerCase()) {
+  if (target.protocol !== 'https:' || target.host.toLowerCase() !== (request.client.host as string).toLowerCase()) {
     throw new ConnectError('connection_redirect_refused');
   }
   return Object.freeze({ ...result, connectionId, redirectUrl: target.toString() });

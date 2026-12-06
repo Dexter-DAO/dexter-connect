@@ -6,7 +6,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import {
-  AccountOperationUnsettledError, getConnection, getConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, tokenLabel, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
+  AccountOperationUnsettledError, getConnection, getConnectionRequest, denyConnectionRequest, grantConnection, connectionClientLabel, getConnectionApproval, approveConnectionPayment, declineConnectionPayment, listTabs, closeTab, tokenLabel, listConnections, revokeConnection, formatAccountAmount, getAccount, getAccountBalances, getAccountOperation, getAccountOverview,
   openAccount, parseAccountAmount, sendFromAccount, stopAllConnections, setOwnerName, listActivity, getPortfolioHistory, type AccountStepView,
 } from './accountOperations';
 import { signOutAccountIdentity } from './accountIdentity';
@@ -427,7 +427,7 @@ describe('agent connections', () => {
     ({ kind: 'total' as const, total: usdc(amount), remaining: remaining ? usdc(remaining) : null });
   const limits = { perPayment: usdc('50000000'), budget: total('500000000'), endsAt: null };
   const review = {
-    requestId: 'req_1', client: { host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' as const },
+    requestId: 'req_1', client: { door: 'browser' as const, host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' as const },
     scope: 'account.payments', limits, payee: { name: 'Test seller', address: WALLET }, expiresAt: '2026-12-02T20:00:00Z',
   };
   const grantStep = (extra: Record<string, unknown> = {}) => prepared('grant-permission', {
@@ -439,7 +439,7 @@ describe('agent connections', () => {
     const read = await getConnectionRequest({ identity, requestId: 'req_1' });
     expect(read.limits).toMatchObject({ endsAt: null });
     expect(read.limits.perPayment.amount).toBe('50000000');
-    expect(read.client).toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
+    expect(read.client).toEqual({ door: 'browser', host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
     expect(connectionClientLabel(read.client)).toBe('ChatGPT');
     expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/connections/requests/req_1');
     await expect(getConnectionRequest({ identity, requestId: '../me' })).rejects.toMatchObject({ code: 'invalid_connection_request' });
@@ -489,7 +489,7 @@ describe('agent connections', () => {
       const code = { ...registered, clientKind: 'dcr', redirectUri: null, registeredClientName: null };
       replies.push(json({ ...review, client: { ...unverified, registered: code } }));
       const read = await getConnectionRequest({ identity, requestId: 'req_1' });
-      expect(read.client).toEqual({ host: 'agent.example', verified: false, name: null, kind: 'other', registered: code });
+      expect(read.client).toEqual({ door: 'browser', host: 'agent.example', verified: false, name: null, kind: 'other', registered: code });
     });
 
     it.each([
@@ -505,9 +505,9 @@ describe('agent connections', () => {
     ])('drops %s without failing the read, and leaves verified, name and kind as they were', async (_label, bad) => {
       replies.push(json({ ...review, client: { ...unverified, registered: bad } }), json({ ...review, client: { ...review.client, registered: bad } }));
       expect((await getConnectionRequest({ identity, requestId: 'req_1' })).client)
-        .toEqual({ host: 'agent.example', verified: false, name: null, kind: 'other' });
+        .toEqual({ door: 'browser', host: 'agent.example', verified: false, name: null, kind: 'other' });
       expect((await getConnectionRequest({ identity, requestId: 'req_1' })).client)
-        .toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
+        .toEqual({ door: 'browser', host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt' });
     });
 
     it('carries it on the connections list and on a single connection read', async () => {
@@ -518,14 +518,86 @@ describe('agent connections', () => {
       expect(listed[0].client.registered).toEqual(registered);
       expect(listed[1].client).not.toHaveProperty('registered');
       expect((await getConnection({ identity, connectionId: 'conn_1' })).client)
-        .toEqual({ host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt', registered });
+        .toEqual({ door: 'browser', host: 'chatgpt.com', verified: true, name: 'ChatGPT', kind: 'chatgpt', registered });
+    });
+  });
+
+  describe('a request started from a typed code', () => {
+    const codeClient = { door: 'code', host: null, verified: false, name: 'OpenDexter CLI', userCode: 'K7Q2-9F3M',
+      registered: { clientId: 'opendexter-cli', clientKind: 'static', redirectUri: null, registeredClientName: null } };
+    const codeReview = { ...review, door: 'code', client: codeClient };
+    const confirmed = (extra: Record<string, unknown> = {}) => json({
+      operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1', ...extra,
+    });
+
+    it('reads it with no host, never verified, named only by the registered program, with the typed code', async () => {
+      replies.push(json(codeReview));
+      const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+      expect(read.door).toBe('code');
+      expect(read.client).toEqual({ ...codeClient, kind: 'other' });
+      expect(connectionClientLabel(read.client)).toBe('OpenDexter CLI');
+      replies.push(json({ ...codeReview, client: { ...codeClient, name: null } }));
+      expect(connectionClientLabel((await getConnectionRequest({ identity, requestId: 'req_1' })).client)).toBe('an unrecognized app');
+    });
+
+    it.each([
+      ['a host', { ...codeReview, client: { ...codeClient, host: 'claude.ai' } }],
+      ['a verified mark', { ...codeReview, client: { ...codeClient, verified: true } }],
+      ['no typed code', { ...codeReview, client: { ...codeClient, userCode: undefined } }],
+      ['a malformed typed code', { ...codeReview, client: { ...codeClient, userCode: 'k7q2 9f3m' } }],
+      ['doors that disagree', { ...codeReview, door: 'browser' }],
+      ['a browser door with no host', { ...review, door: 'browser', client: { ...review.client, host: null } }],
+    ])('refuses one with %s', async (_label, answer) => {
+      replies.push(json(answer));
+      await expect(getConnectionRequest({ identity, requestId: 'req_1' })).rejects.toMatchObject({ code: 'account_response_malformed' });
+    });
+
+    it('grants with no redirect and returns redirectUrl null, or the site\'s closing screen when the API sends it', async () => {
+      replies.push(json(codeReview));
+      const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+      replies.push(json(grantStep()), confirmed());
+      expect(await grantConnection({ identity, request: read })).toMatchObject({ signatures: ['sigG'], connectionId: 'conn_1', redirectUrl: null });
+      replies.push(json(grantStep()), confirmed({ redirectUrl: 'https://dexter.cash/account/connect/done?result=connected' }));
+      expect((await grantConnection({ identity, request: read })).redirectUrl).toBe('https://dexter.cash/account/connect/done?result=connected');
+    });
+
+    it('still throws malformed for a browser request with no redirect, and refuses any other address for either door', async () => {
+      replies.push(json(grantStep()), confirmed());
+      await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      replies.push(json(codeReview));
+      const read = await getConnectionRequest({ identity, requestId: 'req_1' });
+      for (const redirectUrl of ['https://evil.example/account/connect/done?result=connected', 'https://dexter.cash/account/connect/done?result=denied',
+        'https://dexter.cash/elsewhere?result=connected']) {
+        replies.push(json(grantStep()), confirmed({ redirectUrl }));
+        await expect(grantConnection({ identity, request: read })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
+      }
+      replies.push(json(grantStep()), confirmed({ redirectUrl: 'https://evil.example/callback?code=abc' }));
+      await expect(grantConnection({ identity, request: review })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
+    });
+
+    it('lists a code-started connection beside browser ones', async () => {
+      const connection = { connectionId: 'conn_1', client: codeClient, limits, state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
+      replies.push(json({ connections: [connection, { ...connection, connectionId: 'conn_2', client: { ...review.client, door: 'browser' } }] }));
+      const listed = await listConnections({ identity });
+      expect(listed.map(entry => entry.client.door)).toEqual(['code', 'browser']);
+    });
+
+    it('says no to a request, going to the site\'s closing screen', async () => {
+      replies.push(json({ state: 'denied', redirectUrl: 'https://dexter.cash/account/connect/done?result=denied' }));
+      expect(await denyConnectionRequest({ identity, requestId: 'req_1' })).toEqual({ state: 'denied', redirectUrl: 'https://dexter.cash/account/connect/done?result=denied' });
+      expect(calls[0]).toMatchObject({ method: 'POST', url: 'https://api.dexter.cash/api/account/v1/connections/requests/req_1/deny' });
+      replies.push(json({ error: 'grant_sent', message: 'The approval already went out.' }, 409));
+      await expect(denyConnectionRequest({ identity, requestId: 'req_1' })).rejects.toMatchObject({ code: 'grant_sent' });
+      replies.push(json({ state: 'denied', redirectUrl: 'https://evil.example/done?result=denied' }));
+      await expect(denyConnectionRequest({ identity, requestId: 'req_1' })).rejects.toMatchObject({ code: 'connection_redirect_refused' });
+      await expect(denyConnectionRequest({ identity, requestId: '../me' })).rejects.toMatchObject({ code: 'invalid_connection_request' });
     });
   });
 
   it('never shows a name for a host Dexter has not verified', async () => {
     replies.push(json({ ...review, client: { host: 'ChatGPT.Example', verified: false, name: 'ChatGPT', kind: 'chatgpt' } }));
     const read = await getConnectionRequest({ identity, requestId: 'req_1' });
-    expect(read.client).toEqual({ host: 'chatgpt.example', verified: false, name: null, kind: 'other' });
+    expect(read.client).toEqual({ door: 'browser', host: 'chatgpt.example', verified: false, name: null, kind: 'other' });
     expect(connectionClientLabel(read.client)).toBe('chatgpt.example');
   });
 
