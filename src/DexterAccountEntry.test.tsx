@@ -165,7 +165,7 @@ describe('DexterAccountEntry', () => {
     await click(button('Create my Account'));
     await submitName();
     expect(heading()!.textContent).toBe('Welcome to Dexter');
-    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your account.');
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Sign in with the passkey you created to finish setting up your Account.');
     expect(button('Create my Account').disabled).toBe(true);
     expect(button('Sign in').disabled).toBe(false);
   });
@@ -237,7 +237,7 @@ describe('DexterAccountEntry', () => {
       view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
       await click(button('Sign in'));
       await flush();
-      expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your account could not be verified. Try the passkey again.');
+      expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your Account could not be verified. Try the passkey again.');
       await view.unmount(); view = undefined;
     }
   });
@@ -247,7 +247,7 @@ describe('DexterAccountEntry', () => {
     view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
     await click(button('Create my Account'));
     await submitName();
-    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your account could not be verified. Try the passkey again.');
+    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe('Your Account could not be verified. Try the passkey again.');
   });
 
   it('says when the passkey prompt closed', async () => {

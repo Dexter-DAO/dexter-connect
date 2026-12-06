@@ -246,7 +246,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
         </header> : <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>
           {headerWallet && links.money ? <LinkComponent href={links.money.href} onClick={close} title="Open account">{title}</LinkComponent> : title}
         </h3>
-          {(checking || email) && <p>{checking ? 'Opening your account...' : email}</p>}
+          {(checking || email) && <p>{checking ? 'Opening your Account...' : email}</p>}
           {headerWallet?.receiveAddress && <ReceiveAddressCopy
             key={`${headerWallet.userHandle}:${headerWallet.vaultPda}:${headerWallet.receiveAddress}`}
             address={headerWallet.receiveAddress}
@@ -270,7 +270,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
                 onError={credentialEntry ? err => {
                   if (err.code !== 'account_identity_request_uncertain' && err.code !== 'credential_exists') return;
                   setCredentialNeedsSignIn(true); setCreateOpen(false);
-                  setError('Sign in with the passkey you created to finish setting up your account.');
+                  setError('Sign in with the passkey you created to finish setting up your Account.');
                 } : undefined}
                 onCreated={(result) => { setCreatedHandle(result.handle); setCreateOpen(false); }}/>
             </div>
@@ -296,7 +296,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
             {showSummary && <div key={`${dexter.activeWallet?.userHandle ?? 'account'}:${accountIdentity?.credential.userHandle ?? ''}`}>
               {renderSummary ? renderSummary(close) : <DefaultSummary accountIdentity={accountIdentity} navigation={links} LinkComponent={LinkComponent} onNavigate={close} styleNonce={styleNonce}/>}
             </div>}
-            {(canOpenWallet || permissions.accountContentVisible) && <nav className="dx-account-destinations" aria-label="Your account">
+            {(canOpenWallet || permissions.accountContentVisible) && <nav className="dx-account-destinations" aria-label="Your Account">
               {canOpenWallet && (['activity', 'agents'] as const).map(key => {
                 const item = links[key];
                 return item && <LinkComponent key={key} href={item.href} onClick={close}><AccountIcon kind={key}/><span>{item.label ?? (key === 'activity' ? 'Activity' : 'Apps and agents')}</span></LinkComponent>;

@@ -30,9 +30,9 @@ export interface DexterAccountEntryProps {
   styleNonce?: string;
 }
 
-const ERROR_RETRY = 'Your account could not be verified. Try the passkey again.';
+const ERROR_RETRY = 'Your Account could not be verified. Try the passkey again.';
 const ERROR_CLOSED = 'The passkey prompt closed. You can try again.';
-const ERROR_SIGN_IN = 'Sign in with the passkey you created to finish setting up your account.';
+const ERROR_SIGN_IN = 'Sign in with the passkey you created to finish setting up your Account.';
 /**
  * Sign in with a passkey that isn't a Dexter Account's, such as an older dexter.cash sign-in.
  * Placeholder wording until it is chosen.
