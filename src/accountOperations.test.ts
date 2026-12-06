@@ -878,8 +878,11 @@ describe('tabs', () => {
   });
 
   it('refuses to prompt for closing a different Tab', async () => {
-    replies.push(json(prepared('close-tab', { details: { tabId: TAB.replace(/a$/, 'c') } })));
+    replies.push(json(prepared('close-tab', { details: { tabId: TAB.replace(/a$/, 'c'), closeAt: '2026-11-30T22:20:00.000Z' } })));
     await expect(closeTab({ identity, tabId: TAB })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+    // A close step that doesn't say until when the store can bill is refused: connect never works it out.
+    replies.push(json(prepared('close-tab', { details: { tabId: TAB } })));
+    await expect(closeTab({ identity, tabId: TAB })).rejects.toMatchObject({ code: 'account_response_malformed' });
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
     await expect(closeTab({ identity, tabId: '../me' })).rejects.toMatchObject({ code: 'invalid_tab' });
   });
