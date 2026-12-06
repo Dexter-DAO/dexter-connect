@@ -308,8 +308,15 @@ export interface AccountOperationState {
   readonly next: string | null;
   /** A connection's id, state or redirect, when the operation's answer carries them. */
   readonly outcome: Readonly<Record<string, string>>;
-  /** Stopping all agents: the connections this step revoked on chain. Present only when the answer carries them. */
-  readonly revoked?: readonly string[];
+  /** Stopping all agents: every permission this step revoked on chain, by kind. Present only when the answer carries them. */
+  readonly revoked?: readonly AccountRevokedPermission[];
+}
+
+/** One permission a Stop all step revoked on chain. */
+export interface AccountRevokedPermission {
+  readonly kind: 'connection' | 'repayment' | 'tab';
+  /** The connection's id, the repayment grant's id, or the Tab's address. */
+  readonly id: string;
 }
 
 /**
@@ -686,17 +693,26 @@ async function complete(config: AccountOperationConfig, route: FlowRoute, body: 
  */
 type Confirmed = {
   signature: string | null; next: string | null; outcome: Readonly<Record<string, string>>;
-  /** Stopping all agents: the connections this step revoked. */
-  revoked?: readonly string[];
+  /** Stopping all agents: the permissions this step revoked, by kind. */
+  revoked?: readonly AccountRevokedPermission[];
 };
 
-/** A stop-all answer's `revoked` list; `undefined` when the answer has none. */
-function revokedFrom(value: Record<string, unknown>): readonly string[] | undefined {
+/**
+ * A stop-all answer's `revoked` list, `[{ kind, id }]`; `undefined` when the
+ * answer has none. An API from before the list form sends connection ids
+ * alone, read as connections.
+ */
+function revokedFrom(value: Record<string, unknown>): readonly AccountRevokedPermission[] | undefined {
   if (value.revoked === undefined || value.revoked === null) return undefined;
-  if (!Array.isArray(value.revoked) || !value.revoked.every(connectionKey)) malformed();
-  return Object.freeze([...value.revoked as string[]]);
+  if (!Array.isArray(value.revoked)) malformed();
+  return Object.freeze(value.revoked.map((entry: unknown): AccountRevokedPermission => {
+    if (connectionKey(entry)) return Object.freeze({ kind: 'connection', id: entry });
+    if (!record(entry) || (entry.kind !== 'connection' && entry.kind !== 'repayment' && entry.kind !== 'tab') ||
+        !(entry.kind === 'tab' ? tabKey(entry.id) : connectionKey(entry.id))) malformed();
+    return Object.freeze({ kind: entry.kind, id: entry.id as string });
+  }));
 }
-const withRevoked = (revoked: readonly string[] | undefined) => revoked === undefined ? {} : { revoked };
+const withRevoked = (revoked: readonly AccountRevokedPermission[] | undefined) => revoked === undefined ? {} : { revoked };
 
 /** The string fields a step's answer carries beyond its signature (a connection's id, state or redirect). */
 function outcomeFrom(value: Record<string, unknown>): Readonly<Record<string, string>> {
@@ -1412,14 +1428,15 @@ function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
  * prompt at all.
  *
  * `stopped` is how many connections this press stopped on Dexter's servers;
- * `revoked` lists the connections whose permissions were revoked on chain.
+ * `revoked` lists every permission revoked on chain, by kind (`connection`,
+ * `repayment` or `tab`).
  */
 export async function stopAllConnections(config: AccountOperationConfig): Promise<AccountFlowResult & {
   readonly stopped: number;
-  readonly revoked: readonly string[];
+  readonly revoked: readonly AccountRevokedPermission[];
 }> {
   const seen: { stopped: number | null } = { stopped: null };
-  const revoked: string[] = [];
+  const revoked: AccountRevokedPermission[] = [];
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/stop-all/prepare', complete: '/connections/revoke/complete' },
     {},
@@ -1430,7 +1447,11 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
     },
     {
       finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; },
-      confirmed: step => { for (const id of step.revoked ?? []) if (!revoked.includes(id)) revoked.push(id); },
+      confirmed: step => {
+        for (const entry of step.revoked ?? []) {
+          if (!revoked.some(seen => seen.kind === entry.kind && seen.id === entry.id)) revoked.push(entry);
+        }
+      },
     });
   return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked) });
 }
@@ -1542,6 +1563,8 @@ export interface AccountTabSeller {
   readonly host: string | null;
   readonly name: string | null;
   readonly address: string;
+  /** The seller's Indexter provider slug, as the API sends it, or `null` when Indexter's record and the seller disagree. */
+  readonly slug: string | null;
 }
 
 /** One of the owner's Tabs. */
@@ -1582,8 +1605,11 @@ function sellerFrom(value: unknown): AccountTabSeller {
       (value.host !== null && value.host !== undefined && !hostName(value.host)) ||
       (value.name !== null && value.name !== undefined && !text(value.name, 80))) malformed();
   return Object.freeze({ host: value.host ? (value.host as string).toLowerCase() : null,
-    name: (value.name as string | null | undefined) ?? null, address: value.address });
+    name: (value.name as string | null | undefined) ?? null, address: value.address, slug: slugFrom(value.slug) });
 }
+
+/** The Indexter provider slug, passed through untouched; anything but a string reads as `null`. */
+const slugFrom = (value: unknown): string | null => typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : null;
 
 const optionalAmount = (value: unknown) => value === null || value === undefined ? null : amountFrom(value);
 
@@ -1668,7 +1694,7 @@ export interface AccountActivityItem {
   /** For a trade, the amount that went in to the swap. */
   readonly amount: AccountAmount;
   /** Who was on the other side. `host` is a seller's host for an agent's purchase; any field may be `null`. */
-  readonly counterparty: { readonly host: string | null; readonly name: string | null; readonly address: string | null };
+  readonly counterparty: { readonly host: string | null; readonly name: string | null; readonly address: string | null; readonly slug: string | null };
   /** Set when an agent connection made it. */
   readonly connectionId: string | null;
   readonly signature: string | null;
@@ -1688,9 +1714,11 @@ export interface AccountActivityPage {
 
 function activityItemFrom(value: unknown): AccountActivityItem {
   const at = record(value) ? time(value.at) : null;
+  // The contract calls the other side `seller` on this route; the API today sends `counterparty`. Either is read.
+  const other = record(value) ? (value.counterparty ?? value.seller) : undefined;
   if (!record(value) || !text(value.id, 256) || at === null || typeof value.kind !== 'string' ||
-      (value.direction !== 'in' && value.direction !== 'out') || !record(value.counterparty)) malformed();
-  const party = value.counterparty;
+      (value.direction !== 'in' && value.direction !== 'out') || !record(other)) malformed();
+  const party = other;
   if ((party.host !== null && party.host !== undefined && !hostName(party.host)) ||
       (party.name !== null && party.name !== undefined && !text(party.name, 80)) ||
       (party.address !== null && party.address !== undefined && !address(party.address)) ||
@@ -1700,7 +1728,8 @@ function activityItemFrom(value: unknown): AccountActivityItem {
     kind: (ACTIVITY_KINDS as readonly unknown[]).includes(value.kind) ? value.kind as AccountActivityKind : 'other',
     direction: value.direction, amount: amountFrom(value.amount),
     counterparty: Object.freeze({ host: party.host ? (party.host as string).toLowerCase() : null,
-      name: (party.name as string | null | undefined) ?? null, address: (party.address as string | null | undefined) ?? null }),
+      name: (party.name as string | null | undefined) ?? null, address: (party.address as string | null | undefined) ?? null,
+      slug: slugFrom(party.slug) }),
     connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
     signature: (value.signature as string | null | undefined) ?? null,
     status: value.status === 'settled' || value.status === 'failed' ? value.status : 'pending',

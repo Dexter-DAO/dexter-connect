@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { ACCOUNT_IDENTITY_API_PATH, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
+import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -84,6 +84,7 @@ async function restore() {
     }
     accept({ profile: body.profile, credential: {
       userHandle: body.credential.userHandle, credentialId: body.credential.credentialId, publicKey: body.credential.publicKey,
+      prfEnabled: prfEnabledFrom(body.credential.prfEnabled),
     }, session: { tokenType: 'Bearer', accessToken: token,
       expiresAt: body.expiresAt, expiresIn: body.expiresAt - Math.floor(Date.now() / 1000) } });
   } catch {

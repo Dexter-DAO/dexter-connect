@@ -3,7 +3,7 @@ import { ACCOUNT_IDENTITY_SESSION_URL, authenticateAccountRequest, verifyAccount
 import { DEXTER_API_BASE } from './trust';
 import { ACCOUNT_IDENTITY_API_PATH } from './accountIdentity';
 
-const credential = { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId: 'Y3JlZGVudGlhbC1pZA', publicKey: 'A'.repeat(44) };
+const credential = { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId: 'Y3JlZGVudGlhbC1pZA', publicKey: 'A'.repeat(44), prfEnabled: true };
 const later = Math.floor(Date.now() / 1000) + 3600;
 /** What dexter-api's GET /api/connect/account-identity/session answers for a good session. */
 const good = { profile: 'account-identity-v1', credential, expiresAt: later, jti: 'ab'.repeat(16) };
@@ -21,6 +21,13 @@ describe('verifyAccountIdentitySession', () => {
     expect(url).toBe('https://api.dexter.cash/api/connect/account-identity/session');
     expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', cache: 'no-store' });
     expect((init!.headers as Record<string, string>).Authorization).toBe('Bearer token-abc');
+  });
+
+  it('passes the credential\'s prfEnabled through: true, false, or null when the creation said nothing', async () => {
+    for (const [sent, read] of [[true, true], [false, false], [null, null], [undefined, null], ['yes', null]] as const) {
+      const result = await verifyAccountIdentitySession('t', { fetch: answer({ ...good, credential: { ...credential, prfEnabled: sent } }) });
+      expect(result).toMatchObject({ isSignedIn: true, credential: { prfEnabled: read } });
+    }
   });
 
   it('accepts a session minted before session ids', async () => {

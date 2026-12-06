@@ -21,7 +21,7 @@ const challenge = bytesToBase64url(new Uint8Array(32).fill(4));
 const result = {
   profile: 'account-identity-v1',
   session: { accessToken: 'signed-identity-session', expiresAt: 2_000_000_000, expiresIn: 2_592_000, tokenType: 'Bearer' },
-  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])) },
+  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])), prfEnabled: true },
 };
 const authentication = {
   id: credentialId, rawId: credentialId, type: 'public-key' as const, clientExtensionResults: {},
@@ -54,6 +54,18 @@ beforeEach(() => {
   vi.mocked(openCeremonyPopup).mockResolvedValue(result);
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('prfEnabled on the sign-in and enrolment answers', () => {
+  it.each([
+    ['true', true, true], ['false', false, false], ['null', null, null], ['absent', undefined, null], ['a string', 'yes', null],
+  ])('passes %s through as the credential\'s prfEnabled', async (_label, sent, read) => {
+    const credential = { ...result.credential, prfEnabled: sent };
+    setupFetch(loginChallenge, { ...result, credential });
+    expect((await signInAccountIdentity()).credential.prfEnabled).toBe(read);
+    setupFetch(enrollChallenge, { ...result, credential });
+    expect((await enrollAccountIdentity()).credential.prfEnabled).toBe(read);
+  });
+});
 
 describe('new Account credential identity', () => {
   it('signs in without Vault fields or writes to a wallet/session store', async () => {

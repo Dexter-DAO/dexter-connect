@@ -283,7 +283,8 @@ export type AccountSessionCheck =
       isSignedIn: true;
       /** The Account's principal: the passkey's 16-byte user handle, base64url. Stable across sign-ins. */
       principal: string;
-      credential: { userHandle: string; credentialId: string; publicKey: string };
+      /** `prfEnabled`: whether the passkey's creation reported PRF enabled; `null` when it said nothing. */
+      credential: { userHandle: string; credentialId: string; publicKey: string; prfEnabled: boolean | null };
       /** Unix seconds. */
       expiresAt: number;
       /** This session's own id, for matching a sign-out. Null on sessions minted before it existed. */
@@ -342,7 +343,8 @@ export async function verifyAccountIdentitySession(
   return {
     isSignedIn: true,
     principal: userHandle,
-    credential: { userHandle, credentialId, publicKey },
+    credential: { userHandle, credentialId, publicKey,
+      prfEnabled: body.credential.prfEnabled === true || body.credential.prfEnabled === false ? body.credential.prfEnabled : null },
     expiresAt,
     sessionId: typeof jti === 'string' ? jti : null,
   };

@@ -138,6 +138,8 @@ export type {
   AccountPortfolioPoint,
   AccountPortfolioPointHolding,
   AccountStopAllDetails,
+  AccountStopAllPermission,
+  AccountRevokedPermission,
   AccountActivityKind,
   AccountActivityItem,
   AccountActivityPage,

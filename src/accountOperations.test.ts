@@ -729,7 +729,8 @@ describe('agent connections', () => {
       const result = await stopAllConnections({ identity, onStep: view => {
         if (view.phase === 'ready' || view.phase === 'passkey') shown.push(`${view.stepsRemaining}:${view.stopAll?.connections.map(c => c.client?.name ?? c.connectionId).join(',')}`);
       } });
-      expect(result).toMatchObject({ signatures: ['sigA', 'sigB'], stopped: 5, revoked: ['conn_1', 'conn_2', 'conn_3', 'conn_4', 'conn_9'] });
+      // An API from before the list form sends ids alone: they read as connections.
+      expect(result).toMatchObject({ signatures: ['sigA', 'sigB'], stopped: 5, revoked: [{ kind: 'connection', id: 'conn_1' }, { kind: 'connection', id: 'conn_2' }, { kind: 'connection', id: 'conn_3' }, { kind: 'connection', id: 'conn_4' }, { kind: 'connection', id: 'conn_9' }] });
       expect(shown).toEqual(['2:Claude,Claude,Claude,Claude', '1:conn_9']);
       expect(calls.map(entry => entry.url.split('/v1')[1])).toEqual([
         '/connections/stop-all/prepare', '/connections/revoke/complete', '/connections/stop-all/prepare', '/connections/revoke/complete',
@@ -759,7 +760,7 @@ describe('agent connections', () => {
       replies.push(
         json(prepared('revoke-permissions', { stepsRemaining: 1, details: { permissions, stopped: 19 } })),
         json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigAll', next: null,
-          revoked: permissions.map(entry => entry.id) }),
+          revoked: permissions.map(entry => ({ kind: entry.kind, id: entry.id })) }),
       );
       let view: AccountStepView | undefined;
       const result = await stopAllConnections({ identity, onStep: step => { if (step.phase === 'passkey') view = step; } });
@@ -770,6 +771,7 @@ describe('agent connections', () => {
       expect(view?.stopAll?.connections).toHaveLength(19);
       expect(result).toMatchObject({ signatures: ['sigAll'], stopped: 19 });
       expect(result.revoked).toHaveLength(56);
+      expect(result.revoked.slice(0, 3)).toEqual(permissions.slice(0, 3).map(entry => ({ kind: entry.kind, id: entry.id })));
     });
 
     it('refuses a one-list step naming a permission it does not know, or one twice, before the prompt', async () => {
@@ -787,7 +789,7 @@ describe('agent connections', () => {
       replies.push(json(stopStep(['conn_1'], 1, 1)), new TypeError('network'), new TypeError('network'),
         json({ operationId: 'op_revoke-permissions', flow: 'connection', step: 'revoke-permission', status: 'confirmed', signature: 'sigA',
           next: null, connectionId: 'conn_1', state: 'revoked', revoked: ['conn_1'] }));
-      expect(await stopAllConnections({ identity })).toMatchObject({ signatures: ['sigA'], stopped: 1, revoked: ['conn_1'] });
+      expect(await stopAllConnections({ identity })).toMatchObject({ signatures: ['sigA'], stopped: 1, revoked: [{ kind: 'connection', id: 'conn_1' }] });
     });
   });
 
@@ -846,9 +848,12 @@ describe('tabs', () => {
     replies.push(json([open, { ...open, tabId: TAB.replace(/a$/, 'b'), state: 'closing', actions: { canClose: true },
       close: { requestedAt: '2026-11-30T22:00:00.000Z', closeAt: '2026-11-30T22:20:00.000Z', billedAtRequest: usdc('1250000') } }]));
     const tabs = await listTabs({ identity });
-    expect(tabs[0]).toMatchObject({ state: 'open', canClose: true, seller: { host: 'api.example-seller.com' } });
+    expect(tabs[0]).toMatchObject({ state: 'open', canClose: true, seller: { host: 'api.example-seller.com', slug: null } });
     expect(tabs[1]).toMatchObject({ state: 'closing', canClose: false, close: { closeAt: '2026-11-30T22:20:00.000Z' } });
     expect(calls[0].url).toBe('https://api.dexter.cash/api/account/v1/tabs');
+    // The seller's Indexter slug passes through untouched (the contract's { tabs: [...] } answer).
+    replies.push(json({ tabs: [{ ...open, seller: { ...seller, slug: 'example-seller' } }] }));
+    expect((await listTabs({ identity }))[0].seller).toEqual({ host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: 'example-seller' });
     replies.push(json([{ ...open, state: 'closing', close: null }]));
     await expect(listTabs({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
   });
@@ -944,12 +949,21 @@ describe('activity', () => {
       id: 'tx:2gnkmWXXvJ5iqizCGVQxXWT4vr4k7yEUg9CNom4kMmHTCAq1gr99sh9XQCpXrzVrRy7h4UURVxp2xysg6sxdmttT:0',
       at: '2025-12-01T11:54:44.000Z', kind: 'agent_payment', direction: 'out',
       amount: { amount: '10000', mint: 'AB3FQHskSYuWVw4M9EpGdxNzrAjBNiYGpbH4CVzLFene', decimals: 6, symbol: 'USDC', name: null, verified: false },
-      counterparty: { host: 'api.weather-seller.example', name: null, address: 'FR5pWwinRBn35GNhg7bsvw8Q13kRept2pm561DwZCQzT' },
+      counterparty: { host: 'api.weather-seller.example', name: null, address: 'FR5pWwinRBn35GNhg7bsvw8Q13kRept2pm561DwZCQzT', slug: null },
       connectionId: 'link-token-activity-0001',
       signature: '2gnkmWXXvJ5iqizCGVQxXWT4vr4k7yEUg9CNom4kMmHTCAq1gr99sh9XQCpXrzVrRy7h4UURVxp2xysg6sxdmttT', status: 'settled',
     });
-    expect(page.items[4].counterparty).toEqual({ host: null, name: 'Dexter', address: null });
+    expect(page.items[4].counterparty).toEqual({ host: null, name: 'Dexter', address: null, slug: null });
     expect(page.items[6].direction).toBe('in');
+  });
+
+  it('reads the other side under the contract\'s name `seller` too, with its slug', async () => {
+    replies.push(json({ items: [{ id: 'a1', at: '2026-12-06T07:00:00Z', kind: 'tab_payment', direction: 'out',
+      amount: { amount: '10000', mint: MINT, decimals: 6, symbol: 'USDC' },
+      seller: { host: 'books.example', name: 'Bookstore', address: WALLET, slug: 'bookstore' }, connectionId: null, signature: null, status: 'settled' }],
+      next: null }));
+    const page = await listActivity({ identity });
+    expect(page.items[0].counterparty).toEqual({ host: 'books.example', name: 'Bookstore', address: WALLET, slug: 'bookstore' });
   });
 
   it('reads pending and failed agent payments', async () => {

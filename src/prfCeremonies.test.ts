@@ -31,7 +31,7 @@ const challenge = b64u(new Uint8Array(32).fill(4));
 const identityResult = {
   profile: 'account-identity-v1',
   session: { accessToken: 'signed-identity-session', expiresAt: 2_000_000_000, expiresIn: 2_592_000, tokenType: 'Bearer' },
-  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])) },
+  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])), prfEnabled: true },
 };
 const identity = identityResult as AccountIdentityResult;
 const loginOptions = (extensions?: unknown) => ({

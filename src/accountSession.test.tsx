@@ -30,6 +30,21 @@ beforeEach(() => { sessionStorage.clear(); localStorage.clear(); resetAccountSes
 afterEach(async () => { await view?.unmount(); view = undefined; vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe('useDexterAccountSession', () => {
+  it('carries the session answer\'s prfEnabled: true, false, or null when the creation said nothing', async () => {
+    for (const [sent, read] of [[true, true], [false, false], [undefined, null]] as const) {
+      resetAccountSessionForTests();
+      sessionStorage.setItem(KEY, 'only-for-dexter');
+      const item = identity();
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        profile: item.profile, credential: { ...item.credential, prfEnabled: sent }, expiresAt: item.session.expiresAt,
+      }))));
+      view = await render(<Probe/>);
+      await flush(); await flush(); await flush();
+      expect(latest.identity?.credential.prfEnabled).toBe(read);
+      await view.unmount(); view = undefined;
+    }
+  });
+
   it('restores a saved token only after Dexter\'s fixed session endpoint confirms it', async () => {
     sessionStorage.setItem(KEY, 'only-for-dexter');
     const item = identity();

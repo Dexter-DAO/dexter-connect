@@ -30,6 +30,18 @@ export interface AccountIdentityCredential {
   readonly credentialId: string;
   /** Standard base64, 33-byte compressed P-256 public key. */
   readonly publicKey: string;
+  /**
+   * Whether the passkey's creation reported the PRF extension enabled, as
+   * Dexter stored it: `true`, `false`, or `null` when the creation said
+   * nothing. Seal only when it is `true`. connect sets it on every sign-in,
+   * enrolment and session read.
+   */
+  readonly prfEnabled?: boolean | null;
+}
+
+/** The API's `prfEnabled`, untouched: `true`, `false`, or `null` for anything else (the creation said nothing). */
+export function prfEnabledFrom(value: unknown): boolean | null {
+  return value === true || value === false ? value : null;
 }
 
 export interface AccountIdentityResult {
@@ -126,6 +138,7 @@ function normalizeResult(value: unknown): AccountIdentityResult {
     profile: 'account-identity-v1', session: normalizeSession(value.session),
     credential: Object.freeze({
       userHandle: credential.userHandle, credentialId: credential.credentialId, publicKey: credential.publicKey,
+      prfEnabled: prfEnabledFrom(credential.prfEnabled),
     }),
   });
 }
