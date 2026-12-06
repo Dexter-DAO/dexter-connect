@@ -48,14 +48,17 @@ export interface DexterPrfRequest {
 
 /**
  * A passkey's PRF output, held in memory. `first` and `second` return the
- * held bytes (the same array each time); `wipe()` zeroes them. The holder has
- * no serialisable fields: `JSON.stringify` drops it, its string form is the
- * fixed word `DexterPrfOutput`, and a structured clone (`postMessage`,
+ * held bytes (the same array each time); `wipe()` zeroes them, and after it
+ * every getter throws `prf_output_wiped`. Wipe it as soon as the key is
+ * derived, on a throw too. The holder has no serialisable fields:
+ * `JSON.stringify` drops it, its string form is the fixed word
+ * `DexterPrfOutput`, and a structured clone (`postMessage`,
  * `structuredClone`, IndexedDB) copies none of its bytes.
  */
 export class DexterPrfOutput {
   readonly #first: Uint8Array;
   readonly #second: Uint8Array | null;
+  #wiped = false;
 
   constructor(first: Uint8Array, second?: Uint8Array | null) {
     if (!(first instanceof Uint8Array) || first.length === 0 ||
@@ -66,16 +69,24 @@ export class DexterPrfOutput {
     this.#second = second ? new Uint8Array(second) : null;
   }
 
-  /** The output for `inputs.first` (or the server's `eval.first`). */
-  get first(): Uint8Array { return this.#first; }
+  /** The output for `inputs.first`. Throws `prf_output_wiped` after `wipe()`. */
+  get first(): Uint8Array { this.#live(); return this.#first; }
 
-  /** The output for the second input, or `null` when only one was given. */
-  get second(): Uint8Array | null { return this.#second; }
+  /** The output for `inputs.second`, or `null` when only one was given. Throws `prf_output_wiped` after `wipe()`. */
+  get second(): Uint8Array | null { this.#live(); return this.#second; }
 
-  /** Zero the held bytes, including arrays already read from `first` / `second`. */
+  /** Whether `wipe()` has run. */
+  get wiped(): boolean { return this.#wiped; }
+
+  /** Zero the held bytes, including arrays already read from `first` / `second`. Safe to call more than once. */
   wipe(): void {
     this.#first.fill(0);
     this.#second?.fill(0);
+    this.#wiped = true;
+  }
+
+  #live(): void {
+    if (this.#wiped) throw new ConnectError('prf_output_wiped', 'This PRF output was wiped');
   }
 
   toJSON(): undefined { return undefined; }

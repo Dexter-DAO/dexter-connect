@@ -40,6 +40,35 @@ describe('DexterPrfOutput', () => {
     const read = output.first;
     output.wipe();
     expect(read.every(b => b === 0)).toBe(true);
+    expect(() => output.first).toThrow(expect.objectContaining({ code: 'prf_output_wiped' }));
+  });
+
+  it('wipe() zeroes the bytes, can run again, and every getter throws afterwards', () => {
+    const output = new DexterPrfOutput(OUT1, OUT2);
+    const first = output.first;
+    const second = output.second!;
+    expect(output.wiped).toBe(false);
+    output.wipe();
+    expect(output.wiped).toBe(true);
+    expect(first.every(b => b === 0) && second.every(b => b === 0)).toBe(true);
+    expect(() => output.first).toThrow(expect.objectContaining({ code: 'prf_output_wiped' }));
+    expect(() => output.second).toThrow(expect.objectContaining({ code: 'prf_output_wiped' }));
+    expect(() => output.wipe()).not.toThrow();
+    expect(() => output.first).toThrow(expect.objectContaining({ code: 'prf_output_wiped' }));
+    // Still nothing to serialise after a wipe.
+    expect(JSON.stringify({ output })).toBe('{}');
+    expect(`${output}`).toBe('DexterPrfOutput');
+  });
+
+  it('can be wiped in a finally, the way the sealing code uses it', async () => {
+    const output = new DexterPrfOutput(OUT1);
+    const read = output.first;
+    await expect((async () => {
+      try { throw new Error('the wrap failed'); }
+      finally { output.wipe(); }
+    })()).rejects.toThrow('the wrap failed');
+    expect(read.every(b => b === 0)).toBe(true);
+    expect(() => output.first).toThrow(expect.objectContaining({ code: 'prf_output_wiped' }));
   });
 
   it('refuses empty or non-byte output', () => {
