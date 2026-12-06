@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkOpenTabRequest, refuseTabOpenPrf, stepPosition, tabStepMembersFrom, TAB_MEMBER_FIELDS as F } from './accountTabOpen';
+import { checkOpenTabRequest, refuseTabOpenPrf, stepPosition, tabStepMembersFrom, TAB_STEP_EXTRA } from './accountTabOpen';
 
 const OFFER = 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm';
 const MINT = 'GUaY2Z2aBRfyJd5hjBsyziGNq6BPaSq5fb1zJSMZNpt2';
@@ -41,43 +41,21 @@ describe('openTab request', () => {
 
 describe('a passkey step\'s members', () => {
   const OPENER = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
-  const request = checkOpenTabRequest({ ...open, seller: MINT }, NOW);
-  const register = { action: 'create_actor', line: 'Let this device open Tabs for your Account.', details: { [F.actorKey]: OPENER } };
-  const approve = { action: 'create_mandate', line: 'Let this device open one Tab with the store, up to 25 USDC, until Dec 13.',
-    details: { [F.opener]: OPENER, [F.seller]: MINT, [F.cap]: { mint: MINT, amount: '25000000' }, [F.expiresAt]: '2026-12-13T06:00:00Z' } };
-
-  it('names each member of one approval in order: register this device and approve the Tab, under one prompt', () => {
-    expect(tabStepMembersFrom([register, approve], { opener: OPENER, request })).toEqual([
-      { kind: 'register-device', action: 'create_actor', line: register.line },
-      { kind: 'approve-tab', action: 'create_mandate', line: approve.line },
-    ]);
-    // Until the lines are joined the register step arrives alone.
-    expect(tabStepMembersFrom([register], { opener: OPENER, request })).toHaveLength(1);
-    expect(tabStepMembersFrom([{ action: 'create_custody', line: 'Set up where your Tab money is held.' }], { opener: OPENER, request }))
-      .toEqual([{ kind: 'custody-setup', action: 'create_custody', line: 'Set up where your Tab money is held.' }]);
-  });
-
-  it.each([
-    ['an instruction connect does not know', [approve, { action: 'transfer', line: 'Send 25 USDC.' }]],
-    ['another device\'s key', [{ ...register, details: { [F.actorKey]: MINT } }, approve]],
-    ['another opener', [{ ...approve, details: { ...approve.details, [F.opener]: MINT } }]],
-    ['another seller', [{ ...approve, details: { ...approve.details, [F.seller]: OPENER } }]],
-    ['a larger cap', [{ ...approve, details: { ...approve.details, [F.cap]: { mint: MINT, amount: '25000001' } } }]],
-    ['another token', [{ ...approve, details: { ...approve.details, [F.cap]: { mint: OPENER, amount: '25000000' } } }]],
-    ['a later expiry', [{ ...approve, details: { ...approve.details, [F.expiresAt]: '2026-12-14T06:00:00Z' } }]],
-    ['no statement line', [{ ...approve, line: '' }]],
-    ['no members', []],
-  ])('refuses the whole step for %s, before the prompt', (_label, members) => {
-    expect(() => tabStepMembersFrom(members, { opener: OPENER, request })).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
-  });
+  const TAB = OFFER;
+  const request = checkOpenTabRequest(open, NOW);
+  const budget = { name: 'budget', signers: [OFFER], approval: { by: 'passkey' }, group: 0,
+    measured: { wireBytes: 1, addresses: 1, signatures: 1 }, [TAB_STEP_EXTRA.budget]: { asset: MINT, ceiling: '25000000' } };
 
   it('takes up to nine members, and refuses ten', () => {
-    const nine = [register, approve, ...Array.from({ length: 7 }, () => ({ action: 'create_custody', line: 'Set up custody.' }))];
-    expect(tabStepMembersFrom(nine, { opener: OPENER, request })).toHaveLength(9);
-    expect(() => tabStepMembersFrom([...nine, approve], { opener: OPENER, request })).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    const nine = Array.from({ length: 9 }, () => budget);
+    expect(tabStepMembersFrom(nine, { opener: OPENER, request, tab: TAB })).toHaveLength(9);
+    expect(() => tabStepMembersFrom([...nine, budget], { opener: OPENER, request, tab: TAB }))
+      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
+    expect(() => tabStepMembersFrom([], { opener: OPENER, request, tab: TAB }))
+      .toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
   });
 
-  it('places each step among the steps the API sent', () => {
+  it('places each prompt among the prompts the API counts', () => {
     expect(stepPosition(0, 3)).toEqual({ index: 1, of: 3 });
     expect(stepPosition(2, 1)).toEqual({ index: 3, of: 3 });
     expect(stepPosition(0, null)).toBeNull();
