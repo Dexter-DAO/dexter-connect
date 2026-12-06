@@ -62,6 +62,11 @@ export type {
   SignInAccountIdentityConfig,
   EnrollAccountIdentityConfig,
 } from './accountIdentity';
+// The passkey PRF extension: inputs go to the browser as bytes, the output comes
+// back to the calling page in memory only, inline on https://dexter.cash. It is
+// never posted, stored, returned in a result or sent to another window.
+export { DexterPrfOutput } from './prf';
+export type { DexterPrfRequest, DexterPrfInputs } from './prf';
 // Dexter Account operations. One approval step for every surface: the API
 // prepares an exact operation, the owner approves it with the session's
 // passkey, and the flow follows the API's `next` until it is finished.

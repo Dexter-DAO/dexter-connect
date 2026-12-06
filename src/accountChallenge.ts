@@ -8,6 +8,11 @@
 
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import { bytesToBase64url } from './base64';
+import {
+  checkPrfRequest, deliverPrfOutput, prfExtensionInputs, takePrfOutput, wipePrfOutput,
+  type DexterPrfRequest, type PrfExtensionInputs,
+} from './prf';
+import { ConnectError } from './types';
 
 /** The request that opened this review, so the result can return to the same app request. */
 export interface AccountConnectionRequest {
@@ -36,6 +41,12 @@ export interface SignAccountChallengeConfig {
   timeoutMs?: number;
   connectionRequest?: AccountConnectionRequest;
   principal?: AccountPrincipalContext;
+  /**
+   * Evaluate the passkey's PRF on `prf.inputs` in the same assertion and
+   * receive the output in memory. It is never part of the result. A malformed
+   * request is refused with reason `invalid_prf_request`.
+   */
+  prf?: DexterPrfRequest;
 }
 
 /** Every field base64url, as WebAuthn returned it. `signature` is the authenticator's DER signature. */
@@ -57,7 +68,7 @@ export type SignAccountChallengeResult =
   | { status: 'cancelled'; connectionRequest?: AccountConnectionRequest }
   | {
       status: 'refused';
-      reason: 'webauthn_unavailable' | 'invalid_challenge' | 'credential_not_allowed' | 'webauthn_failed';
+      reason: 'webauthn_unavailable' | 'invalid_challenge' | 'credential_not_allowed' | 'webauthn_failed' | 'invalid_prf_request';
       detail?: string;
       connectionRequest?: AccountConnectionRequest;
     };
@@ -75,6 +86,15 @@ export async function signAccountChallenge(config: SignAccountChallengeConfig): 
   if (!browserSupportsWebAuthn()) return refused('webauthn_unavailable');
 
   const allow = config.allowCredentialIds?.filter((id) => typeof id === 'string' && id.length > 0) ?? [];
+  // There are no server options here: the page's own inputs are the only PRF inputs.
+  let prf: DexterPrfRequest | undefined;
+  let prfInputs: PrfExtensionInputs | undefined;
+  try {
+    prf = checkPrfRequest(config.prf);
+    prfInputs = prfExtensionInputs(undefined, prf, { kind: 'get', allowedCredentialIds: allow });
+  } catch (cause) {
+    return refused('invalid_prf_request', cause instanceof ConnectError ? cause.code : undefined);
+  }
   let credential;
   try {
     credential = await startAuthentication({
@@ -84,6 +104,8 @@ export async function signAccountChallenge(config: SignAccountChallengeConfig): 
         ...(allow.length ? { allowCredentials: allow.map((id) => ({ id, type: 'public-key' as const })) } : {}),
         userVerification: 'required',
         ...(config.timeoutMs ? { timeout: config.timeoutMs } : {}),
+        // The library's types predate prf; the browser takes these bytes as they are.
+        ...(prfInputs === undefined ? {} : { extensions: { prf: prfInputs } as Record<string, unknown> }),
       },
     });
   } catch (cause) {
@@ -93,7 +115,13 @@ export async function signAccountChallenge(config: SignAccountChallengeConfig): 
     }
     return refused('webauthn_failed', cause instanceof Error ? cause.message : String(cause));
   }
-  if (allow.length && !allow.includes(credential.id)) return refused('credential_not_allowed');
+  // Before anything reads the answer further. The assertion below names its five fields.
+  const output = takePrfOutput(credential);
+  if (allow.length && !allow.includes(credential.id)) {
+    wipePrfOutput(output);
+    return refused('credential_not_allowed');
+  }
+  deliverPrfOutput(output, prf);
 
   return {
     status: 'signed',

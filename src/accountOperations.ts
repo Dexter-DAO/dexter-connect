@@ -9,6 +9,10 @@
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import type { AccountIdentityResult } from './accountIdentity';
 import { base64urlToBytes, bytesToBase64url } from './base64';
+import {
+  checkPrfRequest, deliverPrfOutput, prfExtensionInputs, takePrfOutput, wipePrfOutput,
+  type DexterPrfRequest, type PrfOutputBytes,
+} from './prf';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
 import { ConnectError } from './types';
 
@@ -234,6 +238,13 @@ export interface AccountOperationConfig {
    */
   readonly confirmStep?: (view: AccountStepView) => Promise<void>;
   readonly signal?: AbortSignal;
+  /**
+   * Receive the passkey's PRF output in memory for each approval that asks for
+   * it (the prepared step's `publicKey.extensions.prf`, or `prf.inputs` on
+   * every approval of the flow). Delivered after the step is confirmed. The
+   * output is never sent to the API and never part of the result.
+   */
+  readonly prf?: DexterPrfRequest;
 }
 
 export interface AccountFlowResult {
@@ -299,6 +310,8 @@ interface PreparedStep {
     readonly userVerification: 'required';
     readonly timeout: number;
   };
+  /** The API's `publicKey.extensions.prf`, still JSON. Every other extension is dropped. */
+  readonly serverPrf: unknown;
 }
 
 type Flow = AccountFlowName;
@@ -553,6 +566,7 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
       allowCredentials: [{ type: 'public-key', id: identity.credential.credentialId }] as const,
       userVerification: 'required', timeout,
     }),
+    serverPrf: record(options.extensions) ? options.extensions.prf : undefined,
   });
 }
 
@@ -690,9 +704,11 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
 ): Promise<AccountFlowResult> {
   const { flow } = route;
   assertApprovalContext();
+  const prf = checkPrfRequest(config.prf);
   if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
   approvalInProgress = true;
   const signatures: string[] = [];
+  let output: PrfOutputBytes | null = null;
   try {
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
@@ -702,6 +718,10 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
       }
       check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll });
+      // Refused before the owner is shown the step: malformed inputs, or inputs from both the API and the page.
+      const prfInputs = prfExtensionInputs(prepared.serverPrf, prf, {
+        kind: 'get', allowedCredentialIds: [config.identity.credential.credentialId],
+      });
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
         stepsRemaining: prepared.stepsRemaining,
@@ -716,11 +736,19 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       }
       config.onStep?.({ ...view, phase: 'passkey' });
       let credential;
-      try { credential = await startAuthentication({ optionsJSON: { ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials] } }); }
-      catch (cause) {
+      try {
+        credential = await startAuthentication({ optionsJSON: {
+          ...prepared.publicKey, allowCredentials: [...prepared.publicKey.allowCredentials],
+          // The library's types predate prf; the browser takes these bytes as they are.
+          ...(prfInputs === undefined ? {} : { extensions: { prf: prfInputs } as Record<string, unknown> }),
+        } });
+      } catch (cause) {
         throw new ConnectError(cause instanceof Error &&
           (cause.name === 'NotAllowedError' || cause.name === 'AbortError') ? 'user_cancelled' : 'webauthn_failed');
       }
+      // Before anything else reads the answer. The assertion sent below names its five fields; this keeps
+      // the output out of the credential object too.
+      output = takePrfOutput(credential);
       if (credential.id !== config.identity.credential.credentialId) {
         throw new ConnectError('account_credential_mismatch');
       }
@@ -742,6 +770,8 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         result = await settle(config, flow, prepared.step, prepared.operationId, cause);
       }
       if (result.signature) signatures.push(result.signature);
+      deliverPrfOutput(output, prf);
+      output = null;
       watch?.confirmed?.(result);
       config.onStep?.({ ...view, phase: 'confirmed', signature: result.signature });
       const next = result.next;
@@ -753,6 +783,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
     }
     throw new ConnectError('account_flow_too_long');
   } finally {
+    wipePrfOutput(output);
     approvalInProgress = false;
   }
 }
