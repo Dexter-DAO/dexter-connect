@@ -67,6 +67,10 @@ export type {
 // never posted, stored, returned in a result or sent to another window.
 export { DexterPrfOutput } from './prf';
 export type { DexterPrfRequest, DexterPrfInputs } from './prf';
+// One setting for every connect surface on the page: the storage namespace that names every store connect writes
+// apart from another site process's on the same origin. Unset, every store keeps its usual name.
+export { configureDexterConnect, storageNamespace } from './storageNamespace';
+export type { DexterConnectSettings } from './storageNamespace';
 // Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
 export type { DexterDeviceKey, DexterDeviceKeyFunction } from './deviceKey';
 export type {

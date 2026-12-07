@@ -54,6 +54,9 @@ export type { DexterAccountControlProps } from './DexterAccountControl';
 // The Dexter Account's own pieces, with the look dexter.cash uses: the browser's
 // sign-in, the Account's name, Sign in / Create, and the one-tap approval.
 export { useDexterAccountSession } from './accountSession';
+// The same one setting as the root entry's: call it before the first component reads a store.
+export { configureDexterConnect, storageNamespace } from './storageNamespace';
+export type { DexterConnectSettings } from './storageNamespace';
 export type { DexterAccountSessionState } from './accountSession';
 export {
   useDexterAccountName,

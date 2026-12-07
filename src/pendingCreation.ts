@@ -1,8 +1,11 @@
 import type { RegistrationResponseJSON } from '@simplewebauthn/browser';
 import type { SpendPolicy } from './policy';
+import { storageName } from './storageNamespace';
 import { ConnectError, parseWalletIdentityProof, type WalletIdentityProof } from './types';
 
-const KEY = 'dexter:pending-wallet-creation:v1';
+/** The key with no storage namespace set; used under the page's namespace when one is set (storageNamespace.ts). */
+const KEY_NAME = 'dexter:pending-wallet-creation:v1';
+const key = () => storageName(KEY_NAME);
 
 export interface EnrolledCredential {
   userHandle: string;
@@ -35,7 +38,7 @@ export function readPendingCreation(): PendingCreation | null {
   const store = storage();
   if (!store) return retained;
   let raw: string | null;
-  try { raw = store.getItem(KEY); } catch { return retained; }
+  try { raw = store.getItem(key()); } catch { return retained; }
   if (!raw) return retained = null;
   try {
     const value = JSON.parse(raw) as PendingCreation;
@@ -54,7 +57,7 @@ export function readPendingCreation(): PendingCreation | null {
 
 export function savePendingCreation(value: PendingCreation): void {
   retained = value;
-  try { storage()?.setItem(KEY, JSON.stringify(value)); } catch { /* Keep the in-page retry. */ }
+  try { storage()?.setItem(key(), JSON.stringify(value)); } catch { /* Keep the in-page retry. */ }
 }
 
 export function clearPendingCreation(credentialId: string): void {
@@ -62,5 +65,5 @@ export function clearPendingCreation(credentialId: string): void {
   try { current = readPendingCreation(); } catch { return; }
   if (current?.credentialId !== credentialId) return;
   retained = null;
-  try { storage()?.removeItem(KEY); } catch { /* Recovery can repeat safely. */ }
+  try { storage()?.removeItem(key()); } catch { /* Recovery can repeat safely. */ }
 }

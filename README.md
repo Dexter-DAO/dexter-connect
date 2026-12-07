@@ -288,6 +288,22 @@ npm install @dexterai/connect @dexterai/vault react
 | `@dexterai/connect/server` | Local verification of Dexter account sessions |
 | `@dexterai/connect/worldid` | Optional World ID proof-of-personhood control |
 
+## Storage namespace
+
+A page served by a separate site process on the live site's own origin shares that origin's storage. Name connect's stores apart before anything reads one:
+
+```ts
+import { configureDexterConnect } from '@dexterai/connect';   // also from '@dexterai/connect/react'
+
+configureDexterConnect({ storageNamespace: 'purchase-run' });
+```
+
+- `storageNamespace` is 1 to 32 characters of a-z, 0-9 and "-", starting and ending with a letter or digit; anything else is refused (`invalid_storage_namespace`). It is one setting for the whole page, the React pieces and the plain functions alike.
+- Set, every store connect writes is named `dexter-ns:<namespace>:<usual name>`, and every read looks only there: the Account sign-in's session token (sessionStorage `dexter.account.credential-session.v1`), the active Wallet and the Wallet roster (localStorage `dexter:passkey:userHandle`, `dexter:passkey:wallets`), each Wallet's proof session (`dexter:wallet-identity-proof-session:<handle>`) and a Wallet creation to retry (`dexter:pending-wallet-creation:v1`). Nothing is migrated or copied across. Unset, every name is as it always was.
+- Set it before connect reads or writes any store; once one has been used, a different value is refused (`storage_namespace_fixed`).
+- connect sets no cookie, uses no Cache Storage and opens no IndexedDB. This device's opener key is kept by the SDK's device key function the page passes to `quoteTab` and `openTab` (database `dexter-connect-opener-keys`): name that store through the SDK.
+- It is not an API base: connect stays pinned to `https://api.dexter.cash`.
+
 ## Account panel
 
 `DexterAccountControl` has two modes. Account mode is for the Dexter Account and

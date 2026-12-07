@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
+import { storageName } from './storageNamespace';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -9,7 +10,9 @@ import { DEXTER_API_BASE } from './trust';
  * that reads it sees the same sign-in. Only the session token is kept, in
  * sessionStorage, and it is checked with Dexter before it is used again.
  */
-const SESSION_KEY = 'dexter.account.credential-session.v1';
+/** The session token's sessionStorage key when no storage namespace is set (storageNamespace.ts). */
+export const ACCOUNT_SESSION_STORAGE_KEY = 'dexter.account.credential-session.v1';
+const SESSION_KEY = ACCOUNT_SESSION_STORAGE_KEY;
 const sessionEndpoint = () => `${DEXTER_API_BASE}${ACCOUNT_IDENTITY_API_PATH}/session`;
 
 type Snapshot = { readonly identity: AccountIdentityResult | null; readonly loading: boolean };
@@ -29,8 +32,8 @@ function setState(next: Snapshot) {
 }
 function save(token: string | null) {
   try {
-    if (token) sessionStorage.setItem(SESSION_KEY, token);
-    else sessionStorage.removeItem(SESSION_KEY);
+    if (token) sessionStorage.setItem(storageName(SESSION_KEY), token);
+    else sessionStorage.removeItem(storageName(SESSION_KEY));
   } catch { /* In private browsing the current page still works. */ }
 }
 
@@ -64,7 +67,7 @@ async function restore() {
   if (state !== initial || generation !== 0) return;
   const attempt = ++generation;
   let token: string | null = null;
-  try { token = sessionStorage.getItem(SESSION_KEY); } catch { /* Storage may be unavailable. */ }
+  try { token = sessionStorage.getItem(storageName(SESSION_KEY)); } catch { /* Storage may be unavailable. */ }
   if (!token) { setState({ identity: null, loading: false }); return; }
   try {
     const response = await fetch(sessionEndpoint(), {
