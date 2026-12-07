@@ -38,8 +38,9 @@ const signedIn = await signInAccountIdentity();
 ```
 
 Both return `profile: 'account-identity-v1'`, `credential` (user handle,
-credential ID and compressed P-256 public key), and an identity-only Bearer
-`session`. They do not create a wallet, install a Supabase session, discover a
+credential ID, compressed P-256 public key, and `prfEnabled`: whether the
+passkey's creation reported PRF, `null` when it said nothing; seal only when
+it is `true`), and an identity-only Bearer `session`. They do not create a wallet, install a Supabase session, discover a
 Principal or authorize money movement. The Account integration must establish
 the current Principal/credential binding and obtain the required approvals.
 
@@ -57,6 +58,42 @@ returns only the ordinary identity result to the requesting app.
 
 These exports need the matching API identity profile and hosted page. Source
 checks do not establish package publication or production availability.
+
+### Passkey PRF output
+
+A passkey can compute a secret from an input with the WebAuthn `prf`
+extension: the same passkey and input always give the same 32 bytes. Dexter
+uses that output to seal a person's details in their own browser. Connect
+carries the page's inputs to the passkey and hands the output back to the
+page. It does not choose inputs, derive keys or seal anything.
+
+Pass `prf: { inputs, onOutput }` to `signInAccountIdentity`,
+`enrollAccountIdentity`, an Account approval flow (`openAccount`,
+`grantConnection` and the others take it in their config), or
+`signAccountChallenge`:
+
+```ts
+import { signInAccountIdentity, type DexterPrfOutput } from '@dexterai/connect';
+
+let output: DexterPrfOutput | undefined;
+// An unlock the person asked for. `input` is the page's 32 bytes.
+const identity = await signInAccountIdentity({
+  prf: { inputs: { first: input }, onOutput: (value) => { output = value; } },
+});
+if (output) {
+  const key = await crypto.subtle.importKey('raw', output.first, 'HKDF', false, ['deriveKey']);
+  output.wipe();
+}
+```
+
+- The page is the only source of PRF inputs: `inputs` is `{ first, second? }`, each at least 16 bytes. A malformed request fails with `prf_request_malformed` or `prf_input_malformed` before any request or prompt (`signAccountChallenge` returns `{ status: 'refused', reason: 'invalid_prf_request' }` instead, as it does for its other refusals).
+- A PRF input in a server's options is never evaluated. Connect removes `extensions.prf` from the options for sign-in and approvals, without an error, even when it is malformed. At creation the server's `prf: {}` still passes through, because it only switches PRF on for the new passkey, and any input in it is dropped.
+- A plain sign-in never asks for PRF. Pass `prf` to `signInAccountIdentity` only for an explicit unlock the person asked for.
+- An approval asks for PRF only when the page passes `prf` to that flow, and then in every approval of the flow. Don't pass it to a flow whose approval commits an on-chain operation that must have its own prompt.
+- `onOutput` runs once for each passkey prompt that returned output, after the call accepted that prompt's answer: after the server's sign-in or enrollment reply, or after an approval step is confirmed. It does not run when the passkey or browser has no PRF support, or when the call fails.
+- The output never leaves the device. Connect takes it out of the passkey's answer before anything serialises it, so it is in no request to Dexter, no result, no storage and no log. `prf.enabled` from passkey creation is still sent, because Dexter's servers record it.
+- `DexterPrfOutput` keeps the bytes in private fields. `JSON.stringify` drops it, its string form is the word `DexterPrfOutput`, and `postMessage` or `structuredClone` copy none of its bytes. `output.first` and `output.second` return the bytes. `wipe()` zeroes them, can run more than once, and after it both getters throw `prf_output_wiped`: wipe the holder as soon as the key is derived, in a `finally` so a throw wipes it too.
+- Inline only. The output reaches your page only on `https://dexter.cash`, where the ceremony runs in that page. With the hosted popup (`transport: 'popup'`, or any other site), a call with `prf` fails with `prf_requires_first_party` before a window opens, and the popup page strips any output before it answers the opener.
 
 ## Dexter Account operations
 
@@ -78,6 +115,8 @@ await sendFromAccount({ identity, send: { mint, amount: '2500000', to } });
 - `onStep` receives each step with its phase: `preparing`, `ready`, `passkey`, `sending`, `confirmed`. Word the steps you know from `step`; show `summary` for one you don't.
 - Pass `confirmStep` to hold each prepared step until the owner taps, and resolve it inside the tap handler. Browsers that want a user gesture for a passkey prompt need this when a flow has more than one approval.
 - `getAccountOverview` returns the Account with the chain in use (`network`) and the owning passkey's name and creation time. Show any network other than `mainnet` as a test network, and show the passkey before the first approval.
+- `getAccountOverview` also returns `owner`: `{ name, kind }`, where `kind` is `person` or `company` and `name` is `null` until the owner gives one. It returns `null` from an API that doesn't send it. Name the Account by `owner.name`, else the passkey's name. `setOwnerName({ identity, name })` sends `PATCH /api/account/v1/me` with `{ ownerName }` and returns `{ owner }`. A name must be 1 to 80 characters of plain text, or the call fails with `invalid_name` before any request. The API answers `wrong_step` (409) before the Account's opening has started.
+- `receiveReady` on the overview is `false` while the Account can't take money yet; show no receive details then. It reads as `true` when the API doesn't send it.
 - Amounts are smallest-unit strings. `parseAccountAmount` and `formatAccountAmount` convert with a token's `decimals`.
 - A send is the step `approve-send`. The first send of a token is preceded by `prepare-token`, a one-time setup with its own approval. Before either prompt the prepared `details` must match what was asked (the token for setup; the token, amount and recipient for the send), or the call fails with `account_operation_mismatch`.
 - Approvals run only at the top level of `https://dexter.cash`, for rpId `dexter.cash`, with user verification.
@@ -118,10 +157,28 @@ await declineConnectionPayment({ identity, connectionId, approvalId });
 - When a grant's `complete` answers `sending`, connect follows `/operations/:id` for up to 90 seconds until it confirms with the redirect. Past that the step is unsettled. A send's `sending` stays unsettled at once.
 - `grantConnection` checks that the prepared grant has exactly the owner's limits, in the request's token, before any passkey prompt. It refuses any step but `grant-permission`, and any redirect to a host other than `client.host` (`connection_redirect_refused`). Limits that make no sense, such as zero, a per-payment limit above the budget, or an end in the past, are refused before any request (`invalid_connection_limits`).
 - `client` is `{ host, verified, name, kind }`. `name` is set only when Dexter has verified the host, and an unverified app's claimed name is dropped. Use `connectionClientLabel` to name the app.
+- A request started from a typed code (`door: 'code'`, on the review and as `client.door`) has no host: its `client` is `{ door: 'code', host: null, verified: false, name, userCode, registered }`, where `name` is the registered program's name or `null` (`connectionClientLabel` then says "an unrecognized app") and `userCode` is the code typed. `grantConnection` returns its `redirectUrl` as the site's closing screen (`https://dexter.cash/account/connect/done?result=connected`) or `null`; any other address is `connection_redirect_refused`. `denyConnectionRequest({ identity, requestId })` says no and returns the closing screen with `result=denied`.
+- `client.registered`, when the API sends it, is the app's OAuth registration as Dexter recorded it: `{ clientId, clientKind, redirectUri, registeredClientName }`. `clientKind` is `cimd`, `dcr` or `static`; `redirectUri` is the full registered callback, or `null` for a request started from a printed code. It comes on the request, the connections list and each connection. Connect checks only its types and lengths, and drops a malformed one rather than failing the read. It never changes `verified`, `name` or `kind`, and `registeredClientName` is the app's own claim, so don't show it as a verified name.
 - A connection is `pending` (an approval that didn't finish; stop it to abandon it), `active`, `stopped` or `revoked`.
 - `revokeConnection`: Dexter's servers stop signing for the connection when the stop is prepared (`connection.state` is `stopped` in the step view). The passkey approval then revokes the permission on chain, and the result's state is `revoked`.
 - Over a limit: an approval is `payment` (this payment is over the per-payment limit) or `budget` (it would go past the budget, and `newBudget` is the API's proposed ceiling). One passkey approves it (`approve-payment` or `raise-budget`). A raise is checked against the owner's `budget` before the prompt.
 - A lost reply leaves the step unsettled with `flow: 'connection'`, the same as a send.
+- A connection's `stoppedReason` says why it stopped: `owner` (the owner stopped it, alone or with Stop all) or `refresh_replayed` (Dexter stopped it because the agent's sign-in was used twice, a sign it may have been copied). It's `null` while the connection runs, or when the API doesn't say.
+
+#### Stop all agents
+
+```ts
+import { stopAllConnections } from '@dexterai/connect';
+
+const { stopped, revoked, signatures } = await stopAllConnections({ identity, confirmStep, onStep });
+```
+
+- The first prepare stops every connection on Dexter's servers before the owner is asked anything. Each passkey approval then revokes a batch of their permissions on chain (up to 4 per approval today), and connect prepares again while the API's `next` is set. `stepsRemaining` counts the approvals, this one included.
+- The step is `revoke-permissions`, and its view carries `stopAll`: `{ connections: [{ connectionId, client }], permissions, stopped }`, the apps this approval revokes. `permissions` lists every permission the approval revokes as `{ kind, id, client }`, where `kind` is `connection`, `repayment` (a repayment grant) or `tab` (a Tab's permission, `id` its address). Any other step is refused before a prompt (`account_operation_mismatch`), and so is a step naming a permission kind connect doesn't know.
+- When the API sends Stop all as one list (connections, repayment grants and Tab permissions together, around 56 at most), the same call takes it as one step and one prompt. Name what is revoked from `permissions`.
+- When nothing is left to revoke on chain (every permission already revoked, or never granted), the call finishes with no prompt.
+- The result's `stopped` is how many connections this call stopped on Dexter's servers. `revoked` lists every permission revoked on chain as `{ kind, id }` (`connection`, `repayment` or `tab`).
+- One run takes at most eight approvals, like every flow. Past that it throws `account_flow_too_long`; the connections are already stopped, and calling again revokes the rest.
 
 ### Tabs
 
@@ -134,7 +191,65 @@ await closeTab({ identity, tabId, confirmStep, onStep });
 
 - A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done, and the unused part then comes back to the Account. Show `closing` with that time.
 - `canClose` is true only for an open Tab whose API says it can be closed.
-- `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`. A `sending` answer is followed on `/operations/:id`, as for connections.
+- `settled` is `true` for an ended Tab that owes nothing and has no settlement hold, so its money is released. It's always `false` for a Tab that hasn't ended.
+- `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`: until when the store can still bill, as the step states it (connect never works it out, and refuses a close step without it). A `sending` answer is followed on `/operations/:id`, as for connections.
+- The seller carries `slug`, its Indexter provider slug, or `null`. Tabs and close details carry `tail` once the API sends it.
+
+#### Opening a Tab
+
+```ts
+import { quoteTab, openTab } from '@dexterai/connect';
+import { programs as sdk } from '@dexterai/account';                // the SDK build the page ships
+import { deviceKeyFor as deviceKey } from '@dexterai/account/device-key';   // the SDK's device key function, as is
+
+const programs = [sdk.claimsCore.CLAIMS_CORE_PROGRAM_ADDRESS, sdk.principalRegistry.PRINCIPAL_REGISTRY_PROGRAM_ADDRESS];
+const quote = await quoteTab({ identity, deviceKey, open: { offer, cap: { mint, amount }, expiresAt } });
+if (quote.status === 'quoted') {
+  // Make the identity grant against quote.terms.tab and quote.terms.termsDigest, if the store asks for one.
+  const opened = await openTab({ identity, deviceKey, quoteId: quote.quoteId, identityGrantId, programs, confirmStep, onStep, onPrompt });
+  if (opened.status === 'raced') { /* another approval on the Account finished first: quote again, approve once more */ }
+}
+```
+
+- `quoteTab` fixes the terms for ten minutes before anything is signed. `expiresAt` comes from the store's offer (inside its shortest and longest life); the permission ends at the same instant. The answer carries `terms` (checked against what was asked), `opener` (this device's opener public key) and whatever the API adds for the first screen, untouched.
+- This device's key is the SDK's, not connect's: the page passes the SDK's device key function as `deviceKey` (`{ address, sign(message) }` per Account, a non-exportable Ed25519 key kept across sessions, so a device registers once). connect calls it, made at the first quote, and only its public key reaches the API. Without the function, `quoteTab` and `openTab` refuse with `device_key_function_missing` before any request; the function's own refusals come through as `opener_key_unsupported` (this browser can't hold the key) and `opener_key_unavailable` (storage blocked). A page that never opens a Tab never passes it.
+- `openTab` runs the steps the API sends through the shared approval step. A passkey owner's opening (the SDK's issuer form) is ONE prompt over one list, in order: register this device (a new device), the own-money setup (a first Tab: custody, facility, line), the Tab's budget, its permission, and the opening itself. After the passkey approves it, this device's key co-signs that same transaction, with no second prompt (step `open-tab-cosign`, kind `opener-cosigns`). Under a permission that already stands (the SDK's permission form), this device's key signs the opening alone, with no prompt (step `open-tab-opening`, kind `opener-signs`). Every Tab prompt is named `open-tab`: match it by `operationId` (on the step view and in `onPrompt`). `confirmStep` may resolve with that id; a confirm naming another operation is refused before the passkey is asked.
+- Before a prompt is shown, each member is checked against the quote: the device registered is this device's key, the setup carries the SDK's never-binds mark, the budget is the Tab's token and cap, the permission is in this token for this store, this cap, this end, this Tab, ceilings at or above the Tab's grace and tail, only this Tab's order (`onlyOrder`, a number) and this device as its opener, and the opening's every signed term (`opens`) is the quote's, for this device's key, last in the list. A step's `cluster` and `token` must be the terms'. A member connect cannot name refuses the whole prompt, and so do 'prerequisites', 'order-terms' and the closing steps, which are never members. Members keep their order, their approval group, the SDK's purchase and setup marks and every fact field; a prompt holding the opening has kind `open-tab`. `memberCount` and `lineCount` come with them: members sharing a purchase mark are one line, so are the setup's, at most nine lines (a first Tab on a new device is seven members, three lines).
+- The co-signature is given only for the list the passkey just approved in this call and the API holds unsent: the transaction's steps must be that prompt's members in order, ending with the opening, under the passkey's approval, co-signed by this device's key, the fee payer first.
+- The words of an approval are the SDK's. connect writes no sentence for an approval and checks none. Every prompt (a Tab's and every other flow's) carries, untouched, what the API sends beside it: `passkeyOperation`, the SDK's prepared approval in the SDK's own JSON, for the page's SDK to verify and word (`accountPasskeyStatement`); connect checks only that its one authorization's challenge is the one the passkey signs, and refuses the prompt otherwise (`account_challenge_refused`). And `lines`, the SDK's lines as the API computed them. Both are on the step view and in `onPrompt`, `null` when the API sends none. `summary`, `statement` and a member's `apiLine` are the API's own text, carried as data only: none of them is inside what the passkey signs (the challenge covers the instructions, not their description), and none is a line to show.
+- Before this device's key signs anything, the message is checked: a version 1 Solana message as the SDK compiles it (up to 4,096 bytes, no lookup tables) or a legacy one, never v0; the stated fee payer first; this device a required signer and not the first account; only the stated programs, each one of the page's SDK build (`programs`: pass its ClaimsCore and PrincipalRegistry), compute budget, or the secp256r1 check that carries the passkey's proof; and the Tab's address present. The full check of the opening instruction itself comes when the SDK loads in the page; until then a wrong message is limited by what the passkey approved and the permission's bounds on chain (this device, this store, the cap, the end, this order).
+- Results, nothing signed: `recorded` (the Tab exists), `unavailable` with the SDK's `missing` names, `principal-not-active`, `quote-stale` and `quote-expired` (quote again), `grant-terms-mismatch`. `raced` (the SDK's `{ status: 'raced', reason: 'permission-number-taken', tab }`): another approval on the Account took the permission's number first and nothing landed; quote again and approve once more. `sdk-refused` (`{ code, target }`, from the quote or the opening): the SDK refused by name, its own code passed on, such as `PASSKEY_NO_STATEMENT_LINE` with the `target` that has no approved line, `TAB_LIST_TOO_LARGE` or `TAB_LIST_UNDER_FLOOR`; the page words it. A step the API reports failed throws `account_operation_failed`.
+- What connect assumes about the API's wire where the contract does not yet say it (W1 to W12) is listed at the top of `src/tabOpenWire.ts` and `src/approvalLines.ts`, the two files that read it.
+- A Tab opening never asks the passkey for PRF output (`prf_not_allowed`).
+
+#### Identity grants
+
+`createGrant({ identity, request, offer })` sends the request fields of one scope (contract section 1; `offer` beside a tab grant) and returns the API's binding with the approval's options. The page checks the binding with the SDK, computes the challenge, seals the envelope and makes the grant's one-time 32-byte secret; `approveGrant({ identity, grant, challenge, envelope, secret })` puts that challenge to the owner's passkey (refusing an API challenge that differs) and posts the four assertion fields, the envelope and the secret. connect zeroes its copy of the secret after the call and never puts it in an error. `revokeGrant` needs no prompt; `listGrants` reads a case's or a Tab's grants. Refusals come back as results: `principal-not-active`, `generation-stale` (approve a new grant), `recipient-term-missing`, `terms-mismatch`, `already`.
+
+### Activity
+
+```ts
+import { listActivity } from '@dexterai/connect';
+
+let page = await listActivity({ identity, limit: 50 });   // newest first
+while (page.next) page = await listActivity({ identity, cursor: page.next });
+```
+
+- Each item has `id`, `at`, `kind`, `direction` (`in` or `out`), `amount` (a full amount with `name` and `verified`), `counterparty` (`{ host, name, address }`, any of them `null`), `connectionId`, `signature` and `status`.
+- `kind` is `receive`, `send`, `trade`, `tab_payment`, `agent_payment`, `carry`, `withdraw` or `swap_fee`. A kind this version doesn't know reads as `other`, and the item is kept. A trade's amount is what went in to the swap.
+- `status` is `settled` (read from the chain), `pending` (an agent's payment sent but not proven yet) or `failed` (one that can't land).
+- `connectionId` narrows the list to one agent connection. `limit` is 1 to 100; the API's default is 50.
+- A page can be shorter than `limit`, even empty, while `next` is still set. The API walked chain transactions that recorded nothing for this Account. Keep paging until `next` is `null`. Pass `next` back unchanged as `cursor`.
+
+### Balances in dollars
+
+`getAccountBalances` keeps `wallet`, `sol`, `tokens`, `slot` and `commitment`. When the API prices balances it also returns `holdings` (each `{ amount, priceUsd, valueUsd }`, SOL included as mint `SOL`, priced ones first by value), `totalUsd` (`null` when any holding has no price) and `pricedTotalUsd`. Dollar figures are decimal strings. The three fields are absent from an API that doesn't price yet, so check for `holdings` before using them.
+
+`getPortfolioHistory({ identity, range })` reads `GET /api/account/v1/portfolio/history` for `1D`, `1W`, `1M`, `3M`, `1Y` or `MAX`. It returns evenly spaced `points` (`{ at, valueUsd, pricedValueUsd, holdings }`), `status` (`complete`, or `partial` when the chain history was cut short), `coverage` and `performance`. A point's `valueUsd` is `null` when a holding lacked a price; `pricedValueUsd` is always set. `performance.status` stays `unavailable` until the API tells deposits and withdrawals apart from gains.
+
+### Signing out
+
+`signOutAccountIdentity({ identity })` ends this session on Dexter's servers (`DELETE /api/connect/account-identity/session`); with `everywhere: true` it ends every session of the same passkey (`?scope=all`). The API answers 204, also for a session that was already signed out. A session the API no longer accepts counts as signed out, except with `everywhere`, which needs a live session. Then forget the stored session.
 
 ### Token names
 
@@ -173,12 +288,68 @@ npm install @dexterai/connect @dexterai/vault react
 | `@dexterai/connect/server` | Local verification of Dexter account sessions |
 | `@dexterai/connect/worldid` | Optional World ID proof-of-personhood control |
 
+## Storage namespace
+
+A page served by a separate site process on the live site's own origin shares that origin's storage. Name connect's stores apart before anything reads one:
+
+```ts
+import { configureDexterConnect } from '@dexterai/connect';   // also from '@dexterai/connect/react'
+
+configureDexterConnect({ storageNamespace: 'purchase-run' });
+```
+
+- `storageNamespace` is 1 to 32 characters of a-z, 0-9 and "-", starting and ending with a letter or digit; anything else is refused (`invalid_storage_namespace`). It is one setting for the whole page, the React pieces and the plain functions alike.
+- Set, every store connect writes is named `dexter-ns:<namespace>:<usual name>`, and every read looks only there: the Account sign-in's session token (sessionStorage `dexter.account.credential-session.v1`), the active Wallet and the Wallet roster (localStorage `dexter:passkey:userHandle`, `dexter:passkey:wallets`), each Wallet's proof session (`dexter:wallet-identity-proof-session:<handle>`) and a Wallet creation to retry (`dexter:pending-wallet-creation:v1`). Nothing is migrated or copied across. Unset, every name is as it always was.
+- Set it before connect reads or writes any store; once one has been used, a different value is refused (`storage_namespace_fixed`).
+- connect sets no cookie, uses no Cache Storage and opens no IndexedDB. This device's opener key is kept by the SDK's device key function the page passes to `quoteTab` and `openTab` (database `dexter-connect-opener-keys`): name that store through the SDK.
+- It is not an API base: connect stays pinned to `https://api.dexter.cash`.
+
 ## Account panel
 
-`DexterAccountControl` provides Dexter's account menu: balance, Send and Receive,
-activity, connected apps, account switching, and connection settings. It uses the
-same `useDexterConnection` instance as the app. The panel includes its brand marks,
-styles, and motion; it inherits the host font and respects reduced motion.
+`DexterAccountControl` has two modes. Account mode is for the Dexter Account and
+is the one to use for new work. Wallet mode is the older wallet connection, kept
+for the apps that still use it.
+
+### Account mode
+
+Leave out `connection`. With nothing else, the control uses the browser's own
+sign-in from [`useDexterAccountSession`](#the-sign-in-usedexteraccountsession),
+so a site that signs people in with `DexterAccountEntry` needs no wiring:
+
+```tsx
+<DexterAccountControl />
+```
+
+A host that keeps the Account session itself passes it as `accountIdentity`
+(`null` when signed out):
+
+```tsx
+import { DexterAccountControl } from '@dexterai/connect/react';
+
+<DexterAccountControl
+  accountIdentity={identity}          // from signInAccountIdentity / enrollAccountIdentity, or null
+  accountLoading={readingStoredSession}
+  onSignOut={() => forgetSession()}
+  items={[{ id: 'servers', label: 'Your servers', href: '/origins', requires: 'host' }]}
+/>
+```
+
+- Signed in, the heading is the owner's name (`owner.name` from the Account, else the passkey's name, else "Dexter Account"), from the same store as `useDexterAccountName`, so a rename elsewhere on the page shows at once. Pass `accountName` to set it yourself. Below it are the Account's dollar balance, Send and Receive, Agents, and Sign out. Send, Receive, Agents and the balance open `https://dexter.cash/account`; `navigation` can point them elsewhere.
+- The balance uses the API's dollar total when it prices holdings, and otherwise counts USDC at a dollar. When something has no price the label reads Priced assets.
+- Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. `onSignOut` also runs when the Account API stops accepting the session. On the browser's own sign-in, the control forgets the session itself before calling `onSignOut`.
+- An Account that isn't set up yet shows a link to open it instead of a balance.
+- Signed out, Sign in and Create sit side by side with the same weight, both to `https://dexter.cash/account` (set `navigation.signIn` and `navigation.create` to change them).
+- `accountLoading` shows "Checking your sign-in..." while the host reads its stored session. On the browser's own sign-in, the control shows it while the saved sign-in is checked.
+- `items` with `requires: 'host'` always show; the host decides who sees them. `requires: 'account'` items show while signed in.
+- The panel shows no addresses and no network names. It closes on Escape and on a press or focus outside, returns focus to the trigger, keeps 16px from the viewport edges, and its controls are at least 44px tall.
+
+### Wallet mode
+
+Wallet mode provides the account menu for a wallet connection: balance, Send and
+Receive, activity, connected apps, account switching, and connection settings. It
+uses the same `useDexterConnection` instance as the app. The panel includes its
+brand marks, styles, and motion; it inherits the host font and respects reduced
+motion.
 
 ```tsx
 import { DexterAccountControl, type UseDexterConnection } from '@dexterai/connect/react';
@@ -239,6 +410,104 @@ avoid a second read, and keep the shared presentation. `--dx-account-font` sets
 the panel font; `styleNonce` supports a site's inline-style policy.
 
 Device removal belongs in account management and is absent from this menu.
+
+## Dexter Account pieces
+
+Four pieces that every site showing the Dexter Account uses, so sign-in, the
+Account's name and approvals behave and look the same on dexter.cash and
+elsewhere. All come from `@dexterai/connect/react`, next to
+`DexterAccountControl`. The components bring the look dexter.cash uses for its
+Account pages (colors, type, 44px minimum targets, focus rings, reduced
+motion) as scoped styles; a site adds no CSS. `className` changes layout only.
+`--dx-account-font` sets the font, and `styleNonce` supports a site's inline
+style policy.
+
+### The sign-in: `useDexterAccountSession`
+
+```tsx
+import { useDexterAccountSession } from '@dexterai/connect/react';
+
+const { identity, loading, accept, clear, signOut, signOutEverywhere } = useDexterAccountSession();
+```
+
+One sign-in per browser tab, shared by every component that reads it.
+
+- `identity` is the `AccountIdentityResult` to pass to Account operations, or `null`. `loading` is true until a saved sign-in has been checked.
+- Only the session token is saved, in `sessionStorage`. On the first read, the hook sends the token to Dexter's fixed session endpoint and uses it only if Dexter confirms it. A token Dexter refuses is forgotten.
+- `accept(identity)` keeps a sign-in from Sign in or Create. A request's refusal proof is never kept. The sign-in ends by itself when its session expires.
+- `signOut()` ends the session on Dexter's servers, then forgets it here, even when the servers can't be reached. `signOutEverywhere()` ends every session of the passkey; when that fails it throws and this device stays signed in so the person can try again. `clear()` forgets the sign-in here without asking Dexter.
+
+The sign-in identifies the person to the website. Work and payments run their own authority checks.
+
+### The Account's name: `useDexterAccountName`
+
+```tsx
+const name = useDexterAccountName(); // "Branch", or null when none is known
+```
+
+The owner's own name from the Account, else the name of its passkey as the
+passkey chooser shows it. Stand-ins ("Dexter", "Dexter Wallet") count as no
+name. The hook reads `getAccountOverview` once per sign-in, unless the page has
+already said the name. Pass an identity to name a sign-in the host keeps itself,
+or `null` to read nothing.
+
+- `rememberOverviewName(credentialId, overview)`: a page that read the overview for its own reasons hands the name over.
+- `rememberAccountName(credentialId, name)`: after a rename, every part of the page shows the new name.
+- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns `'stored'`, `'passkey-only'` (the API doesn't keep names), `'refused'` or `'failed'`.
+- `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
+
+### Sign in / Create: `DexterAccountEntry`
+
+```tsx
+import { DexterAccountEntry, useDexterAccountSession } from '@dexterai/connect/react';
+
+const { identity, loading } = useDexterAccountSession();
+if (!loading && !identity) return <DexterAccountEntry />;
+```
+
+Sign in and Create my Account sit side by side at the same size, and stack on a
+phone. Either way the device asks for a passkey.
+
+- Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
+- The name is saved on the Account with `setOwnerName` once the Account's opening has started; before that the API refuses it. Call `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep`: it sends the name once, after the first opening step is prepared.
+- The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
+- `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
+- If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
+- Sign in with a passkey that isn't a Dexter Account's (an older dexter.cash sign-in, say) shows its own line, and focus goes to Create beside it. The API's refusal codes for this, `account_identity_wallet_passkey` (409, a Wallet-era passkey) and `credential_unknown`, are listed in `NOT_A_DEXTER_ACCOUNT_CODES`; connect passes the API's code through as the `ConnectError` code. Any other failed sign-in shows the retry line.
+- `children` show under the buttons, for what the person is signing in for or a way back.
+- Focus moves to each step's heading. Back returns it to Create. Enter in the name field creates the Account.
+
+### Approval: `DexterAccountApproval` and `useDexterApprovalGate`
+
+```tsx
+import { DexterAccountApproval, saveNameAfterOpeningStep, useDexterApprovalGate } from '@dexterai/connect/react';
+import { openAccount, type AccountStepView } from '@dexterai/connect';
+
+const { confirmStep, approve } = useDexterApprovalGate();
+const [view, setView] = useState<AccountStepView | null>(null);
+
+useEffect(() => {
+  const controller = new AbortController();
+  void openAccount({ identity, signal: controller.signal, confirmStep, onStep: next => {
+    saveNameAfterOpeningStep(identity, next);
+    setView(next);
+  } });
+  return () => controller.abort();
+}, [identity, confirmStep]);
+
+return view && <DexterAccountApproval view={view} onApprove={approve}>
+  <p>Your passkey approves everything in this Account.</p>
+</DexterAccountApproval>;
+```
+
+The gate holds each prepared step until the owner taps Approve with passkey.
+`approve` runs inside that tap, so browsers that need a user gesture for a
+passkey prompt see it as coming from the tap. It works with every Account flow
+that takes `confirmStep`.
+
+- The button is enabled only when the step is ready. The line under it reads Getting this ready…, Waiting for your passkey…, Sending… or Done., and before a step with more to come, "One more approval follows." or "N more approvals follow." Pass `counted` when the page has already said how many approvals there are.
+- "Authorize as {name}" above the button tells the person which passkey to pick. The name comes from `useDexterAccountName`; `accountName` sets it, and `null` hides the line.
+- `children` show above the button: what the approval is for.
 
 ## Canonical React integration
 
@@ -405,6 +674,12 @@ Dexter API while preserving provisional Wallet results for the opener. The root
 package continues to expose the complete identity transition rather than its
 private login and browser-roster steps.
 
+A hosted request never carries `prf`: `runHostedCeremony` refuses one with
+`prf_requires_first_party`. A PRF input in the server's sign-in options is
+removed before the ceremony, and any output the passkey returns is stripped
+from its answer and dropped, so the result the page posts to the opener holds
+only the identity fields.
+
 ### Repair a missing Vault record (deprecated)
 
 Deprecated: a Dexter Account has no Vault row. Kept until dexter-fe's pages move.
@@ -454,6 +729,38 @@ export async function handler(req: Request) {
 
 The server entry verifies ES256 signatures against Dexter's JWKS and checks the
 issuer and audience. `verifyDexterSession` verifies a token directly.
+
+### Dexter Account sessions
+
+A Dexter Account sign-in (`signInAccountIdentity`, `enrollAccountIdentity`,
+`DexterAccountEntry`, `useDexterAccountSession`) carries a session issued by
+Dexter's API, not the token `createDexterClient` checks. A backend that receives
+one checks it with `verifyAccountIdentitySession`:
+
+```ts
+import { authenticateAccountRequest, verifyAccountIdentitySession } from '@dexterai/connect/server';
+
+export async function handler(req: Request) {
+  const account = await authenticateAccountRequest(req); // or verifyAccountIdentitySession(token)
+  if (!account.isSignedIn) {
+    return new Response(account.reason, { status: account.reason === 'unavailable' ? 503 : 401 });
+  }
+  account.principal;  // the Account's passkey user handle: stable across sign-ins
+  account.credential; // { userHandle, credentialId, publicKey }
+  account.expiresAt;  // unix seconds
+  account.sessionId;  // this session's id, or null on older sessions
+}
+```
+
+It asks Dexter's fixed session endpoint
+(`https://api.dexter.cash/api/connect/account-identity/session`), because Dexter
+records sign-outs and checks that the passkey is still the one it stored; the
+token alone can't show either. It never throws. When it fails, `reason` is
+`no_token`, `invalid` (forged, signed out, the passkey changed, or a malformed
+answer), `expired`, or `unavailable` (Dexter couldn't be reached or failed:
+neither signed in nor signed out, so try again). Options: `fetch`, `signal`, and
+`timeoutMs` (default 10 000). The session identifies the person; it grants no
+spending authority.
 
 ## Agent authority
 

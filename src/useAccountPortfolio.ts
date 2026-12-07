@@ -3,16 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { AccountIdentityResult } from './accountIdentity';
+import { ConnectError } from './types';
 import { fetchAccountPortfolio, type AccountPortfolio } from './accountPortfolio';
 
 export interface UseAccountPortfolio extends AccountPortfolio {
   readonly loading: boolean;
+  /** The API's error code when the last read failed (`unauthorized` once the session has ended); otherwise `null`. */
+  readonly error: string | null;
   refresh(): Promise<void>;
 }
 
 interface OwnedPortfolio extends AccountPortfolio {
   key: string | null;
   loading: boolean;
+  error: string | null;
 }
 
 /** Mount while the account panel is open and the owner's Dexter Account session is known. */
@@ -31,7 +35,7 @@ export function useAccountPortfolio(identity: AccountIdentityResult | null): Use
     promise: Promise<void>;
   } | null>(null);
   const [state, setState] = useState<OwnedPortfolio>({
-    key, amount: null, partial: false, balances: null, loading: key !== null,
+    key, amount: null, partial: false, balances: null, loading: key !== null, error: null,
   });
 
   const refresh = useCallback((): Promise<void> => {
@@ -42,16 +46,17 @@ export function useAccountPortfolio(identity: AccountIdentityResult | null): Use
     inFlight.current?.controller.abort();
     const request = ++generation.current;
     const controller = new AbortController();
-    setState({ key, amount: null, partial: false, balances: null, loading: true });
+    setState({ key, amount: null, partial: false, balances: null, loading: true, error: null });
     const promise = (async () => {
       try {
         const portfolio = await fetchAccountPortfolio(selected, { signal: controller.signal });
         if (!controller.signal.aborted && currentKey.current === key && generation.current === request) {
-          setState({ key, ...portfolio, loading: false });
+          setState({ key, ...portfolio, loading: false, error: null });
         }
-      } catch {
+      } catch (cause) {
         if (!controller.signal.aborted && currentKey.current === key && generation.current === request) {
-          setState({ key, amount: null, partial: false, balances: null, loading: false });
+          setState({ key, amount: null, partial: false, balances: null, loading: false,
+            error: cause instanceof ConnectError ? cause.code : 'account_unavailable' });
         }
       } finally {
         if (inFlight.current?.controller === controller) inFlight.current = null;
@@ -73,9 +78,9 @@ export function useAccountPortfolio(identity: AccountIdentityResult | null): Use
   // Render-time ownership prevents a previous amount flashing during the
   // interval between an Account change and the next effect.
   const visible = state.key === key && key !== null ? state
-    : { amount: null, partial: false, balances: null, loading: key !== null };
+    : { amount: null, partial: false, balances: null, loading: key !== null, error: null };
   return {
     amount: visible.amount, partial: visible.partial, balances: visible.balances,
-    loading: visible.loading, refresh,
+    loading: visible.loading, error: visible.error, refresh,
   };
 }

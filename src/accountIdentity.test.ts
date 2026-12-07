@@ -21,7 +21,7 @@ const challenge = bytesToBase64url(new Uint8Array(32).fill(4));
 const result = {
   profile: 'account-identity-v1',
   session: { accessToken: 'signed-identity-session', expiresAt: 2_000_000_000, expiresIn: 2_592_000, tokenType: 'Bearer' },
-  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])) },
+  credential: { userHandle, credentialId, publicKey: bytesToBase64(new Uint8Array([2, ...new Uint8Array(32).fill(5)])), prfEnabled: true },
 };
 const authentication = {
   id: credentialId, rawId: credentialId, type: 'public-key' as const, clientExtensionResults: {},
@@ -55,6 +55,18 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+describe('prfEnabled on the sign-in and enrolment answers', () => {
+  it.each([
+    ['true', true, true], ['false', false, false], ['null', null, null], ['absent', undefined, null], ['a string', 'yes', null],
+  ])('passes %s through as the credential\'s prfEnabled', async (_label, sent, read) => {
+    const credential = { ...result.credential, prfEnabled: sent };
+    setupFetch(loginChallenge, { ...result, credential });
+    expect((await signInAccountIdentity()).credential.prfEnabled).toBe(read);
+    setupFetch(enrollChallenge, { ...result, credential });
+    expect((await enrollAccountIdentity()).credential.prfEnabled).toBe(read);
+  });
+});
+
 describe('new Account credential identity', () => {
   it('signs in without Vault fields or writes to a wallet/session store', async () => {
     const writes = vi.spyOn(Storage.prototype, 'setItem');
@@ -72,6 +84,21 @@ describe('new Account credential identity', () => {
     expect(phases.mock.calls.flat()).toEqual(['challenge', 'passkey', 'verifying']);
     expect(writes).not.toHaveBeenCalled();
     expect(startRegistration).not.toHaveBeenCalled();
+  });
+
+  it('passes the API\'s sign-in refusal code through as the ConnectError code', async () => {
+    // A passkey Dexter has no Account for: the code DexterAccountEntry answers with its own line.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'credential_unknown' }), { status: 404 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'credential_unknown' });
+    // A Wallet-era passkey at the Account sign-in: dexter-api's deliberate 409.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_wallet_passkey' }), { status: 409 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_wallet_passkey' });
+    // What dexter-api sends today for every refused sign-in, an unknown passkey included.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_verification_failed' }), { status: 400 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_verification_failed' });
   });
 
   it('enrolls the server-assigned identity with one credential ceremony and no wallet initialization', async () => {
@@ -259,6 +286,13 @@ describe('first-party proof for one pending request', () => {
   function at(url: string) {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
   }
+
+  it('passes a Wallet-era passkey\'s 409 refusal through on the request\'s sign-in', async () => {
+    at(review);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_wallet_passkey' }), { status: 409 })));
+    await expect(signInAccountAccess({ accountRequest: request })).rejects.toMatchObject({ code: 'account_identity_wallet_passkey' });
+  });
 
   it.each(['login', 'enroll'])('binds the challenge and %s completion to the original ticket', async operation => {
     at(review);

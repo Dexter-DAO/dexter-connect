@@ -8,6 +8,10 @@ import {
 import { base64ToBytes, base64urlToBytes, bytesToBase64, bytesToBase64url } from './base64';
 import { readErrorCode } from './httpError';
 import { openCeremonyPopup, shouldUsePopup } from './popup';
+import {
+  ceremonyOptions, checkPrfRequest, deliverPrfOutput, refusePrfOverPopup, takePrfOutput, wipePrfOutput,
+  type DexterPrfRequest, type PrfOutputBytes,
+} from './prf';
 import { DEXTER_RP_ID, resolveDexterApiBase, resolveDexterConnectHost } from './trust';
 import { ConnectError, type CeremonyPhase } from './types';
 
@@ -26,6 +30,18 @@ export interface AccountIdentityCredential {
   readonly credentialId: string;
   /** Standard base64, 33-byte compressed P-256 public key. */
   readonly publicKey: string;
+  /**
+   * Whether the passkey's creation reported the PRF extension enabled, as
+   * Dexter stored it: `true`, `false`, or `null` when the creation said
+   * nothing. Seal only when it is `true`. connect sets it on every sign-in,
+   * enrolment and session read.
+   */
+  readonly prfEnabled?: boolean | null;
+}
+
+/** The API's `prfEnabled`, untouched: `true`, `false`, or `null` for anything else (the creation said nothing). */
+export function prfEnabledFrom(value: unknown): boolean | null {
+  return value === true || value === false ? value : null;
 }
 
 export interface AccountIdentityResult {
@@ -50,6 +66,16 @@ interface AccountIdentityConfig {
   readonly connectHost?: string;
   readonly transport?: 'auto' | 'popup' | 'inline';
   readonly onPhase?: (phase: CeremonyPhase) => void;
+  /**
+   * Evaluate the passkey's PRF on the page's own `prf.inputs` in this
+   * ceremony and receive the output in memory. Pass it only for an explicit
+   * unlock the person asked for (or at creation); a plain sign-in never asks
+   * for PRF. A PRF input in the server's options is ignored. Inline on
+   * `https://dexter.cash` only: with the popup transport the call fails with
+   * `prf_requires_first_party` before any window opens. The output is never
+   * part of the result, never posted and never stored.
+   */
+  readonly prf?: DexterPrfRequest;
 }
 
 export interface SignInAccountIdentityConfig extends AccountIdentityConfig {
@@ -112,6 +138,7 @@ function normalizeResult(value: unknown): AccountIdentityResult {
     profile: 'account-identity-v1', session: normalizeSession(value.session),
     credential: Object.freeze({
       userHandle: credential.userHandle, credentialId: credential.credentialId, publicKey: credential.publicKey,
+      prfEnabled: prfEnabledFrom(credential.prfEnabled),
     }),
   });
 }
@@ -238,10 +265,10 @@ export async function signInAccountIdentity(config: SignInAccountIdentityConfig 
 }
 
 /** Authenticate the active first-party request with a fresh passkey assertion. */
-export async function signInAccountAccess(config: Pick<SignInAccountIdentityConfig, 'targetUserHandle' | 'onPhase'> & {
+export async function signInAccountAccess(config: Pick<SignInAccountIdentityConfig, 'targetUserHandle' | 'onPhase' | 'prf'> & {
   readonly accountRequest: AccountRefusalRequest;
 }): Promise<AccountAccessResult> {
-  return signIn({ targetUserHandle: config.targetUserHandle, onPhase: config.onPhase, transport: 'inline' },
+  return signIn({ targetUserHandle: config.targetUserHandle, onPhase: config.onPhase, prf: config.prf, transport: 'inline' },
     normalizeAccessResult, bindRefusalRequest(config.accountRequest));
 }
 
@@ -254,31 +281,44 @@ async function signIn<T extends AccountIdentityResult>(config: SignInAccountIden
   if (targetUserHandle !== undefined && !canonicalBase64url(targetUserHandle, 16)) {
     throw new ConnectError('invalid_target_account');
   }
+  const prf = checkPrfRequest(config.prf);
+  const popup = shouldUsePopup(transport);
+  if (popup) refusePrfOverPopup(prf);
   return serializeCeremony(async () => {
     let result: T;
-    if (shouldUsePopup(transport)) {
-      result = decode(await openCeremonyPopup('account-signin', {
-        connectHost, ...(targetUserHandle === undefined ? {} : { targetUserHandle }),
-      }));
-    } else {
-      assertInlineOrigin();
-      onPhase?.('challenge');
-      const optionsJSON = loginOptions(await post(apiBase, 'login-challenge', context));
-      onPhase?.('passkey');
-      let credential;
-      try { credential = await startAuthentication({ optionsJSON }); }
-      catch (cause) { throw ceremonyError(cause); }
-      onPhase?.('verifying');
-      result = decode(await post(apiBase, 'login', { credential, ...context }));
-      if (result.credential.credentialId !== credential.id ||
-          (credential.response.userHandle && result.credential.userHandle !== credential.response.userHandle)) {
-        throw new ConnectError('account_identity_credential_mismatch');
+    let output: PrfOutputBytes | null = null;
+    try {
+      if (popup) {
+        result = decode(await openCeremonyPopup('account-signin', {
+          connectHost, ...(targetUserHandle === undefined ? {} : { targetUserHandle }),
+        }));
+      } else {
+        assertInlineOrigin();
+        onPhase?.('challenge');
+        // A server's PRF input is never evaluated; the page's inputs are the only ones.
+        const optionsJSON = ceremonyOptions(loginOptions(await post(apiBase, 'login-challenge', context)), prf, 'get');
+        onPhase?.('passkey');
+        let credential;
+        try { credential = await startAuthentication({ optionsJSON }); }
+        catch (cause) { throw ceremonyError(cause); }
+        // Before anything serialises the answer: the output stays on this page.
+        output = takePrfOutput(credential);
+        onPhase?.('verifying');
+        result = decode(await post(apiBase, 'login', { credential, ...context }));
+        if (result.credential.credentialId !== credential.id ||
+            (credential.response.userHandle && result.credential.userHandle !== credential.response.userHandle)) {
+          throw new ConnectError('account_identity_credential_mismatch');
+        }
       }
+      if (targetUserHandle !== undefined && result.credential.userHandle !== targetUserHandle) {
+        throw new ConnectError('target_account_mismatch');
+      }
+      deliverPrfOutput(output, prf);
+      output = null;
+      return result;
+    } finally {
+      wipePrfOutput(output);
     }
-    if (targetUserHandle !== undefined && result.credential.userHandle !== targetUserHandle) {
-      throw new ConnectError('target_account_mismatch');
-    }
-    return result;
   });
 }
 
@@ -288,10 +328,10 @@ export async function enrollAccountIdentity(config: EnrollAccountIdentityConfig 
 }
 
 /** Enroll on the original first-party request and obtain its distinct refusal proof. */
-export async function enrollAccountAccess(config: Pick<EnrollAccountIdentityConfig, 'name' | 'onPhase'> & {
+export async function enrollAccountAccess(config: Pick<EnrollAccountIdentityConfig, 'name' | 'onPhase' | 'prf'> & {
   readonly accountRequest: AccountRefusalRequest;
 }): Promise<AccountAccessResult> {
-  return enroll({ name: config.name, onPhase: config.onPhase, transport: 'inline' },
+  return enroll({ name: config.name, onPhase: config.onPhase, prf: config.prf, transport: 'inline' },
     normalizeAccessResult, bindRefusalRequest(config.accountRequest));
 }
 
@@ -305,8 +345,11 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
     throw new ConnectError('invalid_account_identity_name');
   }
   const name = config.name?.trim() || 'Dexter';
+  const prf = checkPrfRequest(config.prf);
+  const popup = shouldUsePopup(transport);
+  if (popup) refusePrfOverPopup(prf);
   return serializeCeremony(async () => {
-    if (shouldUsePopup(transport)) {
+    if (popup) {
       let value: unknown;
       try { value = await openCeremonyPopup('account-enroll', { connectHost, name }); }
       catch (cause) {
@@ -325,16 +368,59 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
     onPhase?.('challenge');
     const options = enrollmentOptions(await post(apiBase, 'enroll-challenge', context));
     const expectedUserHandle = options.user.id;
-    const optionsJSON = {
+    // The server's `prf: {}` switches PRF on for the new passkey; any input it carries is never evaluated.
+    const optionsJSON = ceremonyOptions({
       ...options, rp: { ...options.rp, name: 'Dexter' }, user: { ...options.user, name, displayName: name },
-    };
+    }, prf, 'create');
     onPhase?.('passkey');
     let credential;
     try { credential = await startRegistration({ optionsJSON }); }
     catch (cause) { throw ceremonyError(cause); }
-    onPhase?.('verifying');
-    return enrollmentResult(await post(apiBase, 'enroll', { credential, ...context }), decode, {
-      credentialId: credential.id, userHandle: expectedUserHandle,
-    });
+    // Some authenticators evaluate PRF at creation. The output stays on this page; `prf.enabled` goes on.
+    let output = takePrfOutput(credential);
+    try {
+      onPhase?.('verifying');
+      const result = enrollmentResult(await post(apiBase, 'enroll', { credential, ...context }), decode, {
+        credentialId: credential.id, userHandle: expectedUserHandle,
+      });
+      deliverPrfOutput(output, prf);
+      output = null;
+      return result;
+    } finally {
+      wipePrfOutput(output);
+    }
   });
+}
+
+/**
+ * Sign out of the Dexter Account. Ends this session on Dexter's servers, or
+ * with `everywhere` every session of the same passkey, on every device. The
+ * API answers 204, also for a session that was already signed out. A session
+ * the API no longer accepts (expired) counts as signed out, except with
+ * `everywhere`, which needs a live session to reach the others. The caller
+ * then forgets the session it stored.
+ */
+export async function signOutAccountIdentity(config: {
+  readonly identity: AccountIdentityResult;
+  readonly everywhere?: boolean;
+  readonly apiBase?: string;
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  const apiBase = resolveDexterApiBase(config.apiBase);
+  const token = config.identity?.session?.accessToken;
+  if (typeof token !== 'string' || token.length === 0 || /\s/.test(token)) throw new ConnectError('account_session_required');
+  const everywhere = config.everywhere === true;
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${ACCOUNT_IDENTITY_API_PATH}/session${everywhere ? '?scope=all' : ''}`, {
+      method: 'DELETE', headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      credentials: 'omit', cache: 'no-store', redirect: 'error', signal: config.signal,
+    });
+  } catch {
+    if (config.signal?.aborted) throw new ConnectError('user_cancelled');
+    throw new ConnectError('account_identity_unavailable');
+  }
+  if (response.status === 204) return;
+  if (response.status === 401 && !everywhere) return;
+  throw new ConnectError(response.ok ? 'account_identity_result_malformed' : await readErrorCode(response));
 }

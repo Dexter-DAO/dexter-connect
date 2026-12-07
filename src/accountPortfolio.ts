@@ -16,7 +16,7 @@ const DOLLAR_MINTS: ReadonlySet<string> = new Set([
 export interface AccountPortfolio {
   /** Dollar value of the Account's USDC, formatted, or `null` when nothing priced is held. */
   readonly amount: string | null;
-  /** True when the Account also holds SOL or tokens that are not counted in `amount`. */
+  /** True when the Account also holds something not counted in `amount`: without API prices, SOL or any token but USDC. */
   readonly partial: boolean;
   /** The Account balances the amount was read from; `null` until a read succeeds. */
   readonly balances: AccountBalances | null;
@@ -53,8 +53,20 @@ function toDecimal(units: bigint, decimals: number): string {
   return fraction ? `${units / scale}.${fraction}` : `${units / scale}`;
 }
 
-/** Turn Account balances into the value the account panel shows. */
+/**
+ * Turn Account balances into the value the account panel shows. When the API
+ * prices the holdings, its total is the value (SOL and listed tokens count);
+ * otherwise only USDC counts, one dollar per token.
+ */
 export function summarizeAccountBalances(balances: AccountBalances): AccountPortfolio {
+  if (balances.holdings !== undefined) {
+    const held = balances.holdings.filter(holding => BigInt(holding.amount.amount) > 0n);
+    const unpriced = held.some(holding => holding.valueUsd === null);
+    const priced = held.some(holding => holding.valueUsd !== null);
+    const total = unpriced ? balances.pricedTotalUsd ?? null : balances.totalUsd ?? balances.pricedTotalUsd ?? null;
+    const amount = (priced || !unpriced) && total !== null ? formatUsd(total) : null;
+    return Object.freeze({ amount, partial: unpriced, balances });
+  }
   let dollars = 0n;
   let dollarDecimals = 6;
   let dollarHeld = false;

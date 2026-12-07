@@ -128,6 +128,12 @@ export async function runHostedCeremony(
   request: HostedCeremonyRequest,
 ): Promise<SignInResult | HostedContinueResult | CreateWalletResult | RecoverOutcome | AccountIdentityResult> {
   assertHostedCeremonyOrigin();
+  // This page may answer a third-party opener. A PRF output never crosses to one: the hosted
+  // ceremonies take no PRF receiver, and connect strips any output from the passkey's answer.
+  if (request !== null && typeof request === 'object' && 'prf' in request) {
+    throw new ConnectError('prf_requires_first_party',
+      'PRF output is delivered only inline on https://dexter.cash, never through the hosted popup');
+  }
   if (request.operation === 'account-signin') {
     return signInAccountIdentity({
       apiBase: DEXTER_API_BASE, transport: 'inline',
