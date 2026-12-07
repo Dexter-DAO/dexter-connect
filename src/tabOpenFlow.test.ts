@@ -98,10 +98,13 @@ async function quoted(): Promise<TabOpenQuote> {
 }
 
 type Member = Record<string, unknown>;
-function prompt(n: number, remaining: number, members: Member[]) {
+function prompt(n: number, remaining: number, members: Member[], extra: Record<string, unknown> = {}) {
   return json({ status: 'approval-needed', operationId: `op_${n}`, flow: 'tab', step: 'open-tab', kind: 'passkey',
-    stepsRemaining: remaining, summary: 'API words', statement: 'API statement', members, terms, publicKey: publicKey() });
+    stepsRemaining: remaining, summary: 'API words', statement: 'API statement', members, terms, publicKey: publicKey(), ...extra });
 }
+/** W10: the SDK's prepared approval in its own JSON, trimmed; its one authorization's challenge is the prompt's (9s). */
+const sdkOperation = (challengeHex = '09'.repeat(32)) => ({ profile: 'account-passkey-attempt-v2', feePayer: FEE_PAYER,
+  targetDigest: { bytes: 'ab'.repeat(32) }, authorizations: [{ nonce: { bigint: '3' }, challenge: { bytes: challengeHex } }] });
 /** A prompt whose approval landed on its own (the permission form). */
 const landedPrompt = (n: number, next: string) => json({ operationId: `op_${n}`, status: 'confirmed', signature: `sig${n}`, next });
 /** W3: an issuer-form list the passkey approved, held unsent until this device co-signs. */
@@ -207,6 +210,49 @@ describe('openTab', () => {
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
     expect(calls[4].body).toMatchObject({ operationId: 'op_cosign' });
     expect(await signedOver(calls[4].body, message)).toBe(true);
+  });
+
+  it('carries the SDK\'s approval and lines to the page untouched, and refuses an approval the passkey would not sign', async () => {
+    const quote = await quoted();
+    const opener = quote.opener;
+    const list = ownerList(world(opener));
+    const lines = ['Let this device open Tabs for your Account.', 'Set up your Account for Tabs, once.',
+      'Open a Tab with Paperlane, up to 25.00 devnet USDC, until Dec 13, 2026, 1:00 AM EST.'];
+    const operation = sdkOperation();
+    replies.push(me(), prompt(0, 1, list, { passkeyOperation: operation, lines }), heldPrompt(0), cosignStep(opener, list), opened('op_cosign'));
+    const views: AccountStepView[] = [];
+    const prompts: Array<{ lines: unknown; passkeyOperation: unknown }> = [];
+    await openTab({ identity, deviceKey, quote, programs: PROGRAMS, onStep: view => views.push(view), onPrompt: entry => prompts.push(entry) });
+    expect(prompts[0].lines).toEqual(lines);
+    expect(prompts[0].passkeyOperation).toEqual(operation);
+    const shown = views.find(view => view.phase === 'passkey')!;
+    expect([shown.lines, shown.passkeyOperation, shown.statement]).toEqual([lines, operation, 'API statement']);
+    // A prompt without them says so: null, never words connect made up.
+    replies.push(me(), prompt(0, 1, list), heldPrompt(0), cosignStep(opener, list), opened('op_cosign'));
+    const plain: AccountStepView[] = [];
+    await openTab({ identity, deviceKey, quote, programs: PROGRAMS, onStep: view => plain.push(view) });
+    expect(plain.find(view => view.phase === 'passkey')).toMatchObject({ lines: null, passkeyOperation: null });
+    // An SDK approval for another challenge: refused before the prompt is shown or the passkey asked.
+    webauthn.startAuthentication.mockClear();
+    replies.push(me(), prompt(0, 1, list, { passkeyOperation: sdkOperation('0a'.repeat(32)), lines }));
+    await expect(openTab({ identity, deviceKey, quote, programs: PROGRAMS })).rejects.toMatchObject({ code: 'account_challenge_refused' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('names the SDK\'s refusals: a money step with no approved line, a list that does not fit', async () => {
+    const quote = await quoted();
+    replies.push(me(), json({ error: 'passkey_no_statement_line', message: 'The Tab cannot open on these terms.',
+      sdk: 'PASSKEY_NO_STATEMENT_LINE:create_mandate' }, 409));
+    expect(await openTab({ identity, deviceKey, quote, programs: PROGRAMS }))
+      .toEqual({ status: 'sdk-refused', code: 'PASSKEY_NO_STATEMENT_LINE', target: 'create_mandate' });
+    replies.push(me(), json({ error: 'tab_list_under_floor', message: 'The Tab cannot open on these terms.', sdk: 'TAB_LIST_UNDER_FLOOR' }, 409));
+    expect(await openTab({ identity, deviceKey, quote, programs: PROGRAMS })).toEqual({ status: 'sdk-refused', code: 'TAB_LIST_UNDER_FLOOR', target: null });
+    // At the quote too, and only for a code shaped as the SDK's.
+    replies.push(me(), json({ error: 'tab_list_too_large', sdk: 'TAB_LIST_TOO_LARGE' }, 409));
+    expect(await quoteTab({ identity, open, deviceKey })).toEqual({ status: 'sdk-refused', code: 'TAB_LIST_TOO_LARGE', target: null });
+    replies.push(me(), json({ error: 'chain_refused', sdk: 'not an SDK code' }, 503));
+    await expect(quoteTab({ identity, open, deviceKey })).rejects.toMatchObject({ code: 'chain_refused' });
+    expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
 
   it('opens in the permission form: the owner\'s list without the opening, then this device signs the opening alone', async () => {

@@ -4,14 +4,19 @@
 // the transaction this device co-signs) and never reads a route's envelope.
 // This file reads the envelope SERVERS' routes put around them (sealing
 // CONTRACT.md section 5) and, where the contract does not yet say it for the
-// issuer form ruled on Dec 6, what connect assumes, each marked W1 to W9 (the
-// list is in PR #30's body). When the API's routes settle, this is the one
+// issuer form ruled on Dec 6, what connect assumes, each marked W1 to W12 (the
+// list is in PR #30's body; W10 and W11 hold for every flow's prompt and are
+// read in approvalLines.ts). When the API's routes settle, this is the one
 // file that changes.
 //
 //   W1  A prompt keeps contract 5.3's envelope (`approval-needed`, step
 //       `open-tab`, kind `passkey`, `members`, `terms`, `stepsRemaining`); its
-//       members are the SDK's steps as JSON, the passkey approval without its
-//       operation.
+//       members are the SDK's steps as JSON (the own-money setup's too, with
+//       its `setupGroup`, not 5.4's `{ ownMoneySetup: true }` form), each
+//       member's passkey approval without its operation. The operation itself
+//       travels once, beside the members, as `passkeyOperation` (W10, in
+//       approvalLines.ts), with the SDK's `lines` (W11) when the API sends
+//       them. `statement` and `summary` stay the API's text, never shown.
 //   W2  In the issuer form the opening is the list's last member, carrying the
 //       SDK's `opens` and `opener`. The opening alone (contract 5.3 item 4)
 //       carries the SDK's whole step too, `opens` included.
@@ -39,6 +44,12 @@
 //       the passkey proof's secp256r1 check included; connect allows the
 //       page's SDK build's programs plus compute budget and secp256r1.
 //   W9  `stepsRemaining` counts prompts only; the signing steps carry 0.
+//   W10, W11  The SDK's prepared approval and its lines beside a prompt:
+//       approvalLines.ts.
+//   W12 An SDK refusal comes as a 4xx whose body names the SDK's code in
+//       `sdk`, as `CODE` or `CODE:target` (`PASSKEY_NO_STATEMENT_LINE:<target>`
+//       included). A step the fee payer sends alone ('prerequisites',
+//       'order-terms', 'migrate-authority-deployment') never reaches connect.
 
 import { isAddress } from './base58';
 import { base64urlToBytes, bytesToBase64url } from './base64';
@@ -74,7 +85,20 @@ export type TabOpenRefused =
   /** The identity grant does not name this quote's Tab and terms. Nothing was signed. */
   | { readonly status: 'grant-terms-mismatch' }
   /** Another approval on the Account took the permission's number first: quote again and approve once more. Nothing landed. */
-  | OpenTabRaced;
+  | OpenTabRaced
+  | TabSdkRefused;
+
+/**
+ * The SDK refused the opening by name (W12), before any prompt or, at complete, with nothing landed. `code` is the
+ * SDK's own (`TAB_LIST_TOO_LARGE`, `TAB_LIST_UNDER_FLOOR`, `PASSKEY_STATEMENT_LINE`, `PASSKEY_NO_STATEMENT_LINE`,
+ * `TAB_SETUP_NOT_NEVER_BINDING`, `TAB_PURCHASE_FIGURES_DIFFER`, ...), `target` the program function it names when it
+ * names one (`PASSKEY_NO_STATEMENT_LINE:<target>`: a money-moving approval with no approved line). The page words it.
+ */
+export interface TabSdkRefused {
+  readonly status: 'sdk-refused';
+  readonly code: string;
+  readonly target: string | null;
+}
 
 /** A prompt's parts beyond the shared approval envelope (W1). */
 export interface TabPromptWire {
@@ -211,6 +235,12 @@ export function tabRefusalFrom(cause: unknown, tab: string | null): TabOpenRefus
     case 'tab_quote_expired': return Object.freeze({ status: 'quote-expired' });
     case 'grant_terms_mismatch': return Object.freeze({ status: 'grant-terms-mismatch' });
     case 'tab_permission_raced': return tab === null ? null : racedFrom(details, tab);
-    default: return null;
+    default: return sdkRefusedFrom(details);
   }
+}
+
+/** W12: an SDK refusal the API passes on names the SDK's code in `sdk`, `CODE` or `CODE:target`. */
+function sdkRefusedFrom(details: Readonly<Record<string, unknown>>): TabSdkRefused | null {
+  const named = typeof details.sdk === 'string' ? /^([A-Z][A-Z0-9_]{2,79})(?::([a-z][a-z0-9_]{0,79}))?$/.exec(details.sdk) : null;
+  return named === null ? null : Object.freeze({ status: 'sdk-refused', code: named[1]!, target: named[2] ?? null });
 }

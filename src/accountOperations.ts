@@ -22,9 +22,10 @@ import {
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
+import { sdkApprovalFrom, type SdkApproval } from './approvalLines';
 import {
   checkTabPrompt, isTabSigning, tabEarlyAnswerFrom, tabHeldUntil, tabPromptFrom, tabRecordedFrom, tabRefusalFrom, tabSigningBody,
-  tabSigningFrom, type TabOpenEarly, type TabOpenRefused,
+  tabSigningFrom, type TabOpenEarly, type TabOpenRefused, type TabSdkRefused,
 } from './tabOpenWire';
 import { DEXTER_API_BASE, DEXTER_RP_ID } from './trust';
 import { ConnectError } from './types';
@@ -259,8 +260,19 @@ export interface AccountStepView {
   readonly step: string;
   /** The API's wording, for a step the page does not know yet. */
   readonly summary: string;
-  /** The kit's own text for what the passkey signs, when the API sends it. */
+  /** The API's text for what the passkey signs, when it sends one: data, never the line a screen shows. */
   readonly statement: string | null;
+  /**
+   * The SDK's lines for this prompt as the API sent them (accountPasskeyStatement's output, in signing order),
+   * untouched; `null` when the API sends none. The line a screen shows is the one the page's SDK computes from
+   * `passkeyOperation`; connect writes and checks no sentence of its own.
+   */
+  readonly lines?: readonly string[] | null;
+  /**
+   * The SDK's prepared approval for this prompt, in the SDK's JSON, untouched, for the page's SDK to verify and word
+   * (`accountPasskeyStatement`); its challenge is checked to be the one the passkey signs. `null` when the API sends none.
+   */
+  readonly passkeyOperation?: Readonly<Record<string, unknown>> | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   /** Set for a connection's approval or stop. */
@@ -387,6 +399,8 @@ interface PreparedStep {
   readonly connection: AccountConnectionDetails | null;
   readonly tab: AccountTabCloseDetails | null;
   readonly stopAll: AccountStopAllDetails | null;
+  /** The SDK's prepared approval and its lines, as the API sent them (approvalLines.ts, W10 and W11). */
+  readonly sdk: SdkApproval;
   readonly publicKey: {
     readonly challenge: string;
     readonly rpId: typeof DEXTER_RP_ID;
@@ -659,6 +673,8 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
   // The approval must be the session's own passkey, for this site, with user verification. Anything else
   // would not be accepted on chain, so it is refused before the owner is prompted.
   const publicKey = publicKeyFrom(value.publicKey, identity);
+  // What the SDK says this prompt approves, carried untouched; its approval's challenge must be the one signed.
+  const sdk = sdkApprovalFrom(value, base64urlToBytes(publicKey.challenge));
   const remaining = value.stepsRemaining;
   return Object.freeze({
     operationId: value.operationId, step: value.step, summary: value.summary,
@@ -669,6 +685,7 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
     connection: flow === 'connection' && value.step !== STOP_ALL_STEP ? connectionDetailsFrom(value.details) : null,
     stopAll: flow === 'connection' && value.step === STOP_ALL_STEP ? stopAllDetailsFrom(value.details) : null,
     tab: flow === 'tab' && value.step === 'close-tab' ? tabCloseFrom(value.details) : null,
+    sdk,
     publicKey,
   });
 }
@@ -837,7 +854,7 @@ interface FlowWatch {
   /** An answer that ends the flow before any step (a Tab already recorded): `true` to stop there. */
   readonly early?: (answer: Record<string, unknown>) => boolean;
   /** A passkey step's further parts, checked before its view is shown or the passkey asked: what the view adds. */
-  readonly extend?: (answer: Record<string, unknown>, promptsDone: number) => Partial<AccountStepView>;
+  readonly extend?: (answer: Record<string, unknown>, promptsDone: number, sdk: SdkApproval) => Partial<AccountStepView>;
   /** Steps this device's key signs, with no prompt: which answers they are, and each checked and signed before anything is sent. */
   readonly signing?: {
     readonly is: (answer: Record<string, unknown>) => boolean;
@@ -944,9 +961,10 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll }, ready.answer);
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
+        lines: prepared.sdk.lines, passkeyOperation: prepared.sdk.passkeyOperation,
         stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll, signature: null,
-        ...watch?.extend?.(ready.answer, promptsDone),
+        ...watch?.extend?.(ready.answer, promptsDone, prepared.sdk),
       };
       if (config.confirmStep) {
         config.onStep?.({ ...view, phase: 'ready' });
@@ -1858,11 +1876,15 @@ export interface TabOpenPrompt {
   readonly members: readonly AccountStepMember[];
   readonly memberCount: number;
   readonly lineCount: number;
+  /** The SDK's lines as the API sent them, untouched (`null` when none): see `AccountStepView.lines`. */
+  readonly lines: readonly string[] | null;
+  /** The SDK's prepared approval, untouched (`null` when none): the page's SDK words the prompt from it. */
+  readonly passkeyOperation: Readonly<Record<string, unknown>> | null;
 }
 
-export type { TabOpenEarly, TabOpenRefused } from './tabOpenWire';
+export type { TabOpenEarly, TabOpenRefused, TabSdkRefused } from './tabOpenWire';
 
-export type TabQuoteResult = TabOpenQuote | TabOpenEarly;
+export type TabQuoteResult = TabOpenQuote | TabOpenEarly | TabSdkRefused;
 
 export type OpenTabOutcome =
   | {
@@ -1911,7 +1933,7 @@ export async function quoteTab(config: Pick<AccountOperationConfig, 'identity' |
     value = await call(config.identity, 'POST', '/tabs/open/quote', { ...request, opener: { credential: key.address } }, false, config.signal);
   } catch (cause) {
     const early = tabRefusalFrom(cause, null);
-    if (early && (early.status === 'unavailable' || early.status === 'principal-not-active')) return early;
+    if (early && (early.status === 'unavailable' || early.status === 'principal-not-active' || early.status === 'sdk-refused')) return early;
     throw cause;
   }
   if (record(value) && value.status === 'recorded') return tabRecordedFrom(value);
@@ -2003,14 +2025,15 @@ export async function openTab(config: AccountOperationConfig & ({
           seen.early = early;
           return true;
         },
-        extend: (answer, promptsDone) => {
+        extend: (answer, promptsDone, sdk) => {
           const wire = tabPromptFrom(answer);
           if (wire.terms !== undefined) checkSameTerms(tabTermsFrom(wire.terms), quote.terms);
           const shown = tabStepMembersFrom(wire.members, expected);
           seen.shown = shown;
           const { kind, members, memberCount, lineCount } = shown;
           const position = stepPosition(promptsDone, wire.stepsRemaining);
-          config.onPrompt?.(Object.freeze({ operationId: wire.operationId, kind, position, members, memberCount, lineCount }));
+          config.onPrompt?.(Object.freeze({ operationId: wire.operationId, kind, position, members, memberCount, lineCount,
+            lines: sdk.lines, passkeyOperation: sdk.passkeyOperation }));
           return { kind, position, members, memberCount, lineCount, operationId: wire.operationId };
         },
         confirmed: step => {

@@ -8,6 +8,11 @@
 //   dist/tab-lines.d.ts     sha256 2f1ee25a54c97d38116925ad37c8fd844bca7296036bb0718940af631ec7307b (TabTokenFact, TabClusterFact)
 //   dist/tab-proofs.d.ts    sha256 e2005d16308a6abca9b025329e65e3741e3c7c537b5f611a39287ca35ec5cbb9 (ProofOrder, ProofDeferred)
 //   dist/known-mints.d.ts   (AccountKnownMint)
+// Brought forward to the SDK SOURCE on the merged line, read only, until its next package (0.1.0-merged.2-bookstore.1):
+//   /home/branchmanager/worktrees/account-sdk-merged-20261206 at fcce4ab3 ("BATCH 1c"),
+//   foundation/onchain/client/src/tab-open.ts sha256 2f738e99e6b93494a320e11837e1bb6081907c207db755059cbcd8453022a826.
+//   The one change to these declarations since shape.1: OpenTabStep['name'] gains 'migrate-authority-deployment'.
+//   The others (tab-lines, tab-proofs, known-mints types) are unchanged there.
 // To refresh: replace the declarations below with the new files' (from `OpenTabApproval` to `OpenTabPreparation` in
 // tab-open.d.ts, and the four types named above), update the hashes, and run `tsc --noEmit`; the type test fails
 // wherever connect's step shapes no longer match.
@@ -72,7 +77,7 @@ export type OpenTabApproval = {
 };
 /** One transaction of the opening, in order. `signers` are the native keys that sign it (the fee payer first). */
 export interface OpenTabStep {
-    name: 'prerequisites' | 'register-opener' | 'custody' | 'facility' | 'line' | 'standing-terms' | 'budget' | 'permission' | 'order-terms' | 'opening' | 'close-tab' | 'end' | 'close-offer-link' | 'close-key-record';
+    name: 'prerequisites' | 'register-opener' | 'custody' | 'facility' | 'line' | 'standing-terms' | 'budget' | 'permission' | 'order-terms' | 'opening' | 'close-tab' | 'end' | 'close-offer-link' | 'close-key-record' | 'migrate-authority-deployment';
     /** The program function the step's instruction calls, exactly as the program's lib.rs names it. */
     action?: string;
     /** The cluster the step's amounts were read on, and their token as the known-mint lookup proves it. */

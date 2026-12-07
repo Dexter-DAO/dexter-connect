@@ -147,6 +147,7 @@ export type {
   TabOpenPrompt,
   TabOpenEarly,
   TabOpenRefused,
+  TabSdkRefused,
   TabQuoteResult,
   OpenTabOutcome,
   AccountGrantCreated,

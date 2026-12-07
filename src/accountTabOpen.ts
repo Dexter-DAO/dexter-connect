@@ -240,7 +240,7 @@ export function refuseTabOpenPrf(config: { readonly prf?: unknown }): void {
 
 /** The SDK's step names (OpenTabStep['name']), matched by a type test. */
 export type TabStepName = 'prerequisites' | 'register-opener' | 'custody' | 'facility' | 'line' | 'standing-terms' | 'budget'
-  | 'permission' | 'order-terms' | 'opening' | 'close-tab' | 'end' | 'close-offer-link' | 'close-key-record';
+  | 'permission' | 'order-terms' | 'opening' | 'close-tab' | 'end' | 'close-offer-link' | 'close-key-record' | 'migrate-authority-deployment';
 
 type Measured = { readonly wireBytes: number; readonly addresses: number; readonly signatures: number };
 type KeyJson = { readonly keyKind: number; readonly key: string };
@@ -371,9 +371,11 @@ export interface AccountStepMembers {
 }
 
 /**
- * The SDK step names a prompt may hold, and their kinds. 'prerequisites' and
- * 'order-terms' are never members (the fee payer sends them alone, with no
- * prompt), nor are the four closing steps: any of them refuses the prompt.
+ * The SDK step names a prompt may hold, and their kinds. 'prerequisites',
+ * 'order-terms' and 'migrate-authority-deployment' (the Registry's deployment
+ * record brought up to the upgraded programs, sent ahead of everything) are
+ * never members: the fee payer sends them alone, with no prompt. Nor are the
+ * four closing steps. Any of them refuses the prompt.
  */
 const KIND_BY_NAME: Readonly<Partial<Record<string, AccountStepMemberKind>>> = Object.freeze({
   'register-opener': 'register-device',

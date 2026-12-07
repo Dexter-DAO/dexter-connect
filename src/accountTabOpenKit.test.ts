@@ -143,6 +143,7 @@ describe('openTab steps in the SDK\'s shape', () => {
     ['prerequisites inside a prompt', () => [...list(), { ...named(list(), 'budget'), name: 'prerequisites' }]],
     ['the order-terms record inside a prompt', () => [{ ...named(list(), 'budget'), name: 'order-terms' }, ...list()]],
     ['a closing step inside a prompt', () => [{ ...named(list(), 'budget'), name: 'close-tab' }]],
+    ['the deployment record\'s migration inside a prompt', () => [{ ...named(list(), 'budget'), name: 'migrate-authority-deployment' }, ...list()]],
     ['an owner action name in place of a step name', () => [{ ...named(list(), 'budget'), name: 'create_financier_custody' }]],
   ])('refuses a prompt with %s before it is shown', (_label, build) => {
     expect(() => tabStepMembersFrom(build(), expected)).toThrow(expect.objectContaining({ code: 'account_operation_mismatch' }));
