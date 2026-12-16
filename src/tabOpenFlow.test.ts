@@ -160,6 +160,34 @@ describe('quoteTab', () => {
     expect(((await quoteTab({ identity, open, deviceKey })) as TabOpenQuote).opener).toBe(opener);
   });
 
+  it('sends the reader\'s time zone on the quote and on the opening, the same, and no key at all when the page gives none', async () => {
+    const zoned = { ...open, timeZone: 'America/New_York' };
+    replies.push(me(), json({ quoteId: 'quote_tz', expiresAt: new Date(Date.now() + 600_000).toISOString(), terms }));
+    const quote = await quoteTab({ identity, open: zoned, deviceKey }) as TabOpenQuote;
+    expect(quote.request.timeZone).toBe('America/New_York');
+    replies.push(me(), json({ status: 'recorded', tabId: TAB, state: 'open' }));
+    await openTab({ identity, deviceKey, quote, programs: PROGRAMS });
+    expect(calls.map(entry => `${entry.method} ${path(entry.url)}`)).toEqual(['GET /me', 'POST /tabs/open/quote', 'GET /me', 'POST /tabs/open/prepare']);
+    // The two bodies, exactly as sent: the same request, the time zone in both as the page gave it.
+    const request = `"offer":"${OFFER}","seller":"${SELLER}","cap":{"mint":"${MINT}","amount":"25000000"},"expiresAt":"${EXPIRES_ISO}",`
+      + `"timeZone":"America/New_York","opener":{"credential":"${quote.opener}"}`;
+    expect(calls[1].raw).toBe(`{${request}}`);
+    expect(calls[3].raw).toBe(`{${request},"quoteId":"quote_tz"}`);
+    // By quoteId too: the quote this page kept carries it.
+    replies.push(me(), json({ status: 'recorded', tabId: TAB, state: 'open' }));
+    await openTab({ identity, deviceKey, quoteId: 'quote_tz', programs: PROGRAMS });
+    expect(calls[5].raw).toBe(`{${request},"quoteId":"quote_tz"}`);
+    // Without it: neither body carries the key.
+    calls = [];
+    replies.push(me(), json({ quoteId: 'quote_plain', expiresAt: new Date(Date.now() + 600_000).toISOString(), terms }));
+    const plain = await quoteTab({ identity, open, deviceKey }) as TabOpenQuote;
+    replies.push(me(), json({ status: 'recorded', tabId: TAB, state: 'open' }));
+    await openTab({ identity, deviceKey, quote: plain, programs: PROGRAMS });
+    expect(calls[1].raw).not.toContain('timeZone');
+    expect(calls[3].raw).not.toContain('timeZone');
+    expect(calls[3].body).toEqual({ ...open, opener: { credential: plain.opener }, quoteId: 'quote_plain' });
+  });
+
   it('refuses to quote without the SDK\'s device key function, before any request', async () => {
     await expect(quoteTab({ identity, open } as never)).rejects.toMatchObject({ code: 'device_key_function_missing' });
     expect(calls).toEqual([]);

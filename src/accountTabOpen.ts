@@ -48,6 +48,12 @@ export interface OpenTabRequest {
   readonly expiresAt: string;
   /** Pin the terms digest (64 hex characters): refused if the prepared one differs. */
   readonly termsDigest?: string;
+  /**
+   * The reader's IANA time zone (`America/New_York`), so the times in the approval's lines read the same on the
+   * server's copy as in the browser; absent means UTC. A display claim only: it changes no instruction. Sent on both
+   * the quote and the opening, exactly as given.
+   */
+  readonly timeZone?: string;
 }
 
 /**
@@ -190,7 +196,7 @@ export function checkOpenTabRequest(value: unknown, now: number = Date.now()): O
   if (!value || typeof value !== 'object') invalid('open must be an object');
   const open = value as Record<string, unknown>;
   for (const key of Object.keys(open)) {
-    if (!['offer', 'offerVersion', 'seller', 'cap', 'expiresAt', 'termsDigest'].includes(key)) invalid(`unknown field ${key}`);
+    if (!['offer', 'offerVersion', 'seller', 'cap', 'expiresAt', 'termsDigest', 'timeZone'].includes(key)) invalid(`unknown field ${key}`);
   }
   if (!isAddress(open.offer)) invalid('offer must be the store\'s standing offer address');
   if (open.offerVersion !== undefined &&
@@ -208,6 +214,7 @@ export function checkOpenTabRequest(value: unknown, now: number = Date.now()): O
   if (open.termsDigest !== undefined && (typeof open.termsDigest !== 'string' || !/^[0-9a-f]{64}$/.test(open.termsDigest))) {
     invalid('termsDigest must be 64 lowercase hex characters');
   }
+  if (open.timeZone !== undefined && !isTimeZone(open.timeZone)) invalid('timeZone must be an IANA time zone name');
   return Object.freeze({
     offer: open.offer as string,
     ...(open.offerVersion === undefined ? {} : { offerVersion: open.offerVersion as number }),
@@ -215,7 +222,19 @@ export function checkOpenTabRequest(value: unknown, now: number = Date.now()): O
     cap: Object.freeze({ mint: cap.mint as string, amount: cap.amount as string }),
     expiresAt: new Date(ends).toISOString(),
     ...(open.termsDigest === undefined ? {} : { termsDigest: open.termsDigest as string }),
+    ...(open.timeZone === undefined ? {} : { timeZone: open.timeZone as string }),
   });
+}
+
+/** A time zone name this browser's Intl knows (`America/New_York`, `UTC`), 1 to 64 characters, carried exactly as given. */
+function isTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** A Tab opening goes into a Solana transaction, which the sealing ruling keeps PRF off. */

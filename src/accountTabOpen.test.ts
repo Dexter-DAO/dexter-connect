@@ -28,8 +28,25 @@ describe('openTab request', () => {
     ['a short digest', { ...open, termsDigest: 'ab' }],
     ['an identity grant (openTab takes it, not the quote)', { ...open, identityGrantId: 'grant_1' }],
     ['an unknown field', { ...open, payee: OFFER }],
+    ['an empty time zone', { ...open, timeZone: '' }],
+    ['a time zone that is a number', { ...open, timeZone: -5 }],
+    ['a time zone no one knows', { ...open, timeZone: 'Mars/Olympus' }],
+    ['a 65-character time zone', { ...open, timeZone: 'A'.repeat(65) }],
   ])('refuses %s with invalid_tab_open', (_label, request) => {
     expect(() => checkOpenTabRequest(request, NOW)).toThrow(expect.objectContaining({ code: 'invalid_tab_open' }));
+  });
+
+  it.each(['America/New_York', 'UTC', 'Asia/Kolkata'])('carries the reader\'s time zone %s exactly as given', timeZone => {
+    const checked = checkOpenTabRequest({ ...open, timeZone }, NOW);
+    expect(checked).toEqual({ ...open, expiresAt: '2026-12-13T06:00:00.000Z', timeZone });
+    expect(Object.isFrozen(checked)).toBe(true);
+    // Absent stays absent: no key, not an empty one.
+    expect('timeZone' in checkOpenTabRequest(open, NOW)).toBe(false);
+  });
+
+  it('refuses a time zone in the words of the other fields', () => {
+    expect(() => checkOpenTabRequest({ ...open, timeZone: 'Mars/Olympus' }, NOW))
+      .toThrow(expect.objectContaining({ code: 'invalid_tab_open', message: 'timeZone must be an IANA time zone name' }));
   });
 
   it('refuses a PRF request', () => {

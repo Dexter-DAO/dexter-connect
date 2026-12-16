@@ -9,6 +9,11 @@
 // read in approvalLines.ts). When the API's routes settle, this is the one
 // file that changes.
 //
+//   The request body (accountTabOpen.ts `OpenTabRequest`): contract 5.2's
+//       fields, plus `timeZone`, the reader's IANA time zone name for the
+//       times in the approval's lines (agreed with SERVERS, Dec 16; absent
+//       means UTC; an unknown name is refused 400). The quote and the prepare
+//       send the same request, `timeZone` included, exactly as the page gave it.
 //   W1  A prompt keeps contract 5.3's envelope (`approval-needed`, step
 //       `open-tab`, kind `passkey`, `members`, `terms`, `stepsRemaining`); its
 //       members are the SDK's steps as JSON (the own-money setup's too, with
