@@ -287,6 +287,7 @@ The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and
 - The session store's state has one added field, `unreachable`, true only in that case.
 - In the account control's signed-out panel, a host that hides Sign in or Create (a `navigation` entry set to `false`) now gets the other button across the whole row, not in its left half.
 - `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
+- `enrollAccountIdentity` through the hosted window passes the hosted page's `opener_not_listed` through (the site's origin is not on Dexter's list; see Hosted ceremonies). 0.42.0 reported it as `account_identity_request_uncertain`. `signInAccountIdentity` already passed it through.
 
 The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and the control's and the portfolio's keys are as in 0.42.0.
 
@@ -698,9 +699,13 @@ also handles consent for Wallet signing.
 
 An Account sign-in from another site (`account-signin`, `account-enroll`) needs
 that site's exact origin to be listed by Dexter. Dexter adds a site to the list;
-no site adds itself. The hosted page refuses an unlisted origin before the
-passkey step and answers it with an error, never a session. It also refuses a
-plain `http` opener for every operation, except `localhost` and `127.0.0.1`.
+no site adds itself. The same holds for every hosted operation whose result
+carries a token, a session or a proof, the Wallet's `signin` and `recover`
+included. The hosted page refuses an unlisted origin before the passkey step and
+answers it with the error `opener_not_listed`, never a session:
+`signInAccountIdentity` and `enrollAccountIdentity` reject with a `ConnectError`
+of that code, and nothing was signed or created. It also refuses a plain `http`
+opener for every operation, except `localhost` and `127.0.0.1`.
 
 WebAuthn challenge and verification calls use `https://api.dexter.cash`. The
 default `transport: 'auto'` selects inline or popup transport. Integrators can

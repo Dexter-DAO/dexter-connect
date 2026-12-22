@@ -266,6 +266,15 @@ describe('new Account credential identity', () => {
     }
   });
 
+  // The hosted page refuses a site whose origin Dexter has not listed, before any passkey step: nothing was signed or
+  // created, so both calls tell the site exactly that, and a creation is not reported as uncertain.
+  it('passes the hosted page\'s refusal of an unlisted site through, for sign-in and for creation', async () => {
+    vi.mocked(openCeremonyPopup).mockRejectedValueOnce(new ConnectError('opener_not_listed'));
+    await expect(signInAccountIdentity({ transport: 'popup' })).rejects.toMatchObject({ code: 'opener_not_listed' });
+    vi.mocked(openCeremonyPopup).mockRejectedValueOnce(new ConnectError('opener_not_listed'));
+    await expect(enrollAccountIdentity({ transport: 'popup' })).rejects.toMatchObject({ code: 'opener_not_listed' });
+  });
+
   it('snapshots the requested identity and rejects overlapping ceremonies', async () => {
     let finish!: (value: unknown) => void;
     vi.mocked(openCeremonyPopup).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

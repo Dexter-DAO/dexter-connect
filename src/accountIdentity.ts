@@ -423,6 +423,9 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
           'popup_blocked', 'not_browser', 'user_cancelled', 'account_identity_verification_failed',
           'challenge_unavailable', 'credential_exists', 'credential_changed', 'account_identity_unavailable',
           'account_identity_challenge_malformed', 'webauthn_unsupported', 'webauthn_failed',
+          // The hosted page refused this site before any passkey step (its origin is not on Dexter's list): nothing
+          // was created, so the outcome is certain and the site is told why.
+          'opener_not_listed',
         ].includes(cause.code)) throw cause;
         // Timeout, closure or a transport failure cannot establish whether the
         // hosted enrollment committed. A new creation must not be the recovery.
