@@ -47,7 +47,9 @@ the current Principal/credential binding and obtain the required approvals.
 Third-party sites use the origin-bound hosted popup. Inline ceremonies are
 restricted to `https://dexter.cash`, with required user verification and a
 discoverable P-256 credential. The hosted operation names are `account-signin`
-and `account-enroll`. An uncertain enrollment submission must lead to sign-in
+and `account-enroll`. Both return the person's Account session, so Dexter's
+hosted page runs them only for a site whose exact origin Dexter has listed (see
+Hosted ceremonies). An uncertain enrollment submission must lead to sign-in
 with the new passkey, not automatic creation of another credential.
 
 Dexter’s own connection review at `/tabs/setup` uses `enrollAccountAccess`
@@ -693,6 +695,12 @@ On another HTTPS origin, Connect opens the ceremony on `dexter.cash/connect` and
 returns the result to the calling app. The browser handshake binds the popup,
 hosted origin, caller origin, nonce, and requested operation. The hosted window
 also handles consent for Wallet signing.
+
+An Account sign-in from another site (`account-signin`, `account-enroll`) needs
+that site's exact origin to be listed by Dexter. Dexter adds a site to the list;
+no site adds itself. The hosted page refuses an unlisted origin before the
+passkey step and answers it with an error, never a session. It also refuses a
+plain `http` opener for every operation, except `localhost` and `127.0.0.1`.
 
 WebAuthn challenge and verification calls use `https://api.dexter.cash`. The
 default `transport: 'auto'` selects inline or popup transport. Integrators can
