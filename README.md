@@ -279,8 +279,9 @@ marked `@deprecated` in its type declaration.
 The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and off by default. For a page that does not set it, 0.43.0 behaves as 0.42.0 except in these ways:
 
 - The 30-day ceiling on a token session's life is gone. connect takes the expiry Dexter states.
+- The request's refusal proof is read by shape only, with no ceiling on its life; Dexter checks its expiry when it is used.
 - A sign-in or creation answer whose expiry is not ahead of the page's clock is refused with `account_identity_result_malformed`. 0.42.0 accepted it and dropped it at once.
-- A restore from a stored token that gets no definite answer (no answer, a server error, or an answer connect cannot read, where 0.42.0 also forgot the token) no longer shows signed out. The token is kept, the store stays in its checking state and asks again after 1, 2, 5 and 15 seconds and then every 30, and after the fourth miss it sets `unreachable`, where the account control and the entry say `Can’t reach Dexter right now. Still trying.` Only a 401 signs the tab out.
+- A restore from a stored token that gets no definite answer (no answer, a server error, or an answer connect cannot read; 0.42.0 showed signed out in all three, and forgot the token when the answer parsed but was not a session) no longer shows signed out. The token is kept, the store stays in its checking state and asks again after 1, 2, 5 and 15 seconds and then every 30, and after the fourth miss it sets `unreachable`, where the account control and the entry say `Can’t reach Dexter right now. Still trying.` Only a 401 signs the tab out.
 - The session store's state has one added field, `unreachable`, true only in that case.
 - In the account control's signed-out panel, a host that hides Sign in or Create (a `navigation` entry set to `false`) now gets the other button across the whole row, not in its left half.
 - `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
