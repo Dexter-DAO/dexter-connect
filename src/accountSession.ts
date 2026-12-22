@@ -2,17 +2,26 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
-import { storageName } from './storageNamespace';
+import { sessionTransport, storageName, storageNamespace } from './storageNamespace';
 import { DEXTER_API_BASE } from './trust';
 
 /**
  * The browser's Dexter Account sign-in. One store per page: every component
  * that reads it sees the same sign-in. Only the session token is kept, in
  * sessionStorage, and it is checked with Dexter before it is used again.
+ *
+ * With `sessionTransport: 'cookie'` Dexter keeps the session in a cookie this
+ * page cannot read. Nothing is stored here: at load the store asks Dexter who
+ * is signed in, and a sign-in or sign-out here tells the browser's other tabs,
+ * with a ping that carries nothing, to ask again.
  */
 /** The session token's sessionStorage key when no storage namespace is set (storageNamespace.ts). */
 export const ACCOUNT_SESSION_STORAGE_KEY = 'dexter.account.credential-session.v1';
 const SESSION_KEY = ACCOUNT_SESSION_STORAGE_KEY;
+/** The other tabs' channel when no storage namespace is set (storageNamespace.ts). */
+const CHANNEL_NAME = 'dexter.account.session-changed.v1';
+/** Becoming visible asks Dexter again at most this often. */
+const VISIBLE_RECHECK_MS = 30_000;
 const sessionEndpoint = () => `${DEXTER_API_BASE}${ACCOUNT_IDENTITY_API_PATH}/session`;
 
 type Snapshot = { readonly identity: AccountIdentityResult | null; readonly loading: boolean };
@@ -21,6 +30,10 @@ let state: Snapshot = initial;
 let generation = 0;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
+/** Cookie sessions only: the other tabs' channel (null where the browser has none), and when Dexter was last asked. */
+let following = false;
+let channel: BroadcastChannel | null = null;
+let lastAsked = -Infinity;
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -37,35 +50,140 @@ function save(token: string | null) {
   } catch { /* In private browsing the current page still works. */ }
 }
 
-function clear() {
+/** Forget the sign-in here, telling no one. */
+function forget() {
   generation++;
   clearTimeout(expiryTimer);
   save(null);
   setState({ identity: null, loading: false });
 }
 
-function accept(result: AccountIdentityResult) {
+/** Keep a sign-in here, telling no one. False when it has already expired: it is then forgotten. */
+function keep(result: AccountIdentityResult): boolean {
   // A request-specific proof belongs only to the active review, never to the site's shared session.
   const identity: AccountIdentityResult = {
     profile: result.profile, credential: result.credential, session: result.session,
   };
   const remaining = identity.session.expiresAt * 1000 - Date.now();
-  if (!Number.isFinite(remaining) || remaining <= 0) { clear(); return; }
+  if (!Number.isFinite(remaining) || remaining <= 0) { forget(); return false; }
   generation++;
   clearTimeout(expiryTimer);
+  // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes.
   save('accessToken' in identity.session ? identity.session.accessToken : null);
   setState({ identity, loading: false });
   const scheduleExpiry = () => {
     const left = identity.session.expiresAt * 1000 - Date.now();
-    if (left <= 0) { clear(); return; }
+    if (left <= 0) { forget(); return; }
     expiryTimer = setTimeout(scheduleExpiry, Math.min(left, 2_147_483_647));
   };
   scheduleExpiry();
+  return true;
 }
 
-async function restore() {
-  if (state !== initial || generation !== 0) return;
+/** Forget the sign-in on this device only, without telling Dexter. With cookie sessions the other tabs ask again. */
+function clear() {
+  forget();
+  announce();
+}
+
+/** Keep a sign-in from Sign in or Create. With cookie sessions the other tabs ask again. */
+function accept(result: AccountIdentityResult) {
+  if (keep(result)) announce();
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Cookie sessions only: open the other tabs' channel and listen for becoming visible. Once per page, never on the server. */
+function follow() {
+  if (following || typeof window === 'undefined') return;
+  following = true;
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      channel = new BroadcastChannel(storageName(CHANNEL_NAME));
+      // Only `{ v: 1, ns }` for this page's namespace, and nothing else, makes the tab ask. It posts nothing back.
+      channel.onmessage = event => {
+        const data: unknown = event.data;
+        if (record(data) && Object.keys(data).length === 2 && data.v === 1 && data.ns === storageNamespace()) void ask();
+      };
+    }
+  } catch { channel = null; /* Without the channel, becoming visible still asks. */ }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+}
+
+function onVisible() {
+  if (document.visibilityState !== 'visible' || Date.now() - lastAsked < VISIBLE_RECHECK_MS) return;
+  void ask();
+}
+
+/** Tell the browser's other tabs that the sign-in changed here: a ping that carries nothing, so they ask Dexter. */
+function announce() {
+  if (sessionTransport() !== 'cookie') return;
+  follow();
+  try { channel?.postMessage({ v: 1, ns: storageNamespace() }); } catch { /* Their next visible moment asks. */ }
+}
+
+/**
+ * Dexter's answer to the session check, read with the same checks as always (`body` is the parsed JSON, checked
+ * field by field). `token` is null for a cookie session.
+ */
+function sessionAnswer(body: any, token: string | null): AccountIdentityResult | null {
+  if (body?.profile !== 'account-identity-v1' || !Number.isSafeInteger(body.expiresAt)
+    || typeof body.credential?.userHandle !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(body.credential.userHandle)
+    || typeof body.credential?.credentialId !== 'string' || !/^[A-Za-z0-9_-]{1,1400}$/.test(body.credential.credentialId)
+    || typeof body.credential?.publicKey !== 'string' || !/^[A-Za-z0-9+/]{44}$/.test(body.credential.publicKey)) {
+    return null;
+  }
+  const expiresIn = body.expiresAt - Math.floor(Date.now() / 1000);
+  return { profile: body.profile, credential: {
+    userHandle: body.credential.userHandle, credentialId: body.credential.credentialId, publicKey: body.credential.publicKey,
+    prfEnabled: prfEnabledFrom(body.credential.prfEnabled),
+  }, session: token === null ? { transport: 'cookie', expiresAt: body.expiresAt, expiresIn }
+    : { tokenType: 'Bearer', accessToken: token, expiresAt: body.expiresAt, expiresIn } };
+}
+
+/** The same cookie session: the same passkey and the same expiry. */
+function sameCookieSession(held: AccountIdentityResult | null, next: AccountIdentityResult): boolean {
+  return held !== null && 'transport' in held.session && held.session.expiresAt === next.session.expiresAt
+    && held.credential.userHandle === next.credential.userHandle && held.credential.credentialId === next.credential.credentialId
+    && held.credential.publicKey === next.credential.publicKey && held.credential.prfEnabled === next.credential.prfEnabled;
+}
+
+/**
+ * Cookie sessions: ask Dexter who is signed in, by the cookie alone. At load (the store still loading), a 401 means
+ * no cookie and today's restore from this tab's storage follows. Later, a well-formed answer replaces what this tab
+ * holds, expiry included, and a 401 signs a cookie session out; a Bearer session is not the cookie's to end. An answer
+ * connect cannot read, or none, says nothing: at load the tab is signed out for now, later it stays as it is.
+ * Nothing is deleted on either. A sign-in or sign-out here while this is asked wins (the generation).
+ */
+async function ask(): Promise<void> {
   const attempt = ++generation;
+  lastAsked = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(sessionEndpoint(), {
+      credentials: 'include', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch { if (generation === attempt && state.loading) setState({ identity: null, loading: false }); return; }
+  if (generation !== attempt) return;
+  if (response.status === 401) {
+    if (state.loading) return restoreFromStorage(attempt);
+    if (state.identity && 'transport' in state.identity.session) forget();
+    return;
+  }
+  let identity: AccountIdentityResult | null = null;
+  if (response.ok) {
+    try { identity = sessionAnswer(await response.json(), null); } catch { identity = null; }
+  }
+  if (generation !== attempt) return;
+  if (!identity) { if (state.loading) setState({ identity: null, loading: false }); return; }
+  // The same session again is kept as it is; any other answer replaces it and sets the expiry timer again.
+  if (!sameCookieSession(state.identity, identity)) keep(identity);
+}
+
+/** Today's restore from this tab's sessionStorage, to the letter. */
+async function restoreFromStorage(attempt: number) {
   let token: string | null = null;
   try { token = sessionStorage.getItem(storageName(SESSION_KEY)); } catch { /* Storage may be unavailable. */ }
   if (!token) { setState({ identity: null, loading: false }); return; }
@@ -75,34 +193,42 @@ async function restore() {
       cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10_000),
     });
     if (generation !== attempt) return;
-    if (response.status === 401) { clear(); return; }
+    if (response.status === 401) { forget(); return; }
     if (!response.ok) throw new Error('session_unavailable');
     const body = await response.json();
     if (generation !== attempt) return;
-    if (body?.profile !== 'account-identity-v1' || !Number.isSafeInteger(body.expiresAt)
-      || typeof body.credential?.userHandle !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(body.credential.userHandle)
-      || typeof body.credential?.credentialId !== 'string' || !/^[A-Za-z0-9_-]{1,1400}$/.test(body.credential.credentialId)
-      || typeof body.credential?.publicKey !== 'string' || !/^[A-Za-z0-9+/]{44}$/.test(body.credential.publicKey)) {
-      clear(); return;
-    }
-    accept({ profile: body.profile, credential: {
-      userHandle: body.credential.userHandle, credentialId: body.credential.credentialId, publicKey: body.credential.publicKey,
-      prfEnabled: prfEnabledFrom(body.credential.prfEnabled),
-    }, session: { tokenType: 'Bearer', accessToken: token,
-      expiresAt: body.expiresAt, expiresIn: body.expiresAt - Math.floor(Date.now() / 1000) } });
+    const identity = sessionAnswer(body, token);
+    if (!identity) { forget(); return; }
+    keep(identity);
   } catch {
     if (generation === attempt) setState({ identity: null, loading: false });
   }
 }
 
+async function restore() {
+  if (state !== initial || generation !== 0) return;
+  if (sessionTransport() === 'cookie') { follow(); return ask(); }
+  return restoreFromStorage(++generation);
+}
+
 /**
  * Sign out of this device: the session ends on Dexter's servers, then this
  * device forgets it. A server that can't be reached doesn't keep anyone
- * signed in here.
+ * signed in here. A cookie session is the exception: only Dexter can end it
+ * and clear its cookie, so when that couldn't be done this throws and the tab
+ * stays signed in, to try again.
  */
 async function signOut() {
   const identity = state.identity;
-  if (identity) await signOutAccountIdentity({ identity }).catch(() => undefined);
+  if (identity && 'transport' in identity.session) {
+    try { await signOutAccountIdentity({ identity }); }
+    catch (cause) {
+      // Without the setting connect never sends a cookie session, so there is nothing to end from here.
+      if ((cause as { code?: string } | null)?.code !== 'account_session_required') throw cause;
+    }
+  } else if (identity) {
+    await signOutAccountIdentity({ identity }).catch(() => undefined);
+  }
   clear();
 }
 
@@ -131,9 +257,13 @@ export interface DexterAccountSessionState {
   readonly loading: boolean;
   /** Keep a sign-in from Sign in or Create. Ends itself when the session expires. */
   readonly accept: (identity: AccountIdentityResult) => void;
-  /** Forget the sign-in on this device only, without telling Dexter. */
+  /**
+   * Forget the sign-in on this device only, without telling Dexter. A cookie session is forgotten in this page only,
+   * until the page next asks Dexter (the next load, a sign-in or sign-out in another tab, or becoming visible);
+   * `signOut` is what ends it.
+   */
   readonly clear: () => void;
-  /** End this session on Dexter's servers, then forget it here. */
+  /** End this session on Dexter's servers, then forget it here. For a cookie session, throws when that couldn't be done. */
   readonly signOut: () => Promise<void>;
   /** End every session of this passkey on Dexter's servers. Throws when that couldn't be done. */
   readonly signOutEverywhere: () => Promise<void>;
@@ -162,6 +292,8 @@ export const acceptAccountSession = accept;
  * The Dexter Account sign-in for this browser tab. The first reader restores a
  * saved sign-in after Dexter confirms it is still good. This identifies the
  * person to the website; work and payments run their own authority checks.
+ * With `sessionTransport: 'cookie'` the sign-in is the browser's: the first
+ * reader asks Dexter, and every tab follows a sign-in or sign-out in another.
  */
 export function useDexterAccountSession(): DexterAccountSessionState {
   return useAccountSessionStore(true);
@@ -172,4 +304,9 @@ export function resetAccountSessionForTests() {
   generation = 0;
   clearTimeout(expiryTimer);
   state = initial;
+  channel?.close();
+  channel = null;
+  if (following && typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+  following = false;
+  lastAsked = -Infinity;
 }

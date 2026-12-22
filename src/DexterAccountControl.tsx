@@ -377,12 +377,19 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   const signOut = async () => {
     if (!identity || signingOut) return;
     setSigningOut(true);
-    // Whatever Dexter's servers answer, this device forgets the session.
-    try { await signOutAccountIdentity({ identity }); } catch { /* forgotten below */ }
+    // Whatever Dexter's servers answer, this device forgets the session. Not a cookie session: only Dexter can end
+    // it, so when that fails the control stays signed in and Sign out can be pressed again.
+    let ended = true;
+    try { await signOutAccountIdentity({ identity }); }
+    catch (cause) {
+      if ('transport' in identity.session && (cause as { code?: string } | null)?.code !== 'account_session_required') ended = false;
+    }
     finally {
       setSigningOut(false);
-      signedOut.current?.();
-      if (isOpen.current) dismiss();
+      if (ended) {
+        signedOut.current?.();
+        if (isOpen.current) dismiss();
+      }
     }
   };
 
