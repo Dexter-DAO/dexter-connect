@@ -359,7 +359,7 @@ import { DexterAccountControl } from '@dexterai/connect/react';
 - Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. A cookie session is the exception: only Dexter can clear the cookie, so the control stays signed in, says `Couldn’t sign out. Try again.` beside Sign out until the next press, and Sign out can be pressed again. `onSignOut` also runs when the Account API stops accepting the session. On the browser's own sign-in, the control forgets the session itself before calling `onSignOut`.
 - An Account that isn't set up yet shows a link to open it instead of a balance.
 - Signed out, Sign in and Create sit side by side with the same weight, both to `https://dexter.cash/account` (set `navigation.signIn` and `navigation.create` to change them).
-- `accountLoading` shows "Checking your sign-in..." while the host reads its stored session. On the browser's own sign-in, the control shows it while the saved sign-in is checked.
+- `accountLoading` shows "Checking your sign-in..." while the host reads its stored session. On the browser's own sign-in, the control shows it while the saved sign-in is checked; when the store is `unreachable` it shows `Can’t reach Dexter right now. Still trying.` instead, with Sign in under it (no Create).
 - `items` with `requires: 'host'` always show; the host decides who sees them. `requires: 'account'` items show while signed in.
 - The panel shows no addresses and no network names. It closes on Escape and on a press or focus outside, returns focus to the trigger, keeps 16px from the viewport edges, and its controls are at least 44px tall.
 
@@ -447,7 +447,7 @@ style policy.
 ```tsx
 import { useDexterAccountSession } from '@dexterai/connect/react';
 
-const { identity, loading, accept, clear, signOut, signOutEverywhere } = useDexterAccountSession();
+const { identity, loading, unreachable, accept, clear, signOut, signOutEverywhere } = useDexterAccountSession();
 ```
 
 One sign-in per browser tab (per browser, with the session cookie), shared by every component that reads it.
@@ -455,6 +455,7 @@ One sign-in per browser tab (per browser, with the session cookie), shared by ev
 - `identity` is the `AccountIdentityResult` to pass to Account operations, or `null`. `loading` is true until a saved sign-in has been checked.
 - Only the session token is saved, in `sessionStorage`. On the first read, the hook sends the token to Dexter's fixed session endpoint and uses it only if Dexter confirms it. A token Dexter refuses is forgotten.
 - With `sessionTransport: 'cookie'` nothing is saved. The first read asks Dexter with the cookie; when Dexter answers with a session, any token this tab saved earlier is deleted, and when it has none (401), a saved token is restored as above. Signed out is shown only on that 401. When no answer comes (offline, a time-out, a server error), a token this tab saved is restored as above; with none, `loading` stays true and the hook asks again after 1, 2, 5 and 15 seconds and then every 30, and the page settles when Dexter answers, with no reload. Becoming visible asks at once while it waits.
+- `unreachable` is true while that wait goes on after the fourth unanswered try; the hook keeps asking, and `loading` stays true. Offer Sign in then. It goes false the moment Dexter answers, the person signs in or out, or no reader is left. It is always false without the session cookie and for a tab that restored a saved token.
 - `accept(identity)` keeps a sign-in from Sign in or Create. A request's refusal proof is never kept. The sign-in ends by itself when its session expires.
 - `signOut()` ends the session on Dexter's servers, then forgets it here, even when the servers can't be reached. `signOutEverywhere()` ends every session of the passkey; when that fails it throws and this device stays signed in so the person can try again. `clear()` forgets the sign-in here without asking Dexter.
 - A cookie session is the exception for `signOut()`: only Dexter can clear the cookie, so when Dexter can't be reached it throws and the tab stays signed in. `clear()` on a cookie session forgets it in this page only, until the page next asks Dexter (the next load, a sign-in or sign-out in another tab, or becoming visible). `signOut()` is what ends it.
@@ -483,8 +484,9 @@ or `null` to read nothing.
 ```tsx
 import { DexterAccountEntry, useDexterAccountSession } from '@dexterai/connect/react';
 
-const { identity, loading } = useDexterAccountSession();
-if (!loading && !identity) return <DexterAccountEntry />;
+const { identity, loading, unreachable } = useDexterAccountSession();
+// While Dexter can't be reached the store is still loading: show the entry then too, so Sign in stays within reach.
+if (!identity && (!loading || unreachable)) return <DexterAccountEntry />;
 ```
 
 Sign in and Create my Account sit side by side at the same size, and stack on a
@@ -497,6 +499,7 @@ phone. Either way the device asks for a passkey.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
 - Sign in with a passkey that isn't a Dexter Account's (an older dexter.cash sign-in, say) shows its own line, and focus goes to Create beside it. The API's refusal codes for this, `account_identity_wallet_passkey` (409, a Wallet-era passkey) and `credential_unknown`, are listed in `NOT_A_DEXTER_ACCOUNT_CODES`; connect passes the API's code through as the `ConnectError` code. Any other failed sign-in shows the retry line.
 - `children` show under the buttons, for what the person is signing in for or a way back.
+- While the browser's sign-in is loading and `unreachable`, the entry says `Can’t reach Dexter right now. Still trying.` above its buttons; Sign in and Create work as always, and a sign-in made then is kept.
 - Focus moves to each step's heading. Back returns it to Create. Enter in the name field creates the Account.
 
 ### Approval: `DexterAccountApproval` and `useDexterApprovalGate`

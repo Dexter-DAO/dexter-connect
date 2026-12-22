@@ -359,6 +359,8 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   const reduced = useReducedMotion();
   const id = useId();
   const loading = hostSession ? accountLoading : browser.loading;
+  // The browser's own sign-in only: Dexter has not answered for a while; the store keeps asking, Sign in stays near.
+  const unreachable = !hostSession && browser.loading && browser.unreachable;
   const identity = loading ? null : hostSession ? accountIdentity : browser.identity;
   // One key per session: a cookie session has no token, so its passkey's handle and its expiry name it.
   const key = identity ? `${identity.credential.credentialId}:${'transport' in identity.session
@@ -411,7 +413,12 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
           if (isOpen.current && document.activeElement === trigger.current) panel.current?.querySelector<HTMLElement>('a[href], button:not(:disabled)')?.focus();
         }}>
         <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>{title}</h3></div></div>
-        {loading ? <p className="dx-account-status" role="status">Checking your sign-in...</p>
+        {loading ? unreachable ? <>
+            <p className="dx-account-status" role="status">Can’t reach Dexter right now. Still trying.</p>
+            {links.signIn !== false && <div className="dx-account-choices">
+              <LinkComponent href={links.signIn?.href ?? ACCOUNT_HOME} onClick={close}>{links.signIn?.label ?? 'Sign in'}</LinkComponent>
+            </div>}
+          </> : <p className="dx-account-status" role="status">Checking your sign-in...</p>
           : identity ? <div key={key}>
             {renderSummary ? renderSummary(close)
               : <AccountBalance identity={identity} navigation={links} LinkComponent={LinkComponent} onNavigate={close}

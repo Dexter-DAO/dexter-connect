@@ -26,8 +26,15 @@ const VISIBLE_RECHECK_MS = 30_000;
 const RETRY_WAITS_MS = [1_000, 2_000, 5_000, 15_000, 30_000] as const;
 const sessionEndpoint = () => `${DEXTER_API_BASE}${ACCOUNT_IDENTITY_API_PATH}/session`;
 
-type Snapshot = { readonly identity: AccountIdentityResult | null; readonly loading: boolean };
-const initial: Snapshot = Object.freeze({ identity: null, loading: true });
+type Snapshot = {
+  readonly identity: AccountIdentityResult | null;
+  readonly loading: boolean;
+  /** Cookie sessions only: still loading, and Dexter has not answered `UNREACHABLE_AFTER` asks in a row. */
+  readonly unreachable: boolean;
+};
+const initial: Snapshot = Object.freeze({ identity: null, loading: true, unreachable: false });
+/** At load: after this many unanswered asks (the first and three retries) the store says Dexter cannot be reached. */
+const UNREACHABLE_AFTER = 4;
 let state: Snapshot = initial;
 let generation = 0;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -47,8 +54,11 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    // No reader left: stop asking. A reader that comes back asks again (restore).
-    if (listeners.size === 0) stopRetrying();
+    // No reader left: stop asking, and with it the unreachable state. A reader that comes back asks again (restore).
+    if (listeners.size === 0) {
+      stopRetrying();
+      if (state.unreachable) state = { ...state, unreachable: false };
+    }
   };
 }
 function stopRetrying() {
@@ -74,7 +84,7 @@ function forget() {
   stopRetrying();
   askAgain = false;
   save(null);
-  setState({ identity: null, loading: false });
+  setState({ identity: null, loading: false, unreachable: false });
 }
 
 /** Keep a sign-in here, telling no one. False when it has already expired: it is then forgotten. */
@@ -91,7 +101,7 @@ function keep(result: AccountIdentityResult): boolean {
   askAgain = false;
   // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes.
   save('accessToken' in identity.session ? identity.session.accessToken : null);
-  setState({ identity, loading: false });
+  setState({ identity, loading: false, unreachable: false });
   const scheduleExpiry = () => {
     const left = identity.session.expiresAt * 1000 - Date.now();
     if (left <= 0) { forget(); return; }
@@ -158,6 +168,8 @@ function askAfterPing() {
 function askLater() {
   const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];
   retries++;
+  // The fourth miss: say so beside the checking state, and keep asking.
+  if (retries >= UNREACHABLE_AFTER && state.loading && !state.unreachable) setState({ ...state, unreachable: true });
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => { retryTimer = undefined; if (state.loading) askIfIdle(); }, wait + Math.random() * wait / 5);
 }
@@ -252,7 +264,7 @@ async function askOnce(attempt: number): Promise<void> {
 async function restoreFromStorage(attempt: number) {
   let token: string | null = null;
   try { token = sessionStorage.getItem(storageName(SESSION_KEY)); } catch { /* Storage may be unavailable. */ }
-  if (!token) { setState({ identity: null, loading: false }); return; }
+  if (!token) { setState({ identity: null, loading: false, unreachable: false }); return; }
   try {
     const response = await fetch(sessionEndpoint(), {
       headers: { Authorization: 'Bearer ' + token }, credentials: 'omit', redirect: 'error',
@@ -267,7 +279,7 @@ async function restoreFromStorage(attempt: number) {
     if (!identity) { forget(); return; }
     keep(identity);
   } catch {
-    if (generation === attempt) setState({ identity: null, loading: false });
+    if (generation === attempt) setState({ identity: null, loading: false, unreachable: false });
   }
 }
 
@@ -327,6 +339,12 @@ export interface DexterAccountSessionState {
    * true until Dexter answers definitely; the store keeps asking meanwhile.
    */
   readonly loading: boolean;
+  /**
+   * With the session cookie: still `loading`, and the first four asks at load went unanswered. The store keeps asking;
+   * a page can offer Sign in meanwhile. False the moment Dexter answers, the person signs in or out, or the store
+   * stops. Never true when `loading` is false, without the setting, or for a tab that restored a stored token.
+   */
+  readonly unreachable: boolean;
   /** Keep a sign-in from Sign in or Create. Ends itself when the session expires. */
   readonly accept: (identity: AccountIdentityResult) => void;
   /**

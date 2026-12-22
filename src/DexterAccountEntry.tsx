@@ -8,7 +8,7 @@ import {
 import { AccountWordmark } from './accountBrand';
 import { ACCOUNT_ENTRY_CSS } from './accountEntryStyles';
 import { ACCOUNT_NAME_MAX, DEFAULT_ACCOUNT_NAME, nameAtCreate } from './accountName';
-import { acceptAccountSession } from './accountSession';
+import { acceptAccountSession, useAccountSessionStore } from './accountSession';
 
 export interface DexterAccountEntryProps {
   /**
@@ -63,6 +63,9 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
   const backFromNaming = useRef(false);
   // Set when a sign-in failure points the person at Create: focus goes there once the buttons are enabled again.
   const [toCreate, setToCreate] = useState(0);
+  // Read only, never restores: while the browser's sign-in can't reach Dexter, say so above Sign in and Create.
+  const session = useAccountSessionStore(false);
+  const unreachable = session.loading && session.unreachable;
   const id = useId();
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
@@ -129,6 +132,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         </label>
         <p className="dx-acct-hint" id={hintId}>This is the name your phone or browser shows when it asks which passkey to use.</p>
         {error && <p className="dx-acct-error" role="alert">{error}</p>}
+        {unreachable && <p className="dx-acct-hint" role="status">Can’t reach Dexter right now. Still trying.</p>}
         <div className="dx-entry-actions">
           <button type="submit" className="dx-acct-primary" disabled={busy}>Create my Account</button>
           <button type="button" className="dx-acct-quiet" disabled={busy}
@@ -140,6 +144,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         <h1 ref={heading} tabIndex={-1} id={titleId}>Welcome to Dexter</h1>
         <p className="dx-entry-intro">Use your Account across the apps you connect. You choose what your agents can do.</p>
         {error && <p className="dx-acct-error" role="alert">{error}</p>}
+        {unreachable && <p className="dx-acct-hint" role="status">Can’t reach Dexter right now. Still trying.</p>}
         <div className="dx-entry-actions">
           {/* Returning owners and new ones get the same weight: the same orange button, neither path the default. */}
           <div className="dx-entry-choices">
