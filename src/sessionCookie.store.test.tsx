@@ -150,10 +150,17 @@ describe('4. a cookie sign-in in the store', () => {
     expect(writes).not.toHaveBeenCalled();
   });
 
-  it('a token sign-in with the setting on is stored as today', () => {
+  // Changed by C2b (Dec 22): with the setting a stored token is never read back (C2), so a token sign-in the page
+  // accepts is no longer written either. Until C2b it was stored "as today", where nothing could use it again.
+  it('a token sign-in with the setting on is held in memory only: nothing is stored, and a stale stored token goes', () => {
     cookieOn();
+    sessionStorage.setItem(KEY, 'stale-token');
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
     acceptAccountSession(bearerIdentity('token-b', B));
-    expect(sessionStorage.getItem(KEY)).toBe('token-b');
+    expect(currentAccountSession()?.session).toMatchObject({ tokenType: 'Bearer', accessToken: 'token-b' });
+    expect(sessionStorage.length).toBe(0);
+    expect(localStorage.length).toBe(0);
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it('opens nothing at import or when the setting is made', () => {
@@ -392,18 +399,21 @@ describe('8. the ping between tabs', () => {
     serve(reply(401));
     await hear({ v: 1, ns: null });
     expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    // C2b: the session is held in memory only; with the setting no token is written.
+    expect(sessionStorage.getItem(KEY)).toBeNull();
     expect(sent).toHaveLength(2);
     expect(headerNames(sent[1].init)).not.toContain('authorization');
   });
 
   // Changed by C2, as above: the Bearer session is one the page accepted, not one restored from storage.
-  it('a Bearer tab that hears of a cookie sign-in takes the cookie session and deletes its token', async () => {
+  // Changed by C2b: no token is written with the setting, so there is none to delete; the session in memory is replaced.
+  it('a Bearer tab that hears of a cookie sign-in takes the cookie session; no token was stored before or after', async () => {
     cookieOn();
     serve(reply(401));
     await load();
     await act(async () => latest.accept(bearerIdentity('token-a', A)));
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
     serve(reply(200, answer(B)));
     await hear({ v: 1, ns: null });
     expect(userOf()).toBe(B);
@@ -737,6 +747,27 @@ describe('C2. a stored token under the cookie transport', () => {
     await load();
     expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
     expect(sent).toHaveLength(fail.read ? 0 : 1);
+  });
+
+  // C2b: with the setting nothing is written either. A Bearer session the page accepts itself (the hosted ceremony's) is
+  // held in memory for this page only, since a stored token is never read back. The token transport writes it as today.
+  it('8. a Bearer session accepted with the setting on is held in memory only: no write to storage, ever', async () => {
+    cookieOn();
+    const storage = recordStorage({});
+    serve(reply(401));
+    await load();
+    await act(async () => latest.accept(bearerIdentity('token-b', B)));
+    expect(latest.identity?.session).toMatchObject({ tokenType: 'Bearer', accessToken: 'token-b' });
+    expect(storage.calls.filter(([method]) => method !== 'removeItem')).toEqual([]);
+    expect(storage.values.size).toBe(0);
+  });
+
+  it('8. the token transport: a Bearer session the page accepts is written as today', async () => {
+    const storage = recordStorage({});
+    await load();
+    await act(async () => latest.accept(bearerIdentity('token-b', B)));
+    expect(storage.values.get(KEY)).toBe('token-b');
+    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 0]]);
   });
 });
 

@@ -101,8 +101,10 @@ function keep(result: AccountIdentityResult): boolean {
   clearTimeout(expiryTimer);
   stopRetrying();
   askAgain = false;
-  // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes.
-  save('accessToken' in identity.session ? identity.session.accessToken : null);
+  // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes. With the session
+  // cookie setting nothing is written at all: a stored token is never read back there (`restore`), so a Bearer session
+  // the page accepted is held in memory only, for this page.
+  save('accessToken' in identity.session && sessionTransport() !== 'cookie' ? identity.session.accessToken : null);
   setState({ identity, loading: false, unreachable: false });
   const scheduleExpiry = () => {
     const left = identity.session.expiresAt * 1000 - Date.now();

@@ -291,7 +291,7 @@ The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and
 - The session store's state has one added field, `unreachable`, true only in that case.
 - In the account control's signed-out panel, a host that hides Sign in or Create (a `navigation` entry set to `false`) now gets the other button across the whole row, not in its left half.
 - `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
-- With `sessionTransport: 'cookie'`, a token an earlier page saved in this tab is deleted when connect's session store starts, and it is never read or sent; the person signs in once with the cookie. A page without the setting restores its saved token as described above.
+- With `sessionTransport: 'cookie'`, a token an earlier page saved in this tab is deleted when connect's session store starts, and it is never read or sent; the person signs in once with the cookie. With the setting no token is written either: a Bearer session the page accepts is held in memory only. A page without the setting saves and restores its token as described above.
 - `enrollAccountIdentity` through the hosted window passes the hosted page's `opener_not_listed` through (the site's origin is not on Dexter's list; see Hosted ceremonies). 0.42.0 reported it as `account_identity_request_uncertain`. `signInAccountIdentity` already passed it through.
 - `listTabs` reads two new fields on each Tab, `cause` and `endable` (see Tabs), and reads a Tab closing by a revoke or a stop, with no `close` object, which 0.42.0 refused as a malformed list. A list that sends no `cause` is read as in 0.42.0, with `cause` and `endable` added.
 
@@ -348,6 +348,7 @@ With it, Sign in and Create ask Dexter to keep the Account session in a cookie t
 - The hosted ceremony answers another site, so it always asks for a token.
 - A token in Dexter's answer is never kept. A sign-in, creation or session answer that carries one has it dropped before anything holds it: not in the session, not in memory, not in `sessionStorage`. The page's console shows one warning naming the route, never the token: `@dexterai/connect: /api/connect/account-identity/login answered with a session token while sessionTransport is 'cookie'; the token was ignored and nothing was kept.` The rest of the answer is read as a cookie answer. The hosted ceremony keeps its token, and the request's refusal proof on `/tabs/setup` is not a session and is kept.
 - A token an earlier page saved in this tab is deleted when connect's session store starts, before it asks Dexter anything. It is never read and never sent, so the person signs in once with the cookie. Only connect's session key under this page's namespace is deleted. The cookie ask alone decides: a session signs in, a 401 signs out, and with no answer the tab keeps checking, as described under `useDexterAccountSession`.
+- With the setting connect writes no token to `sessionStorage` at all. A Bearer session the page itself passes to `accept` (the hosted ceremony's) is held in memory for that page only and works there as a Bearer session does; a reload asks the cookie.
 
 ## Account panel
 
