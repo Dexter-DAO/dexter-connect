@@ -1703,7 +1703,7 @@ export async function declineConnectionPayment(config: Pick<AccountOperationConf
 // ---- Tabs ------------------------------------------------------------------
 // The owner's open Tabs with sellers, and closing one. A close takes effect
 // after a grace period: until `closeAt` the seller can still bill work already
-// done, and the unused part then comes back to the Account.
+// done. The unused part stays held until the seller's end has run (`standing`).
 
 /** A seller the Account has a Tab with. */
 export interface AccountTabSeller {
@@ -1729,8 +1729,8 @@ export interface AccountTab {
   readonly connectionId: string | null;
   readonly canClose: boolean;
   /**
-   * For an ended Tab: it owes nothing and no settlement hold is in force, so
-   * the money is released. Always `false` for a Tab that has not ended.
+   * For an ended Tab: the API reports that nothing is owed. It does not say the
+   * Tab's hold is released: `standing` does. Always `false` for a Tab that has not ended.
    */
   readonly settled: boolean;
   /** The Tab's tail in the token's smallest units, when the route carries it; `null` until then. */

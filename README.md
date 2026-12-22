@@ -189,9 +189,9 @@ const tabs = await listTabs({ identity });       // open, closing and recently e
 await closeTab({ identity, tabId, confirmStep, onStep });
 ```
 
-- A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done, and the unused part then comes back to the Account. Show `closing` with that time.
+- A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done. The unused part stays held until the seller's end has run (`standing`). Show `closing` with that time.
 - `canClose` is true only for an open Tab whose API says it can be closed.
-- `settled` is `true` for an ended Tab that owes nothing and has no settlement hold, so its money is released. It's always `false` for a Tab that hasn't ended.
+- `settled` is `true` for an ended Tab the API reports as owing nothing. It does not say the Tab's hold is released: `standing` does. It's always `false` for a Tab that hasn't ended.
 - `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`: until when the store can still bill, as the step states it (connect never works it out, and refuses a close step without it). A `sending` answer is followed on `/operations/:id`, as for connections.
 - The seller carries `slug`, its Indexter provider slug, or `null`. Tabs and close details carry `tail` once the API sends it.
 - Each Tab carries seven standing fields: `standing` (`open`, `in-effect`, `released` or `gone`), `canStillBill` (what the store may still bill until `billingEndsAt`), `billingEndsAt`, `held` (what is still set aside), `released` (the cap less what was billed, for `released` and `gone` only), `releasedSignature` (the store's end transaction) and `tabClosedAt` (when the Tab left the chain). They are read together: a list that does not carry them, or carries any one of them not as the API describes it, gives `null` for all seven, and the Tab still reads. A page says released only when standing is released or gone.
