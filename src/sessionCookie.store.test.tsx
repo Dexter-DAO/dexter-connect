@@ -211,27 +211,32 @@ describe('6. at load, with the setting on', () => {
     expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it('a malformed 200 is signed out and deletes nothing', async () => {
+  // Changed by MAIN COORDINATOR's 2:19 AM ruling: an answer that is not definite no longer shows signed out when a
+  // token is stored; the tab restores from it. Here that restore gets no answer either: today's restore, signed out for
+  // now, and nothing deleted.
+  it('a malformed 200 restores from the stored token; that restore failing too is signed out for now and deletes nothing', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(reply(200, { ...answer(A), credential: { ...credentialOf(A), publicKey: 'short' } }));
     await load();
     expect(latest).toMatchObject({ identity: null, loading: false });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
   });
 
   it.each<[string, Response | Error]>([
     ['a network failure', new Error('offline')],
     ['a server error', reply(503, { error: 'unavailable' })],
-  ])('%s is signed out for now and deletes nothing', async (_label, failure) => {
+  ])('%s restores from the stored token; that restore failing too is signed out for now and deletes nothing', async (_label, failure) => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(failure);
     await load();
     expect(latest).toMatchObject({ identity: null, loading: false });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
   });
 });
 

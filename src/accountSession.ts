@@ -22,6 +22,8 @@ const SESSION_KEY = ACCOUNT_SESSION_STORAGE_KEY;
 const CHANNEL_NAME = 'dexter.account.session-changed.v1';
 /** Becoming visible asks Dexter again at most this often. */
 const VISIBLE_RECHECK_MS = 30_000;
+/** At load with no answer and no stored token: ask again after these waits, then every last one, each up to a fifth longer. */
+const RETRY_WAITS_MS = [1_000, 2_000, 5_000, 15_000, 30_000] as const;
 const sessionEndpoint = () => `${DEXTER_API_BASE}${ACCOUNT_IDENTITY_API_PATH}/session`;
 
 type Snapshot = { readonly identity: AccountIdentityResult | null; readonly loading: boolean };
@@ -34,10 +36,25 @@ const listeners = new Set<() => void>();
 let following = false;
 let channel: BroadcastChannel | null = null;
 let lastAsked = -Infinity;
+/** Cookie sessions only: one ask at a time; a ping during one asks again once it settles. */
+let asking = false;
+let askAgain = false;
+/** Cookie sessions only: the next ask while the first answer is still awaited, and how many came before it. */
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let retries = 0;
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+    // No reader left: stop asking. A reader that comes back asks again (restore).
+    if (listeners.size === 0) stopRetrying();
+  };
+}
+function stopRetrying() {
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  retries = 0;
 }
 function setState(next: Snapshot) {
   state = next;
@@ -54,6 +71,8 @@ function save(token: string | null) {
 function forget() {
   generation++;
   clearTimeout(expiryTimer);
+  stopRetrying();
+  askAgain = false;
   save(null);
   setState({ identity: null, loading: false });
 }
@@ -68,6 +87,8 @@ function keep(result: AccountIdentityResult): boolean {
   if (!Number.isFinite(remaining) || remaining <= 0) { forget(); return false; }
   generation++;
   clearTimeout(expiryTimer);
+  stopRetrying();
+  askAgain = false;
   // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes.
   save('accessToken' in identity.session ? identity.session.accessToken : null);
   setState({ identity, loading: false });
@@ -104,7 +125,7 @@ function follow() {
       // Only `{ v: 1, ns }` for this page's namespace, and nothing else, makes the tab ask. It posts nothing back.
       channel.onmessage = event => {
         const data: unknown = event.data;
-        if (record(data) && Object.keys(data).length === 2 && data.v === 1 && data.ns === storageNamespace()) void ask();
+        if (record(data) && Object.keys(data).length === 2 && data.v === 1 && data.ns === storageNamespace()) askAfterPing();
       };
     }
   } catch { channel = null; /* Without the channel, becoming visible still asks. */ }
@@ -112,8 +133,37 @@ function follow() {
 }
 
 function onVisible() {
-  if (document.visibilityState !== 'visible' || Date.now() - lastAsked < VISIBLE_RECHECK_MS) return;
-  void ask();
+  if (document.visibilityState !== 'visible') return;
+  // While the first answer is still awaited, becoming visible asks at once; after that, at most every 30 seconds.
+  if (!state.loading && Date.now() - lastAsked < VISIBLE_RECHECK_MS) return;
+  askIfIdle();
+}
+
+/** Ask unless an ask is already in flight: its answer will do. */
+function askIfIdle() {
+  if (!asking) void ask();
+}
+
+/**
+ * A ping says the sign-in changed after anything already asked: an ask in flight is stale, so its answer is ignored
+ * and the store asks once more when it settles. Never two asks at once.
+ */
+function askAfterPing() {
+  if (!asking) { void ask(); return; }
+  generation++;
+  askAgain = true;
+}
+
+/** At load with no answer and no stored token: keep checking, on the backoff, until a definite answer. */
+function askLater() {
+  const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];
+  retries++;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => { retryTimer = undefined; if (state.loading) askIfIdle(); }, wait + Math.random() * wait / 5);
+}
+
+function holdsStoredToken(): boolean {
+  try { return Boolean(sessionStorage.getItem(storageName(SESSION_KEY))); } catch { return false; }
 }
 
 /** Tell the browser's other tabs that the sign-in changed here: a ping that carries nothing, so they ask Dexter. */
@@ -150,36 +200,52 @@ function sameCookieSession(held: AccountIdentityResult | null, next: AccountIden
 }
 
 /**
- * Cookie sessions: ask Dexter who is signed in, by the cookie alone. At load (the store still loading), a 401 means
- * no cookie and today's restore from this tab's storage follows. Later, a well-formed answer replaces what this tab
- * holds, expiry included, and a 401 signs a cookie session out; a Bearer session is not the cookie's to end. An answer
- * connect cannot read, or none, says nothing: at load the tab is signed out for now, later it stays as it is.
- * Nothing is deleted on either. A sign-in or sign-out here while this is asked wins (the generation).
+ * Cookie sessions: ask Dexter who is signed in, by the cookie alone. One ask at a time; a ping during one asks again
+ * once it settles. Signed out is shown only on a definite answer: a 401 (the endpoint's only answer for no session).
+ * A well-formed session signs in, replacing what this tab holds, expiry included. Anything else (no answer, a time-out,
+ * a server error, a success connect cannot read) says nothing: at load, a tab that holds a stored token restores from
+ * it as a 401 does, and a tab that holds none stays loading and asks again on the backoff; later, the tab stays as it
+ * is. At load a 401 runs today's restore from storage; later it signs a cookie session out, and a Bearer session is not
+ * the cookie's to end. Nothing is deleted without a definite answer. A sign-in or sign-out here wins (the generation).
  */
 async function ask(): Promise<void> {
+  asking = true;
   const attempt = ++generation;
   lastAsked = Date.now();
-  let response: Response;
+  try { await askOnce(attempt); }
+  finally {
+    asking = false;
+    if (askAgain) { askAgain = false; void ask(); }
+  }
+}
+
+async function askOnce(attempt: number): Promise<void> {
+  let response: Response | null = null;
   try {
     response = await fetch(sessionEndpoint(), {
       credentials: 'include', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       signal: AbortSignal.timeout(10_000),
     });
-  } catch { if (generation === attempt && state.loading) setState({ identity: null, loading: false }); return; }
+  } catch { response = null; }
   if (generation !== attempt) return;
-  if (response.status === 401) {
+  if (response?.status === 401) {
     if (state.loading) return restoreFromStorage(attempt);
     if (state.identity && 'transport' in state.identity.session) forget();
     return;
   }
   let identity: AccountIdentityResult | null = null;
-  if (response.ok) {
+  if (response?.ok) {
     try { identity = sessionAnswer(await response.json(), null); } catch { identity = null; }
   }
   if (generation !== attempt) return;
-  if (!identity) { if (state.loading) setState({ identity: null, loading: false }); return; }
-  // The same session again is kept as it is; any other answer replaces it and sets the expiry timer again.
-  if (!sameCookieSession(state.identity, identity)) keep(identity);
+  if (identity) {
+    // The same session again is kept as it is; any other answer replaces it and sets the expiry timer again.
+    if (!sameCookieSession(state.identity, identity)) keep(identity);
+    return;
+  }
+  if (!state.loading) return;
+  if (holdsStoredToken()) return restoreFromStorage(attempt);
+  askLater();
 }
 
 /** Today's restore from this tab's sessionStorage, to the letter. */
@@ -206,9 +272,12 @@ async function restoreFromStorage(attempt: number) {
 }
 
 async function restore() {
-  if (state !== initial || generation !== 0) return;
-  if (sessionTransport() === 'cookie') { follow(); return ask(); }
-  return restoreFromStorage(++generation);
+  if (state === initial && generation === 0) {
+    if (sessionTransport() === 'cookie') { follow(); return ask(); }
+    return restoreFromStorage(++generation);
+  }
+  // Cookie sessions: a reader that comes back while the first answer is still awaited, and nothing is scheduled, asks.
+  if (following && state.loading && retryTimer === undefined) askIfIdle();
 }
 
 /**
@@ -253,7 +322,10 @@ async function signOutEverywhere() {
 export interface DexterAccountSessionState {
   /** The signed-in Dexter Account, or null when signed out or still checking. */
   readonly identity: AccountIdentityResult | null;
-  /** True until a saved sign-in has been checked with Dexter. */
+  /**
+   * True until a saved sign-in has been checked with Dexter. With the session cookie and nothing stored in this tab,
+   * true until Dexter answers definitely; the store keeps asking meanwhile.
+   */
   readonly loading: boolean;
   /** Keep a sign-in from Sign in or Create. Ends itself when the session expires. */
   readonly accept: (identity: AccountIdentityResult) => void;
@@ -309,4 +381,7 @@ export function resetAccountSessionForTests() {
   if (following && typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
   following = false;
   lastAsked = -Infinity;
+  stopRetrying();
+  asking = false;
+  askAgain = false;
 }
