@@ -148,6 +148,7 @@ export const ACCOUNT_CONTROL_CSS = ".dx-account-control,.dx-account-panel,.dx-ac
 .dx-account-welcome :is(button, a):focus-visible { outline: 3px solid #944018; outline-offset: 3px; }
 /* Account mode */
 .dx-account-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.dx-account-choices > :only-child { grid-column: 1 / -1; }
 .dx-account-panel .dx-account-choices a {
   display: grid;
   place-items: center;
