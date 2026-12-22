@@ -65,3 +65,51 @@ describe('the account control\'s Sign out with the setting on', () => {
     expect(onSignOut).toHaveBeenCalledOnce();
   });
 });
+
+// MAIN COORDINATOR, Dec 22, 2:19 AM: the control says when it could not sign out, in connect's own words.
+const COULD_NOT_SIGN_OUT = 'Couldn’t sign out. Try again.';
+const alertText = () => Array.from(view!.container.querySelectorAll('[role="alert"]')).map(node => node.textContent);
+
+describe('the control says when it could not sign out', () => {
+  it('a failed cookie sign-out shows the sentence beside Sign out, and the control stays signed in', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline')));
+    const onSignOut = vi.fn();
+    view = await render(control(cookieIdentity, onSignOut));
+    expect(alertText()).toEqual([]);
+    await pressSignOut();
+    expect(alertText()).toEqual([COULD_NOT_SIGN_OUT]);
+    const sentence = view.container.querySelector('[role="alert"]')!;
+    expect(sentence.className).toBe('dx-account-error');
+    expect(sentence.previousElementSibling?.className).toBe('dx-account-signOut');
+    expect(onSignOut).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.dx-account-signOut')?.textContent).toBe('Sign out');
+  });
+
+  it('goes away on the next press, and a sign-out that succeeds signs out with it gone', async () => {
+    let answer!: (response: Response) => void;
+    const fetch = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { answer = resolve; }));
+    vi.stubGlobal('fetch', fetch);
+    const onSignOut = vi.fn();
+    view = await render(control(cookieIdentity, onSignOut));
+    await pressSignOut();
+    expect(alertText()).toEqual([COULD_NOT_SIGN_OUT]);
+    await pressSignOut();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(alertText()).toEqual([]);
+    answer(new Response(null, { status: 204 }));
+    for (let i = 0; i < 4; i++) await flush();
+    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(alertText()).toEqual([]);
+  });
+
+  it('a Bearer session\'s failed sign-out still forgets as today and shows nothing', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline')));
+    const onSignOut = vi.fn();
+    view = await render(control(bearerIdentity, onSignOut));
+    await pressSignOut();
+    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(alertText()).toEqual([]);
+    expect(view.container.textContent).not.toContain(COULD_NOT_SIGN_OUT);
+  });
+});

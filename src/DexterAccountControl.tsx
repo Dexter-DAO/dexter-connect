@@ -342,6 +342,8 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
 }: DexterAccountControlProps) {
   const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
   const [signingOut, setSigningOut] = useState(false);
+  // A cookie session Dexter could not end: said beside Sign out until the next press.
+  const [signOutFailed, setSignOutFailed] = useState(false);
   // The host's own sign-in when it passes one; otherwise the browser's, shared with every Account page.
   const hostSession = accountIdentity !== undefined;
   const browser = useAccountSessionStore(!hostSession);
@@ -377,6 +379,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   const signOut = async () => {
     if (!identity || signingOut) return;
     setSigningOut(true);
+    setSignOutFailed(false);
     // Whatever Dexter's servers answer, this device forgets the session. Not a cookie session: only Dexter can end
     // it, so when that fails the control stays signed in and Sign out can be pressed again.
     let ended = true;
@@ -389,7 +392,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
       if (ended) {
         signedOut.current?.();
         if (isOpen.current) dismiss();
-      }
+      } else setSignOutFailed(true);
     }
   };
 
@@ -425,6 +428,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
         {identity && <button type="button" className="dx-account-signOut" onClick={() => void signOut()} disabled={signingOut}>
           {signingOut ? 'Signing out...' : 'Sign out'}
         </button>}
+        {identity && signOutFailed && <p className="dx-account-error" role="alert">Couldn’t sign out. Try again.</p>}
       </motion.section>}
     </AnimatePresence>
   </div>;
