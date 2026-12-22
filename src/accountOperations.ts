@@ -762,7 +762,32 @@ type Confirmed = {
   signature: string | null; next: string | null; outcome: Readonly<Record<string, string>>;
   /** Stopping all agents: the permissions this step revoked, by kind. */
   revoked?: readonly AccountRevokedPermission[];
+  /** Stopping all agents: what the answer says was stopped and was not, when it carries either. */
+  stopAllReport?: StopAllReport;
 };
+
+/** What Stop all's final answer says it stopped and did not stop. */
+interface StopAllReport {
+  readonly stoppedKinds: readonly string[] | null;
+  readonly notStopped: { readonly openTabs: number } | null;
+}
+
+const STOP_ALL_KIND = /^[A-Za-z0-9-]{1,40}$/;
+const STOP_ALL_MAX_KINDS = 16;
+
+/**
+ * Read leniently: an odd value makes that one field `null` and never refuses the answer. The stop has already happened
+ * on Dexter's servers, and refusing the answer would hide that.
+ */
+function stopAllReportFrom(value: Record<string, unknown>): StopAllReport {
+  const kinds = value.stoppedKinds;
+  const stoppedKinds = Array.isArray(kinds) && kinds.length <= STOP_ALL_MAX_KINDS &&
+    kinds.every(kind => typeof kind === 'string' && STOP_ALL_KIND.test(kind)) ? Object.freeze([...kinds] as string[]) : null;
+  const openTabs = record(value.notStopped) ? count(value.notStopped.openTabs) : null;
+  return Object.freeze({ stoppedKinds, notStopped: openTabs === null ? null : Object.freeze({ openTabs }) });
+}
+const withStopAllReport = (value: Record<string, unknown>) =>
+  value.stoppedKinds === undefined && value.notStopped === undefined ? {} : { stopAllReport: stopAllReportFrom(value) };
 
 /**
  * A stop-all answer's `revoked` list, `[{ kind, id }]`; `undefined` when the
@@ -803,7 +828,8 @@ function confirmedFrom(value: unknown, flow: Flow, holds?: Holds): Confirmed {
   const next = (value.next as string | null | undefined) ?? null;
   const held = (flow === 'setup' || holds?.(next) === true) && (value.signature === null || value.signature === undefined);
   if (!held && !text(value.signature)) malformed();
-  return { signature: held ? null : value.signature as string, next, outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)) };
+  return { signature: held ? null : value.signature as string, next, outcome: outcomeFrom(value), ...withRevoked(revokedFrom(value)),
+    ...withStopAllReport(value) };
 }
 
 const STILL_SENDING_WAIT_MS = 90_000;
@@ -1591,13 +1617,19 @@ function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
  *
  * `stopped` is how many connections this press stopped on Dexter's servers;
  * `revoked` lists every permission revoked on chain, by kind (`connection`,
- * `repayment` or `tab`).
+ * `repayment` or `tab`). `stoppedKinds` and `notStopped` are what the flow's
+ * final answer says it stopped and did not stop; each is `null` when that
+ * answer carries none of it or anything odd, and never refuses the call.
  */
 export async function stopAllConnections(config: AccountOperationConfig): Promise<AccountFlowResult & {
   readonly stopped: number;
   readonly revoked: readonly AccountRevokedPermission[];
+  /** The kinds the store says it stopped (`apps` today), or `null`. */
+  readonly stoppedKinds: readonly string[] | null;
+  /** What it did not stop: `openTabs` is a count from Dexter's own records and names no Tab. `null` when not said. */
+  readonly notStopped: { readonly openTabs: number } | null;
 }> {
-  const seen: { stopped: number | null } = { stopped: null };
+  const seen: { stopped: number | null; report: StopAllReport | null } = { stopped: null, report: null };
   const revoked: AccountRevokedPermission[] = [];
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/stop-all/prepare', complete: '/connections/revoke/complete' },
@@ -1608,14 +1640,17 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
       seen.stopped ??= stopAll.stopped;
     },
     {
-      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; },
+      // The flow's final answer is either the prepare that says nothing is left or the last complete (`next` null).
+      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; seen.report = stopAllReportFrom(answer); },
       confirmed: step => {
         for (const entry of step.revoked ?? []) {
           if (!revoked.some(seen => seen.kind === entry.kind && seen.id === entry.id)) revoked.push(entry);
         }
+        if (step.next === null) seen.report = step.stopAllReport ?? null;
       },
     });
-  return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked) });
+  return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked),
+    stoppedKinds: seen.report?.stoppedKinds ?? null, notStopped: seen.report?.notStopped ?? null });
 }
 
 // ---- Needs approval -------------------------------------------------------
@@ -1742,8 +1777,8 @@ export interface AccountTab {
    * Why billing on the Tab is ending or has ended: `close` (the owner asked to close it), `revoke` (the permission it
    * opened under was revoked), `stop` (a stop was recorded), `expired` (it ended after its end date), `limit-used`
    * (its limit was used, so nothing was freed). `null` for an open Tab, and for an ended Tab with none of these on
-   * record. A closing Tab's cause is `close`, `revoke` or `stop`. From a list that carries no cause, `close` for a
-   * closing Tab and `null` otherwise.
+   * record. A closing Tab's cause is `close`, `revoke`, `stop` or `expired` (in the second where its permission and the
+   * Tab end together). From a list that carries no cause, `close` for a closing Tab and `null` otherwise.
    */
   readonly cause: 'close' | 'revoke' | 'stop' | 'expired' | 'limit-used' | null;
   /**
@@ -1768,6 +1803,8 @@ export interface AccountTab {
    * careful sentence. It never refuses the list.
    */
   readonly endable: boolean | null;
+  /** The first moment anyone may end the Tab, as the list says; `null` when absent or not a time. It never refuses the list. */
+  readonly endableAt: string | null;
   /**
    * For an ended Tab: the API reports that nothing is owed. It does not say the
    * Tab's hold is released: `standing` does. Always `false` for a Tab that has not ended.
@@ -1886,6 +1923,7 @@ function tabFrom(value: unknown): AccountTab {
     // With a cause on the Tab, the package's answer alone: a close may be asked for a Tab that is not open.
     canClose: carriesCause ? canClose : canClose && value.state === 'open',
     endable: typeof value.endable === 'boolean' ? value.endable : null,
+    endableAt: time(value.endableAt),
     settled: value.state === 'ended' && value.settled === true,
     tail: optionalUnits(value.tail),
     ...standingFrom(value, cap, carriesCause),
@@ -1896,13 +1934,14 @@ const TAB_CAUSES = ['close', 'revoke', 'stop', 'expired', 'limit-used'] as const
 
 /**
  * The cause of a Tab that carries one, checked against its state. A closing Tab is closing by the owner's close, a
- * revoke or a stop, and always says when its billing ends. `close` is said only where the owner's request is on the Tab.
+ * revoke, a stop, or its permission running out (`expired`), and always says when its billing ends. `close` is said only where the owner's request is on the Tab.
  */
 function causeFrom(value: Record<string, unknown>, close: AccountTab['close']): AccountTab['cause'] {
   const { cause, state } = value;
   if (cause !== null && !(TAB_CAUSES as readonly unknown[]).includes(cause)) malformed();
   if (state === 'open' && cause !== null) malformed();
-  if (state === 'closing' && cause !== 'close' && cause !== 'revoke' && cause !== 'stop') malformed();
+  // `expired`: in the second where a Tab's permission and the Tab end together, the store reads it as closing.
+  if (state === 'closing' && cause !== 'close' && cause !== 'revoke' && cause !== 'stop' && cause !== 'expired') malformed();
   if (state === 'closing' && time(value.billingEndsAt) === null) malformed();
   if (cause === 'close' && close === null) malformed();
   return cause as AccountTab['cause'];
