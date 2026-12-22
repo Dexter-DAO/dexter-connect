@@ -358,7 +358,9 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   const id = useId();
   const loading = hostSession ? accountLoading : browser.loading;
   const identity = loading ? null : hostSession ? accountIdentity : browser.identity;
-  const key = identity ? `${identity.credential.credentialId}:${identity.session.accessToken}` : null;
+  // One key per session: a cookie session has no token, so its passkey's handle and its expiry name it.
+  const key = identity ? `${identity.credential.credentialId}:${'transport' in identity.session
+    ? `cookie:${identity.credential.userHandle}:${identity.session.expiresAt}` : identity.session.accessToken}` : null;
   const links = resolveAccountNavigation({ money: { href: ACCOUNT_HOME, label: 'Dexter Account' },
     agents: { href: ACCOUNT_HOME, label: 'Agents' }, ...navigation },
     identity ? { userHandle: identity.credential.userHandle } : null);

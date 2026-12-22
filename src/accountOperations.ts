@@ -440,7 +440,8 @@ function malformed(): never {
 
 function bearer(identity: AccountIdentityResult): string {
   const session = identity?.session;
-  if (!session || session.tokenType !== 'Bearer' || !text(session.accessToken, 8192)) {
+  if (!session || typeof session !== 'object' || !('accessToken' in session) ||
+      session.tokenType !== 'Bearer' || !text(session.accessToken, 8192)) {
     throw new ConnectError('account_session_required');
   }
   if (session.expiresAt * 1000 <= Date.now()) throw new ConnectError('account_session_expired');

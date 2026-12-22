@@ -21,8 +21,10 @@ interface OwnedPortfolio extends AccountPortfolio {
 
 /** Mount while the account panel is open and the owner's Dexter Account session is known. */
 export function useAccountPortfolio(identity: AccountIdentityResult | null): UseAccountPortfolio {
+  // One key per session: a cookie session has no token, so its passkey's handle and its expiry name it.
   const key = identity === null ? null : JSON.stringify([
-    identity.credential.userHandle, identity.credential.credentialId, identity.session.accessToken,
+    identity.credential.userHandle, identity.credential.credentialId,
+    'transport' in identity.session ? ['cookie', identity.session.expiresAt] : identity.session.accessToken,
   ]);
   const currentKey = useRef(key);
   const currentIdentity = useRef(identity);

@@ -19,6 +19,9 @@
 
 import { ConnectError } from './types';
 
+/** How the Account sign-in's session travels between this page and Dexter. */
+export type DexterSessionTransport = 'token' | 'cookie';
+
 /** Settings for every connect surface on the page, the React pieces and the plain functions alike. */
 export interface DexterConnectSettings {
   /**
@@ -26,34 +29,78 @@ export interface DexterConnectSettings {
    * letter or digit. Unset: the stores keep their usual names. Set it once, before connect reads or writes any store.
    */
   readonly storageNamespace?: string;
+  /**
+   * `'cookie'`: the Account sign-in asks Dexter to keep the session in a cookie this page's script cannot read, so
+   * every tab of the browser is signed in and no token is in the page. For dexter.cash's own pages. Unset or
+   * `'token'`: the session token is kept in this tab, as always. Set it once, before connect reads or writes any
+   * store or calls Dexter.
+   */
+  readonly sessionTransport?: DexterSessionTransport;
 }
 
 const NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 let namespace: string | null = null;
 /** Set once a store's name has been used: from then on the namespace cannot change. */
 let used = false;
+let transport: DexterSessionTransport = 'token';
+/** Set once a sign-in or an Account call has read the transport: from then on it cannot change. */
+let transportRead = false;
+/** Above 0 while the hosted ceremony runs: its result goes to another origin, so it always asks for a token. */
+let tokenOnly = 0;
 
 /**
- * Configure connect for this page. Call it once, before any connect surface reads or writes a store; calling it
- * again with the same settings is harmless. Refused: a namespace outside the allowed form
- * (`invalid_storage_namespace`), or a change after a store was already used (`storage_namespace_fixed`).
+ * Configure connect for this page. Call it once, before any connect surface reads or writes a store or calls Dexter;
+ * calling it again with the same settings is harmless. A setting left out takes its default. Refused: a namespace
+ * outside the allowed form (`invalid_storage_namespace`), a session transport other than `'token'` or `'cookie'`
+ * (`invalid_session_transport`), a namespace change after a store was used (`storage_namespace_fixed`), or a
+ * transport change after a store was used or Dexter was called (`session_transport_fixed`). A refused call changes
+ * nothing.
  */
 export function configureDexterConnect(settings: DexterConnectSettings): void {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
-      Object.keys(settings).some(key => key !== 'storageNamespace')) {
-    throw new ConnectError('invalid_connect_settings', 'configureDexterConnect takes { storageNamespace? }');
+      Object.keys(settings).some(key => key !== 'storageNamespace' && key !== 'sessionTransport')) {
+    throw new ConnectError('invalid_connect_settings', 'configureDexterConnect takes { storageNamespace?, sessionTransport? }');
   }
   const next = settings.storageNamespace;
   if (next !== undefined && (typeof next !== 'string' || !NAMESPACE.test(next))) {
     throw new ConnectError('invalid_storage_namespace',
       'storageNamespace must be 1 to 32 characters of a-z, 0-9 and "-", starting and ending with a letter or digit');
   }
+  const nextTransport = settings.sessionTransport;
+  if (nextTransport !== undefined && nextTransport !== 'token' && nextTransport !== 'cookie') {
+    throw new ConnectError('invalid_session_transport', "sessionTransport must be 'token' or 'cookie'");
+  }
   const value = next ?? null;
-  if (value === namespace) return;
-  if (used) {
+  const transportValue = nextTransport ?? 'token';
+  if (value !== namespace && used) {
     throw new ConnectError('storage_namespace_fixed', 'Set storageNamespace before connect reads or writes any store');
   }
+  if (transportValue !== transport && (used || transportRead)) {
+    throw new ConnectError('session_transport_fixed',
+      'Set sessionTransport before connect reads or writes any store or calls Dexter');
+  }
   namespace = value;
+  transport = transportValue;
+}
+
+/**
+ * @internal The session transport for a sign-in, an Account call or the session store. Once read it cannot change.
+ * Inside `withTokenTransport` it is always `'token'`.
+ */
+export function sessionTransport(): DexterSessionTransport {
+  transportRead = true;
+  return tokenOnly > 0 ? 'token' : transport;
+}
+
+/**
+ * @internal Run `run` asking Dexter for a token whatever the setting: the hosted ceremony hands its result to another
+ * origin, which can use only a token. A sign-in reads the transport before its first await, so the whole of it is
+ * covered.
+ */
+export function withTokenTransport<T>(run: () => T): T {
+  tokenOnly++;
+  try { return run(); }
+  finally { tokenOnly--; }
 }
 
 /** The namespace in force, or `null` when none is set. */
@@ -74,4 +121,7 @@ export function storageName(name: string): string {
 export function resetConnectSettingsForTests(): void {
   namespace = null;
   used = false;
+  transport = 'token';
+  transportRead = false;
+  tokenOnly = 0;
 }

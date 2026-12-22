@@ -25,6 +25,16 @@ export interface AccountIdentitySession {
   readonly tokenType: 'Bearer';
 }
 
+/**
+ * A session Dexter keeps in a cookie this page's script cannot read (`sessionTransport: 'cookie'`). No token is in
+ * the page: connect's calls go with the cookie. Application authentication, like the Bearer session.
+ */
+export interface AccountIdentityCookieSession {
+  readonly transport: 'cookie';
+  readonly expiresAt: number;
+  readonly expiresIn: number;
+}
+
 export interface AccountIdentityCredential {
   readonly userHandle: string;
   readonly credentialId: string;
@@ -46,7 +56,8 @@ export function prfEnabledFrom(value: unknown): boolean | null {
 
 export interface AccountIdentityResult {
   readonly profile: 'account-identity-v1';
-  readonly session: AccountIdentitySession;
+  /** A Bearer session (its token is in the page), or a cookie session (no token): `transport` says which. */
+  readonly session: AccountIdentitySession | AccountIdentityCookieSession;
   readonly credential: AccountIdentityCredential;
 }
 
@@ -146,7 +157,7 @@ function normalizeResult(value: unknown): AccountIdentityResult {
 function normalizeAccessResult(value: unknown): AccountAccessResult {
   const identity = normalizeResult(value);
   const refusalProof = normalizeSession(record(value) ? value.refusalProof : undefined);
-  if (refusalProof.accessToken === identity.session.accessToken) {
+  if ('accessToken' in identity.session && refusalProof.accessToken === identity.session.accessToken) {
     throw new ConnectError('account_identity_result_malformed');
   }
   return Object.freeze({ ...identity, refusalProof });
@@ -407,7 +418,8 @@ export async function signOutAccountIdentity(config: {
   readonly signal?: AbortSignal;
 }): Promise<void> {
   const apiBase = resolveDexterApiBase(config.apiBase);
-  const token = config.identity?.session?.accessToken;
+  const session = config.identity?.session;
+  const token = session && typeof session === 'object' && 'accessToken' in session ? session.accessToken : undefined;
   if (typeof token !== 'string' || token.length === 0 || /\s/.test(token)) throw new ConnectError('account_session_required');
   const everywhere = config.everywhere === true;
   let response: Response;

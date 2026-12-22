@@ -53,7 +53,7 @@ function accept(result: AccountIdentityResult) {
   if (!Number.isFinite(remaining) || remaining <= 0) { clear(); return; }
   generation++;
   clearTimeout(expiryTimer);
-  save(identity.session.accessToken);
+  save('accessToken' in identity.session ? identity.session.accessToken : null);
   setState({ identity, loading: false });
   const scheduleExpiry = () => {
     const left = identity.session.expiresAt * 1000 - Date.now();
