@@ -221,29 +221,38 @@ describe('4. a cookie answer, and every call after it', () => {
   });
 });
 
-describe('5. a token answer with the setting on', () => {
-  it('is today\'s session field for field, and every call after it is today\'s call', async () => {
-    // Today's requests, with the setting off.
+// Changed by N3 (MAIN COORDINATOR, Dec 22): with the setting on, a token in the answer is no longer kept as a Bearer
+// session; it is dropped and the answer is read as a cookie answer. With the setting off it is today's session.
+describe('5. a token answer', () => {
+  it('with the setting off is today\'s session, and every call after it is today\'s call', async () => {
     serve(json(loginChallenge), json(tokenAnswer));
-    const before = await signInAccountIdentity();
+    const signedIn = await signInAccountIdentity();
+    expect(signedIn).toEqual(tokenAnswer);
     serve();
-    await everyAccountCall(before);
-    const today = sent;
-    resetConnectSettingsForTests();
-    cookieOn();
-    serve(json(loginChallenge), json(tokenAnswer));
-    const after = await signInAccountIdentity();
-    expect(after).toEqual(tokenAnswer);
-    expect(after.session).toEqual(tokenSession);
-    serve();
-    await everyAccountCall(after);
-    expect(sent).toEqual(today);
+    await everyAccountCall(signedIn);
     for (const { init } of sent) {
       expect(init.credentials).toBe('omit');
       expect(headers(init).Authorization).toBe('Bearer signed-identity-session');
     }
     // The sign-out DELETE sends only what it sends today.
     expect(headers(sent[3].init)).toEqual({ Accept: 'application/json', Authorization: 'Bearer signed-identity-session' });
+  });
+
+  it('with the setting on has its token dropped: a cookie session, and every call after it goes with the cookie', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    cookieOn();
+    serve(json(loginChallenge), json(tokenAnswer));
+    const signedIn = await signInAccountIdentity();
+    expect(signedIn.session).toEqual(cookieSession);
+    expect(JSON.stringify(signedIn)).not.toContain('signed-identity-session');
+    expect(warn).toHaveBeenCalledTimes(1);
+    serve();
+    await everyAccountCall(signedIn);
+    for (const { init } of sent) {
+      expect(init.credentials).toBe('include');
+      expect(Object.keys(headers(init)).map(name => name.toLowerCase())).not.toContain('authorization');
+    }
+    warn.mockRestore();
   });
 });
 

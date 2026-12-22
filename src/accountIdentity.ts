@@ -12,7 +12,7 @@ import {
   ceremonyOptions, checkPrfRequest, deliverPrfOutput, refusePrfOverPopup, takePrfOutput, wipePrfOutput,
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
-import { sessionTransport } from './storageNamespace';
+import { sessionTransport, warnSessionTokenIgnored } from './storageNamespace';
 import { DEXTER_RP_ID, resolveDexterApiBase, resolveDexterConnectHost } from './trust';
 import { ConnectError, type CeremonyPhase } from './types';
 
@@ -157,12 +157,26 @@ function normalizeCookieSession(session: Record<string, unknown>): AccountIdenti
 }
 
 /**
- * With `cookie` (this page asked for one), an answer with no token is a cookie session. An answer that carries a token
- * anyway (a server that set no cookie) is the Bearer session, exactly as without the setting.
+ * With `cookie` (this page asked for one) the session is always a cookie session: `post` has already dropped any token
+ * Dexter sent back, and `normalizeCookieSession` reads only the expiry. Without it, the Bearer session as always.
  */
 function sessionFrom(session: unknown, cookie: boolean): AccountIdentitySession | AccountIdentityCookieSession {
-  return cookie && record(session) && session.accessToken === undefined
-    ? normalizeCookieSession(session) : normalizeSession(session);
+  if (!cookie) return normalizeSession(session);
+  if (!record(session)) throw new ConnectError('account_identity_result_malformed');
+  return normalizeCookieSession(session);
+}
+
+/**
+ * With the session cookie, a token in Dexter's answer is never kept: the answer is copied without it (of the session,
+ * only its expiry) and the route is named in a warning. The request's refusal proof is not a session and stays.
+ */
+function withoutSessionToken(value: unknown, path: string): unknown {
+  if (!record(value)) return value;
+  const { session } = value;
+  if (value.accessToken === undefined && !(record(session) && session.accessToken !== undefined)) return value;
+  warnSessionTokenIgnored(path);
+  const { accessToken: _ignored, session: _withToken, ...rest } = value;
+  return { ...rest, session: record(session) ? { expiresAt: session.expiresAt, expiresIn: session.expiresIn } : session };
 }
 
 function normalizeResult(value: unknown, cookie = false): AccountIdentityResult {
@@ -232,11 +246,13 @@ async function post(apiBase: string, endpoint: string, body: Record<string, unkn
     }
     throw new ConnectError(code);
   }
-  try { return await response.json(); }
+  let parsed: unknown;
+  try { parsed = await response.json(); }
   catch {
     throw new ConnectError(endpoint === 'enroll'
       ? 'account_identity_request_uncertain' : 'account_identity_result_malformed');
   }
+  return cookie ? withoutSessionToken(parsed, `${ACCOUNT_IDENTITY_API_PATH}/${endpoint}`) : parsed;
 }
 
 function enrollmentResult<T extends AccountIdentityResult>(value: unknown, decode: (value: unknown, cookie: boolean) => T,

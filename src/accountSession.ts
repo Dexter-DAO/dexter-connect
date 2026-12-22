@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
-import { sessionTransport, storageName, storageNamespace } from './storageNamespace';
+import { sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored } from './storageNamespace';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -249,7 +249,14 @@ async function askOnce(attempt: number): Promise<void> {
   }
   let identity: AccountIdentityResult | null = null;
   if (response?.ok) {
-    try { identity = sessionAnswer(await response.json(), null); } catch { identity = null; }
+    try {
+      const body: unknown = await response.json();
+      // A token here is a server fault: `sessionAnswer` reads only the identity and the expiry, so it is never kept.
+      if (record(body) && (body.accessToken !== undefined || (record(body.session) && body.session.accessToken !== undefined))) {
+        warnSessionTokenIgnored(`${ACCOUNT_IDENTITY_API_PATH}/session`);
+      }
+      identity = sessionAnswer(body, null);
+    } catch { identity = null; }
   }
   if (generation !== attempt) return;
   if (identity) {

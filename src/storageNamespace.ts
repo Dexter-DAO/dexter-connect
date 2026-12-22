@@ -97,6 +97,14 @@ export function sessionTransport(): DexterSessionTransport {
 }
 
 /**
+ * @internal With `sessionTransport: 'cookie'` Dexter keeps the session in its cookie, so a session token in an answer is
+ * a server fault: connect drops it unread and says so, naming the route, never the token or its length.
+ */
+export function warnSessionTokenIgnored(path: string): void {
+  console.warn(`@dexterai/connect: ${path} answered with a session token while sessionTransport is 'cookie'; the token was ignored and nothing was kept.`);
+}
+
+/**
  * @internal Run `run` asking Dexter for a token whatever the setting: the hosted ceremony hands its result to another
  * origin, which can use only a token. A sign-in reads the transport before its first await, so the whole of it is
  * covered.
