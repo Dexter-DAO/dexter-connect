@@ -124,11 +124,16 @@ function positiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function normalizeSession(session: unknown): AccountIdentitySession {
+/** Still ahead by this page's clock. connect takes the expiry Dexter states and sets no limit of its own. */
+function ahead(expiresAt: number): boolean {
+  return expiresAt * 1000 > Date.now();
+}
+
+/** The Bearer shape: a token with no whitespace, and the expiry Dexter states in whole seconds. */
+function bearerShape(session: unknown): AccountIdentitySession {
   if (!record(session) || typeof session.accessToken !== 'string' || session.accessToken.length === 0 ||
       /\s/.test(session.accessToken) || session.tokenType !== 'Bearer' ||
-      !positiveInteger(session.expiresAt) || !positiveInteger(session.expiresIn) ||
-      session.expiresIn > 30 * 24 * 60 * 60) {
+      !positiveInteger(session.expiresAt) || !positiveInteger(session.expiresIn)) {
     throw new ConnectError('account_identity_result_malformed');
   }
   return Object.freeze({
@@ -136,9 +141,16 @@ function normalizeSession(session: unknown): AccountIdentitySession {
   });
 }
 
-/** A cookie session: Dexter set the cookie and its answer carries only when the session ends. */
+/** An Account session: the Bearer shape, still ahead by this page's clock. */
+function normalizeSession(session: unknown): AccountIdentitySession {
+  const bearer = bearerShape(session);
+  if (!ahead(bearer.expiresAt)) throw new ConnectError('account_identity_result_malformed');
+  return bearer;
+}
+
+/** A cookie session: Dexter set the cookie and its answer carries only when the session ends, by the same rule. */
 function normalizeCookieSession(session: Record<string, unknown>): AccountIdentityCookieSession {
-  if (!positiveInteger(session.expiresAt) || !positiveInteger(session.expiresIn)) {
+  if (!positiveInteger(session.expiresAt) || !positiveInteger(session.expiresIn) || !ahead(session.expiresAt)) {
     throw new ConnectError('account_identity_result_malformed');
   }
   return Object.freeze({ transport: 'cookie', expiresAt: session.expiresAt, expiresIn: session.expiresIn });
@@ -174,7 +186,9 @@ function normalizeResult(value: unknown, cookie = false): AccountIdentityResult 
 
 function normalizeAccessResult(value: unknown, cookie = false): AccountAccessResult {
   const identity = normalizeResult(value, cookie);
-  const refusalProof = normalizeSession(record(value) ? value.refusalProof : undefined);
+  // The refusal proof lives minutes and Dexter checks its expiry by its own clock when it is used. Read here by
+  // shape only: a page whose clock runs fast must not lose the whole sign-in over it.
+  const refusalProof = bearerShape(record(value) ? value.refusalProof : undefined);
   if ('accessToken' in identity.session && refusalProof.accessToken === identity.session.accessToken) {
     throw new ConnectError('account_identity_result_malformed');
   }

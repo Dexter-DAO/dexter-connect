@@ -40,7 +40,7 @@ const signedIn = await signInAccountIdentity();
 Both return `profile: 'account-identity-v1'`, `credential` (user handle,
 credential ID, compressed P-256 public key, and `prfEnabled`: whether the
 passkey's creation reported PRF, `null` when it said nothing; seal only when
-it is `true`), and an identity-only `session`: a Bearer session, or with `sessionTransport: 'cookie'` (see Session cookie) a cookie session that carries no token. They do not create a wallet, install a Supabase session, discover a
+it is `true`), and an identity-only `session`: a Bearer session, or with `sessionTransport: 'cookie'` (see Session cookie) a cookie session that carries no token. The session lasts as long as Dexter says (`expiresAt`, unix seconds): connect sets no limit of its own and refuses only an answer whose expiry is not a whole number or has already passed by the page's clock. They do not create a wallet, install a Supabase session, discover a
 Principal or authorize money movement. The Account integration must establish
 the current Principal/credential binding and obtain the required approvals.
 
