@@ -1749,6 +1749,9 @@ export interface AccountTab {
   /**
    * Set when the owner asked to close the Tab: when it was asked for, when it takes effect, and what had been billed
    * then. `null` for a Tab closing by a revoke or a stop with no request: read `state`, not this, to know a Tab is closing.
+   * `requestedAt` is the moment the owner asked while the Tab stands, and `null` once its money is released (the chain
+   * then keeps no record of it) or when the list does not say: print it only when it is there. On a released Tab
+   * `closeAt` is when billing closed.
    */
   readonly close: { readonly requestedAt: string | null; readonly closeAt: string; readonly billedAtRequest: AccountAmount | null } | null;
   /** Set when an agent connection opened the Tab. */

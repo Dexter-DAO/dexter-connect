@@ -1014,6 +1014,12 @@ describe('tabs', () => {
       await refused(ended('close'));
     });
 
+    it('reads an ended, released Tab whose close has no requestedAt: the chain keeps none once the money is released', async () => {
+      const [tab] = await read(ended('close', { close: { ...CLOSE, requestedAt: null }, standing: 'released', canStillBill: usdc('0'),
+        held: usdc('0'), released: usdc('3750000'), releasedSignature: null, tabClosedAt: null }));
+      expect(tab).toMatchObject({ state: 'ended', cause: 'close', standing: 'released', close: { requestedAt: null, closeAt: ENDS } });
+    });
+
     it('reads an ended Tab revoked with no recorded time: cause revoke, billingEndsAt null', async () => {
       const [tab] = await read(ended('revoke', { billingEndsAt: null }));
       expect(tab).toMatchObject({ state: 'ended', cause: 'revoke', billingEndsAt: null, close: null });
