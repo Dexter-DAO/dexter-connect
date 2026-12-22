@@ -886,6 +886,72 @@ describe('tabs', () => {
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
     await expect(closeTab({ identity, tabId: '../me' })).rejects.toMatchObject({ code: 'invalid_tab' });
   });
+
+  describe('the seven standing fields', () => {
+    // A transaction signature: base58, 88 characters here, 64 for the gone Tab.
+    const SIG = '3Bxs4h24hBtQy9rw'.repeat(6).slice(0, 88);
+    const BILLING_ENDS = '2026-12-22T21:04:00.000Z', CLOSED = '2026-12-22T22:00:00.000Z';
+    // The open Tab as today's reader gives it.
+    const today = {
+      tabId: TAB, seller: { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: null },
+      cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z', endsAt: null, state: 'open',
+      close: null, connectionId: null, canClose: true, settled: false, tail: null,
+    };
+    const none = { standing: null, canStillBill: null, billingEndsAt: null, held: null, released: null,
+      releasedSignature: null, tabClosedAt: null };
+    const standings = {
+      open: { standing: 'open', canStillBill: usdc('3750000'), billingEndsAt: BILLING_ENDS, held: usdc('3750000'),
+        released: null, releasedSignature: null, tabClosedAt: null },
+      'in-effect': { standing: 'in-effect', canStillBill: usdc('0'), billingEndsAt: BILLING_ENDS, held: usdc('3750000'),
+        released: null, releasedSignature: null, tabClosedAt: null },
+      released: { standing: 'released', canStillBill: usdc('0'), billingEndsAt: BILLING_ENDS, held: usdc('0'),
+        released: usdc('3750000'), releasedSignature: SIG, tabClosedAt: null },
+      gone: { standing: 'gone', canStillBill: usdc('0'), billingEndsAt: null, held: usdc('0'),
+        released: usdc('3750000'), releasedSignature: SIG.slice(0, 64), tabClosedAt: CLOSED },
+    };
+
+    it('reads all seven as null from a list that carries none of them, and the Tab reads as before', async () => {
+      replies.push(json([open, { ...open, state: 'ended', settled: true, actions: { canClose: false } }]));
+      const tabs = await listTabs({ identity });
+      expect(tabs[0]).toEqual({ ...today, ...none });
+      expect(tabs[1]).toEqual({ ...today, state: 'ended', canClose: false, settled: true, ...none });
+    });
+
+    it.each(Object.keys(standings) as Array<keyof typeof standings>)('reads all seven for a Tab whose standing is %s', async (name) => {
+      replies.push(json([{ ...open, ...standings[name] }]));
+      const [tab] = await listTabs({ identity });
+      expect(tab).toEqual({ ...today, ...standings[name] });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a standing that is not one of the four', { ...standings.released, standing: 'ended' }],
+      ['a standing in other letters', { ...standings.open, standing: 'Open' }],
+      ['a null standing beside the other six', { ...standings.open, standing: null }],
+      ['a canStillBill that does not parse', { ...standings.open, canStillBill: { ...usdc('1'), amount: '1.5' } }],
+      ['a canStillBill missing', { ...standings.open, canStillBill: null }],
+      ['a held that does not parse', { ...standings.open, held: { ...usdc('1'), decimals: 19 } }],
+      ['a held missing', { ...standings.open, held: undefined }],
+      ['a held whose mint is not the cap\'s', { ...standings.open, held: { ...usdc('3750000'), mint: WALLET } }],
+      ['a canStillBill whose mint is not the cap\'s', { ...standings['in-effect'], canStillBill: { ...usdc('0'), mint: 'SOL', decimals: 9 } }],
+      ['a released whose mint is not the cap\'s', { ...standings.gone, released: { ...usdc('3750000'), mint: WALLET } }],
+      ['a released that does not parse', { ...standings.released, released: { amount: '3750000' } }],
+      ['released set while standing is open', { ...standings.open, released: usdc('0') }],
+      ['released set while standing is in-effect', { ...standings['in-effect'], released: usdc('3750000') }],
+      ['released missing while standing is released', { ...standings.released, released: null }],
+      ['released missing while standing is gone', { ...standings.gone, released: undefined }],
+      ['a billingEndsAt that does not parse', { ...standings.open, billingEndsAt: 'next Tuesday' }],
+      ['a billingEndsAt that is not a string', { ...standings.open, billingEndsAt: 1766437440000 }],
+      ['a tabClosedAt that does not parse', { ...standings.gone, tabClosedAt: 'when the store closed it' }],
+      ['a releasedSignature of 63 characters', { ...standings.released, releasedSignature: SIG.slice(0, 63) }],
+      ['a releasedSignature of 89 characters', { ...standings.released, releasedSignature: SIG + '1' }],
+      ['a releasedSignature outside base58', { ...standings.released, releasedSignature: '0' + SIG.slice(1) }],
+      ['a releasedSignature that is not a string', { ...standings.released, releasedSignature: 42 }],
+    ])('reads all seven as null for %s, and the Tab still reads', async (_label, fields) => {
+      replies.push(json([{ ...open, ...fields }]));
+      const [tab] = await listTabs({ identity });
+      expect(tab).toEqual({ ...today, ...none });
+    });
+  });
 });
 
 describe('token names', () => {

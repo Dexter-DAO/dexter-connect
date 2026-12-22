@@ -1735,6 +1735,22 @@ export interface AccountTab {
   readonly settled: boolean;
   /** The Tab's tail in the token's smallest units, when the route carries it; `null` until then. */
   readonly tail: string | null;
+  // The seven standing fields are read together: all seven are `null` when the list does not carry them, or when
+  // any one of them is not as the API describes it. A page says released only when `standing` is released or gone.
+  /** The chain's own standing: `open`, `in-effect` (the store's end has not run), `released` (it has), `gone` (closed, no longer on chain). */
+  readonly standing: 'open' | 'in-effect' | 'released' | 'gone' | null;
+  /** What the store may still bill until `billingEndsAt`; "0" for `released` and `gone`. */
+  readonly canStillBill: AccountAmount | null;
+  /** The moment after which nothing more can be billed and the Tab can be ended; `null` for `gone`. */
+  readonly billingEndsAt: string | null;
+  /** What is still set aside; "0" for `released` and `gone`. */
+  readonly held: AccountAmount | null;
+  /** For `released` and `gone`: the cap less what was billed; `null` while `standing` is `open` or `in-effect`. */
+  readonly released: AccountAmount | null;
+  /** The signature of the store's end transaction, once it has landed. */
+  readonly releasedSignature: string | null;
+  /** When the store's last close landed and the Tab left the chain. */
+  readonly tabClosedAt: string | null;
 }
 
 /** What closing a Tab does, as the API prepared it. */
@@ -1765,6 +1781,38 @@ const slugFrom = (value: unknown): string | null => typeof value === 'string' &&
 
 const optionalAmount = (value: unknown) => value === null || value === undefined ? null : amountFrom(value);
 
+/** A transaction signature: base58, 64 to 88 characters. */
+const transactionSignature = (value: unknown): value is string =>
+  typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(value);
+
+const NO_STANDING = Object.freeze({
+  standing: null, canStillBill: null, billingEndsAt: null, held: null, released: null, releasedSignature: null, tabClosedAt: null,
+});
+
+/**
+ * The Tab list's seven standing fields, read together. No `standing` is a server that does not send them yet. Any of
+ * the seven not as the API describes it makes all seven `null`, and the Tab still reads by its own rules.
+ */
+function standingFrom(value: Record<string, unknown>, cap: AccountAmount): Pick<AccountTab, keyof typeof NO_STANDING> {
+  const { standing } = value;
+  if (standing !== 'open' && standing !== 'in-effect' && standing !== 'released' && standing !== 'gone') return NO_STANDING;
+  const given = (field: unknown) => field !== null && field !== undefined;
+  // An amount in the cap's token, or null: a refusal from amountFrom is caught here, so these never refuse the Tab.
+  const amount = (field: unknown) => {
+    try { const read = amountFrom(field); return read.mint === cap.mint ? read : null; } catch { return null; }
+  };
+  const canStillBill = amount(value.canStillBill), held = amount(value.held);
+  const released = given(value.released) ? amount(value.released) : null;
+  const billingEndsAt = time(value.billingEndsAt), tabClosedAt = time(value.tabClosedAt);
+  if (canStillBill === null || held === null || (given(value.released) && released === null) ||
+      // Released money is named for released and gone, and only for them.
+      (released !== null) !== (standing === 'released' || standing === 'gone') ||
+      (given(value.billingEndsAt) && billingEndsAt === null) || (given(value.tabClosedAt) && tabClosedAt === null) ||
+      (given(value.releasedSignature) && !transactionSignature(value.releasedSignature))) return NO_STANDING;
+  return Object.freeze({ standing, canStillBill, billingEndsAt, held, released,
+    releasedSignature: transactionSignature(value.releasedSignature) ? value.releasedSignature : null, tabClosedAt });
+}
+
 function tabFrom(value: unknown): AccountTab {
   if (!record(value) || !tabKey(value.tabId) || (value.state !== 'open' && value.state !== 'closing' && value.state !== 'ended')) malformed();
   let close: AccountTab['close'] = null;
@@ -1785,6 +1833,7 @@ function tabFrom(value: unknown): AccountTab {
     canClose: record(value.actions) && value.actions.canClose === true && value.state === 'open',
     settled: value.state === 'ended' && value.settled === true,
     tail: optionalUnits(value.tail),
+    ...standingFrom(value, cap),
   });
 }
 
