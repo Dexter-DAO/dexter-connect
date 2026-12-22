@@ -9,6 +9,7 @@
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import type { AccountIdentityResult } from './accountIdentity';
 import { base64urlToBytes, bytesToBase64url } from './base64';
+import { sessionTransport } from './storageNamespace';
 import {
   ceremonyOptions, checkPrfRequest, deliverPrfOutput, takePrfOutput, wipePrfOutput,
   type DexterPrfRequest, type PrfOutputBytes,
@@ -438,8 +439,18 @@ function malformed(): never {
   throw new ConnectError('account_response_malformed');
 }
 
-function bearer(identity: AccountIdentityResult): string {
+/**
+ * The session's token, or `null` for a cookie session: its calls go with the cookie and no header. A cookie session
+ * is honoured only with `sessionTransport: 'cookie'`; without it, it is a session with no token.
+ */
+function bearer(identity: AccountIdentityResult): string | null {
   const session = identity?.session;
+  const cookie = sessionTransport() === 'cookie';
+  if (cookie && record(session) && session.transport === 'cookie') {
+    if (!Number.isSafeInteger(session.expiresAt)) throw new ConnectError('account_session_required');
+    if (session.expiresAt * 1000 <= Date.now()) throw new ConnectError('account_session_expired');
+    return null;
+  }
   if (!session || typeof session !== 'object' || !('accessToken' in session) ||
       session.tokenType !== 'Bearer' || !text(session.accessToken, 8192)) {
     throw new ConnectError('account_session_required');
@@ -471,12 +482,15 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
   try {
     response = await fetch(`${DEXTER_API_BASE}${ACCOUNT_API_PATH}${path}`, {
       method,
-      headers: {
-        Accept: 'application/json', Authorization: `Bearer ${token}`,
-        ...(sendsBody ? { 'Content-Type': 'application/json' } : {}),
-      },
+      // A cookie session: no header, and every call that is not a GET says it is JSON, the body-less ones too.
+      headers: token === null
+        ? { Accept: 'application/json', ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }
+        : {
+          Accept: 'application/json', Authorization: `Bearer ${token}`,
+          ...(sendsBody ? { 'Content-Type': 'application/json' } : {}),
+        },
       ...(sendsBody ? { body: JSON.stringify(body) } : {}),
-      credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
+      credentials: token === null ? 'include' : 'omit', cache: 'no-store', redirect: 'error', signal,
     });
   } catch {
     cancelled(signal);
