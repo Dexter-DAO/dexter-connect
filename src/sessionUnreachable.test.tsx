@@ -123,7 +123,9 @@ describe('the store\'s unreachable field', () => {
   });
 
   // Changed by N1 (MAIN COORDINATOR, 3:06 AM): a stored token whose restore gets no answer counts the same misses.
-  it('a tab whose stored token\'s restore gets no answer counts the same misses, the token kept', async () => {
+  // Changed again by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): with the setting there is no restore. A tab that had a
+  // stored token counts the same misses on the cookie asks alone; the token is deleted when the store starts.
+  it('a tab that had a stored token counts the same misses on the cookie asks alone, the token deleted', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     view = await render(<Probe/>);
@@ -133,7 +135,8 @@ describe('the store\'s unreachable field', () => {
     expect(latest).toMatchObject({ loading: true, unreachable: false });
     await advance(5_000);
     expect(latest).toMatchObject({ loading: true, identity: null, unreachable: true });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sessionAsks).toBe(4);
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
   it('goes false when the store stops (no reader left), and a returning reader starts counting again', async () => {

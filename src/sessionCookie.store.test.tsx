@@ -3,7 +3,8 @@
 // connect's half of the session cookie, in the session store (accountSession.ts):
 //   2.  Setting off: no BroadcastChannel is opened, and becoming visible asks nothing.
 //   4.  A cookie sign-in is kept in memory only: nothing in sessionStorage or localStorage.
-//   6.  At load, GET …/session with the cookie decides; a 401 falls back to today's restore, to the letter.
+//   6.  At load, GET …/session with the cookie decides; a 401 signs out. A token an earlier page stored is deleted when
+//       the store starts and never read or sent (C2; until C2 a 401 fell back to the token's restore).
 //   7.  signOut and signOutEverywhere end the session with the cookie, then forget.
 //   8.  The ping carries exactly { v, ns }; a tab that hears it asks again and follows; it posts nothing back.
 //   9.  Becoming visible asks again, at most once in 30 seconds.
@@ -178,20 +179,18 @@ describe('6. at load, with the setting on', () => {
     expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 
-  it('a 401 falls back to the stored token and restores it as today', async () => {
+  // Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): a 401 no longer falls back to the stored token and restores it.
+  // The token is deleted when the store starts and never sent, even when Dexter would still accept it.
+  it('a 401 signs out: a stored token Dexter would still accept is deleted when the store starts and never sent', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(reply(401), reply(200, answer(A)));
     await load();
-    expect(sent.map(({ url }) => url)).toEqual([SESSION_URL, SESSION_URL]);
+    expect(sent.map(({ url }) => url)).toEqual([SESSION_URL]);
     expect(sent[0].init.credentials).toBe('include');
-    // Today's restore request, field for field.
-    expect(sent[1].init).toEqual({
-      headers: { Authorization: 'Bearer token-a' }, credentials: 'omit', redirect: 'error',
-      cache: 'no-store', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal),
-    });
-    expect(latest.identity?.session).toEqual({ tokenType: 'Bearer', accessToken: 'token-a', expiresAt: LATER, expiresIn: expect.any(Number) });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(headerNames(sent[0].init)).not.toContain('authorization');
+    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
   it('a 401 with nothing stored is signed out', async () => {
@@ -202,13 +201,16 @@ describe('6. at load, with the setting on', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('a 401 and then a stored token Dexter no longer accepts: forgotten, as today', async () => {
+  // Changed by C2: the stored token is no longer sent for Dexter to refuse. It is deleted when the store starts.
+  it('a 401 with a stored token Dexter would refuse: signed out, the token deleted and never sent', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'stale-token');
     serve(reply(401), reply(401));
     await load();
     expect(latest).toMatchObject({ identity: null, loading: false });
     expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 
   // Changed by MAIN COORDINATOR's 2:19 AM ruling: an answer that is not definite no longer shows signed out when a
@@ -216,29 +218,31 @@ describe('6. at load, with the setting on', () => {
   // now, and nothing deleted.
   // Changed again by N1 (MAIN COORDINATOR, 3:06 and 3:08 AM): a restore that gets no definite answer keeps the token and
   // the tab checking; only a 401 says signed out.
-  it('a malformed 200 restores from the stored token; that restore failing too keeps the token and the tab checking', async () => {
+  // Changed again by C2: there is no restore. The tab keeps checking on the cookie alone; the token was deleted at start.
+  it('a malformed 200 keeps the tab checking: the stored token is deleted when the store starts and never sent', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(reply(200, { ...answer(A), credential: { ...credentialOf(A), publicKey: 'short' } }));
     await load();
     expect(latest).toMatchObject({ identity: null, loading: true });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
-    expect(sent).toHaveLength(2);
-    expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 
+  // Changed by C2, as above.
   it.each<[string, Response | Error]>([
     ['a network failure', new Error('offline')],
     ['a server error', reply(503, { error: 'unavailable' })],
-  ])('%s restores from the stored token; that restore failing too keeps the token and the tab checking', async (_label, failure) => {
+  ])('%s keeps the tab checking: the stored token is deleted when the store starts and never sent', async (_label, failure) => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(failure);
     await load();
     expect(latest).toMatchObject({ identity: null, loading: true });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
-    expect(sent).toHaveLength(2);
-    expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 });
 
@@ -378,22 +382,28 @@ describe('8. the ping between tabs', () => {
     expect(userOf()).toBe(A);
   });
 
+  // Changed by C2: a stored token is no longer restored under the setting, so the Bearer session here is one the page
+  // accepted itself, the only way one is held under the setting now. The re-ask carries no Authorization.
   it('a Bearer session is not the cookie\'s to end: a 401 after a ping leaves it', async () => {
     cookieOn();
-    sessionStorage.setItem(KEY, 'token-a');
-    serve(reply(401), reply(200, answer(A)));
+    serve(reply(401));
     await load();
+    await act(async () => latest.accept(bearerIdentity('token-a', A)));
     serve(reply(401));
     await hear({ v: 1, ns: null });
     expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sent).toHaveLength(2);
+    expect(headerNames(sent[1].init)).not.toContain('authorization');
   });
 
+  // Changed by C2, as above: the Bearer session is one the page accepted, not one restored from storage.
   it('a Bearer tab that hears of a cookie sign-in takes the cookie session and deletes its token', async () => {
     cookieOn();
-    sessionStorage.setItem(KEY, 'token-a');
-    serve(reply(401), reply(200, answer(A)));
+    serve(reply(401));
     await load();
+    await act(async () => latest.accept(bearerIdentity('token-a', A)));
+    expect(sessionStorage.getItem(KEY)).toBe('token-a');
     serve(reply(200, answer(B)));
     await hear({ v: 1, ns: null });
     expect(userOf()).toBe(B);
@@ -467,7 +477,9 @@ describe('10. this tab wins over a late re-check', () => {
     expect(userOf()).toBe(B);
   });
 
-  it('a ping during the load supersedes it, and its 401 still falls back to the stored token', async () => {
+  // Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): the superseding ask's 401 no longer falls back to the stored
+  // token. It signs out; the token was deleted when the store started and is never sent.
+  it('a ping during the load supersedes it, and its 401 signs out: the stored token is not restored', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     const first = deferred();
@@ -477,8 +489,10 @@ describe('10. this tab wins over a late re-check', () => {
     await hear({ v: 1, ns: null });
     await act(async () => { first.release(reply(200, answer(B))); });
     await settle();
-    expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
-    expect(userOf()).toBe(A);
+    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sent).toHaveLength(2);
+    expect(sent.filter(({ init }) => headerNames(init).includes('authorization'))).toEqual([]);
   });
 });
 
@@ -542,6 +556,187 @@ describe('the expiry follows Dexter\'s answer', () => {
     await ticks();
     expect(sent).toHaveLength(1);
     expect(currentAccountSession()).toBe(held);
+  });
+});
+
+// C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): under the cookie transport a token an earlier page stored is deleted when the
+// store starts, before any request, and is never read into memory or sent, on any path. Under the token transport
+// nothing changes. Here sessionStorage is a recorder: every call, with the number of requests sent before it.
+describe('C2. a stored token under the cookie transport', () => {
+  type StorageCall = [method: 'getItem' | 'setItem' | 'removeItem', key: string, requestsBefore: number];
+  function recordStorage(seed: Record<string, string>, fail: { read?: boolean; remove?: boolean } = {}) {
+    const values = new Map(Object.entries(seed));
+    const calls: StorageCall[] = [];
+    vi.stubGlobal('sessionStorage', {
+      get length() { return values.size; },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem(key: string) {
+        calls.push(['getItem', key, sent.length]);
+        if (fail.read) throw new Error('storage cannot be read');
+        return values.get(key) ?? null;
+      },
+      setItem(key: string, value: string) { calls.push(['setItem', key, sent.length]); values.set(key, String(value)); },
+      removeItem(key: string) {
+        calls.push(['removeItem', key, sent.length]);
+        if (fail.remove) throw new Error('storage cannot be written');
+        values.delete(key);
+      },
+      clear() { values.clear(); },
+    });
+    return { values, calls };
+  }
+  const withAuthorization = () => sent.filter(({ init }) => headerNames(init).includes('authorization'));
+  const readsOf = (calls: StorageCall[], key: string) => calls.filter(([method, name]) => method === 'getItem' && name === key);
+  async function advance(ms: number) { await act(async () => { vi.advanceTimersByTime(ms); }); await settle(); }
+
+  it('1. the cookie ask answered 401: signed out, the key deleted before the first request, never read, no Authorization', async () => {
+    cookieOn();
+    const storage = recordStorage({ [KEY]: 'token-a' });
+    serve(reply(401), reply(200, answer(A)));
+    await load();
+    expect(sent).toHaveLength(1);
+    expect(withAuthorization()).toEqual([]);
+    expect(storage.calls[0]).toEqual(['removeItem', KEY, 0]);
+    expect(readsOf(storage.calls, KEY)).toEqual([]);
+    expect(storage.values.has(KEY)).toBe(false);
+    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+  });
+
+  it('2. the cookie ask failing four times: checking and then unreachable, the key deleted, no Authorization on any try', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    cookieOn();
+    const storage = recordStorage({ [KEY]: 'token-a' });
+    serve(new Error('offline'), reply(503, { error: 'unavailable' }), reply(200, { profile: 'other' }), new Error('offline'));
+    await load();
+    await advance(1_000);
+    await advance(2_000);
+    expect(latest).toMatchObject({ identity: null, loading: true, unreachable: false });
+    await advance(5_000);
+    expect(sent).toHaveLength(4);
+    expect(sent.map(({ init }) => init.credentials)).toEqual(['include', 'include', 'include', 'include']);
+    expect(withAuthorization()).toEqual([]);
+    expect(readsOf(storage.calls, KEY)).toEqual([]);
+    expect(storage.values.has(KEY)).toBe(false);
+    expect(latest).toMatchObject({ identity: null, loading: true, unreachable: true });
+  });
+
+  it('3. the cookie ask answered with a session: signed in by cookie, the key deleted before the request, never read, no Authorization', async () => {
+    cookieOn();
+    const storage = recordStorage({ [KEY]: 'token-a' });
+    serve(reply(200, answer(A)));
+    await load();
+    expect(userOf()).toBe(A);
+    expect(latest.identity?.session).toEqual({ transport: 'cookie', expiresAt: LATER, expiresIn: expect.any(Number) });
+    expect(sent).toHaveLength(1);
+    expect(withAuthorization()).toEqual([]);
+    expect(storage.calls[0]).toEqual(['removeItem', KEY, 0]);
+    expect(readsOf(storage.calls, KEY)).toEqual([]);
+    expect(storage.values.has(KEY)).toBe(false);
+  });
+
+  it('4. a ping after a sign-out elsewhere: the re-ask carries no Authorization, from checking or from signed in', async () => {
+    cookieOn();
+    const storage = recordStorage({ [KEY]: 'token-a' });
+    // Still checking: the first ask got no answer.
+    serve(new Error('offline'));
+    await load();
+    serve(reply(401));
+    await hear({ v: 1, ns: null });
+    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+    // Signed in by cookie, and then signed out in another tab.
+    await act(async () => latest.accept(cookieIdentity(A)));
+    serve(reply(401));
+    await hear({ v: 1, ns: null });
+    expect(latest.identity).toBeNull();
+    expect(sent).toHaveLength(3);
+    expect(sent.map(({ init }) => init.credentials)).toEqual(['include', 'include', 'include']);
+    expect(withAuthorization()).toEqual([]);
+    expect(readsOf(storage.calls, KEY)).toEqual([]);
+    expect(storage.values.has(KEY)).toBe(false);
+  });
+
+  it.each<[string, string | null]>([
+    ['without a storage namespace', null],
+    ['with a storage namespace', 'run'],
+  ])('5. %s: only this page\'s session key is deleted, when the store starts; another namespace\'s token and connect\'s other keys stay', async (_label, ns) => {
+    configureDexterConnect(ns === null ? { sessionTransport: 'cookie' } : { storageNamespace: ns, sessionTransport: 'cookie' });
+    const mine = ns === null ? KEY : `dexter-ns:${ns}:${KEY}`;
+    const others: Record<string, string> = {
+      [ns === null ? `dexter-ns:run:${KEY}` : KEY]: 'token-other',
+      [`dexter-ns:other:${KEY}`]: 'token-other-namespace',
+      'the-site-own-key': 'kept',
+    };
+    const storage = recordStorage({ [mine]: 'token-a', ...others });
+    const local = ['dexter:passkey:userHandle', 'dexter:passkey:wallets', 'dexter:pending-wallet-creation:v1',
+      `dexter:wallet-identity-proof-session:${A}`].flatMap(name => [name, `dexter-ns:run:${name}`, `dexter-ns:other:${name}`]);
+    for (const name of local) localStorage.setItem(name, 'kept');
+    const first = deferred();
+    serve(first.promise);
+    view = await render(<Probe/>);
+    await settle();
+    // The first ask is still unanswered: the key went when the store started.
+    expect(sent).toHaveLength(1);
+    expect(storage.calls).toEqual([['removeItem', mine, 0]]);
+    expect(Object.fromEntries(storage.values)).toEqual(others);
+    await act(async () => { first.release(reply(401)); });
+    await settle();
+    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(withAuthorization()).toEqual([]);
+    expect(storage.calls.filter(([, name]) => name !== mine)).toEqual([]);
+    expect(readsOf(storage.calls, mine)).toEqual([]);
+    expect(Object.fromEntries(storage.values)).toEqual(others);
+    expect(localStorage.length).toBe(local.length);
+    for (const name of local) expect(localStorage.getItem(name)).toBe('kept');
+  });
+
+  it('6. the token transport: a stored token is read and restored as today, the request carries it, and the key stays', async () => {
+    const storage = recordStorage({ [KEY]: 'token-a' });
+    serve(reply(200, answer(A)));
+    await load();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe(SESSION_URL);
+    expect(sent[0].init).toEqual({
+      headers: { Authorization: 'Bearer token-a' }, credentials: 'omit', redirect: 'error',
+      cache: 'no-store', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal),
+    });
+    expect(latest.identity?.session).toEqual({ tokenType: 'Bearer', accessToken: 'token-a', expiresAt: LATER, expiresIn: expect.any(Number) });
+    expect(storage.values.get(KEY)).toBe('token-a');
+    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 1]]);
+  });
+
+  it.each<[string, { read?: boolean; remove?: boolean }]>([
+    ['on read', { read: true }],
+    ['on remove', { remove: true }],
+    ['on read and on remove', { read: true, remove: true }],
+  ])('7. storage that throws %s: the store does not throw, and under the cookie transport nothing carries Authorization', async (_label, fail) => {
+    cookieOn();
+    const storage = recordStorage({ [KEY]: 'token-a' }, fail);
+    serve(reply(401), reply(200, answer(A)));
+    await load();
+    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+    expect(sent).toHaveLength(1);
+    // A removal that failed leaves the token where it was, and it is still never read.
+    expect(storage.values.has(KEY)).toBe(fail.remove === true);
+    serve(reply(200, answer(A)));
+    await hear({ v: 1, ns: null });
+    expect(userOf()).toBe(A);
+    await act(async () => latest.clear());
+    expect(latest.identity).toBeNull();
+    expect(sent).toHaveLength(2);
+    expect(withAuthorization()).toEqual([]);
+    expect(readsOf(storage.calls, KEY)).toEqual([]);
+  });
+
+  it.each<[string, { read?: boolean; remove?: boolean }]>([
+    ['on read', { read: true }],
+    ['on remove', { remove: true }],
+  ])('7. the token transport with storage that throws %s: the store does not throw, as today', async (_label, fail) => {
+    recordStorage({ [KEY]: 'token-a' }, fail);
+    serve(reply(401));
+    await load();
+    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+    expect(sent).toHaveLength(fail.read ? 0 : 1);
   });
 });
 

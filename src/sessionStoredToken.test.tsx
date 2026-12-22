@@ -4,7 +4,8 @@
 // only on a 401. The restore from that token ends in one of three ways: a good answer signs in on the token; a 401
 // forgets the token and signs out; anything else (no answer, a 5xx, a body connect cannot read) keeps the token and the
 // tab in the checking state, on the retry timer and miss count, and after the fourth miss the store is unreachable.
-// With the cookie setting each retry is the cookie ask and then the restore; without it, the restore again.
+// Without the cookie setting each retry is the restore again. With it there is no restore (C2, MAIN COORDINATOR, Dec 22,
+// 9:53 AM): the stored token is deleted when the store starts and never sent, and each retry is the cookie ask alone.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -70,65 +71,66 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe('N1: with the cookie setting, the restore from a stored token', () => {
-  it('a good answer signs in on the token', async () => {
+// Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): with the cookie setting a stored token is no longer restored. Each
+// case below keeps its answers and now shows the token deleted when the store starts and never sent: no 'token' request.
+describe('N1 and C2: with the cookie setting, a stored token is never restored', () => {
+  it('a token Dexter would accept is never sent: the cookie ask alone, and with no answer the tab keeps checking', async () => {
     cookieOn();
     tokenAnswers.push(reply(200, answer()));
     await load();
-    expect(sent).toEqual(['cookie', 'token']);
-    expect(latest).toMatchObject({ loading: false, unreachable: false });
-    expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sent).toEqual(['cookie']);
+    expect(latest).toMatchObject({ identity: null, loading: true, unreachable: false });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it('a 401 forgets the token and signs out', async () => {
+  it('a token Dexter would refuse is never sent either: the tab keeps checking on the cookie alone', async () => {
     cookieOn();
     tokenAnswers.push(reply(401));
     await load();
-    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+    expect(latest).toMatchObject({ identity: null, loading: true, unreachable: false });
     expect(sessionStorage.getItem(KEY)).toBeNull();
     await advance(120_000);
-    expect(sent).toEqual(['cookie', 'token']);
+    expect(sent).not.toContain('token');
   });
 
   it.each<[string, Response | undefined]>([
     ['no answer', undefined],
     ['a server error', reply(503, { error: 'unavailable' })],
     ['a body connect cannot read', reply(200, { profile: 'other' })],
-  ])('%s keeps the token and the tab checking: never signed out', async (_label, failure) => {
+  ])('%s to the cookie ask keeps the tab checking: never signed out, the token deleted and never sent', async (_label, failure) => {
     cookieOn();
-    if (failure) tokenAnswers.push(failure);
+    if (failure) cookieAnswers.push(failure);
     await load();
-    expect(sent).toEqual(['cookie', 'token']);
+    expect(sent).toEqual(['cookie']);
     expect(latest).toMatchObject({ identity: null, loading: true, unreachable: false });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it('a cookie 401 and then a restore with no answer also stays checking', async () => {
+  it('a cookie 401 signs out: there is no restore to wait on', async () => {
     cookieOn();
     cookieAnswers.push(reply(401));
     await load();
-    expect(sent).toEqual(['cookie', 'token']);
-    expect(latest).toMatchObject({ identity: null, loading: true });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sent).toEqual(['cookie']);
+    expect(latest).toMatchObject({ identity: null, loading: false, unreachable: false });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it('each retry is the cookie ask and then the restore again, and the fourth miss is unreachable, token still stored', async () => {
+  it('each retry is the cookie ask alone, and the fourth miss is unreachable; the token went when the store started', async () => {
     cookieOn();
     await load();
     await advance(1_000);
     await advance(2_000);
     expect(latest).toMatchObject({ loading: true, unreachable: false });
     await advance(5_000);
-    expect(sent).toEqual(['cookie', 'token', 'cookie', 'token', 'cookie', 'token', 'cookie', 'token']);
+    expect(sent).toEqual(['cookie', 'cookie', 'cookie', 'cookie']);
     expect(latest).toMatchObject({ identity: null, loading: true, unreachable: true });
-    expect(sessionStorage.getItem(KEY)).toBe('token-a');
+    expect(sessionStorage.getItem(KEY)).toBeNull();
     await advance(15_000);
-    expect(sent).toHaveLength(10);
+    expect(sent).toEqual(['cookie', 'cookie', 'cookie', 'cookie', 'cookie']);
     expect(latest).toMatchObject({ loading: true, unreachable: true });
   });
 
-  it('an answer on a later retry signs the tab in on the token', async () => {
+  it('on a later retry only a cookie session signs the tab in: the token is never asked about', async () => {
     cookieOn();
     await load();
     await advance(1_000);
@@ -137,10 +139,13 @@ describe('N1: with the cookie setting, the restore from a stored token', () => {
     expect(latest.unreachable).toBe(true);
     tokenAnswers.push(reply(200, answer()));
     await advance(15_000);
+    expect(latest).toMatchObject({ identity: null, loading: true, unreachable: true });
+    cookieAnswers.push(reply(200, answer()));
+    await advance(30_000);
     expect(latest).toMatchObject({ loading: false, unreachable: false });
-    expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
+    expect(latest.identity?.session).toMatchObject({ transport: 'cookie' });
     await advance(120_000);
-    expect(sent).toHaveLength(10);
+    expect(sent).toEqual(['cookie', 'cookie', 'cookie', 'cookie', 'cookie', 'cookie']);
   });
 
   it('a cookie session on a later retry signs in by cookie and deletes the stored token', async () => {

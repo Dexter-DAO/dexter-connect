@@ -11,9 +11,11 @@ import { DEXTER_API_BASE } from './trust';
  * sessionStorage, and it is checked with Dexter before it is used again.
  *
  * With `sessionTransport: 'cookie'` Dexter keeps the session in a cookie this
- * page cannot read. Nothing is stored here: at load the store asks Dexter who
- * is signed in, and a sign-in or sign-out here tells the browser's other tabs,
- * with a ping that carries nothing, to ask again.
+ * page cannot read. Nothing is stored here, and a token an earlier page stored
+ * in this tab is deleted unread when the store starts and never sent: at load
+ * the store asks Dexter who is signed in with the cookie alone, and a sign-in
+ * or sign-out here tells the browser's other tabs, with a ping that carries
+ * nothing, to ask again.
  */
 /** The session token's sessionStorage key when no storage namespace is set (storageNamespace.ts). */
 export const ACCOUNT_SESSION_STORAGE_KEY = 'dexter.account.credential-session.v1';
@@ -164,7 +166,7 @@ function askAfterPing() {
   askAgain = true;
 }
 
-/** At load with no definite answer (and no stored token, or one whose restore got none): ask again on the backoff. */
+/** At load with no definite answer (the cookie ask's, or a stored token's restore's): ask again on the backoff. */
 function askLater() {
   const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];
   retries++;
@@ -172,10 +174,6 @@ function askLater() {
   if (retries >= UNREACHABLE_AFTER && state.loading && !state.unreachable) setState({ ...state, unreachable: true });
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => { retryTimer = undefined; if (state.loading) askIfIdle(); }, wait + Math.random() * wait / 5);
-}
-
-function holdsStoredToken(): boolean {
-  try { return Boolean(sessionStorage.getItem(storageName(SESSION_KEY))); } catch { return false; }
 }
 
 /** Tell the browser's other tabs that the sign-in changed here: a ping that carries nothing, so they ask Dexter. */
@@ -213,19 +211,19 @@ function sameCookieSession(held: AccountIdentityResult | null, next: AccountIden
 
 /**
  * Ask Dexter who is signed in. One ask at a time; a ping during one asks again once it settles. Without the session
- * cookie this is the stored token's restore (`restoreFromStorage`). With it, the cookie alone: signed out is shown only
- * on a definite answer, a 401 (the endpoint's only answer for no session). A well-formed session signs in, replacing
- * what this tab holds, expiry included. Anything else (no answer, a time-out, a server error, a success connect cannot
- * read) says nothing: at load, a tab that holds a stored token goes on to its restore, and a tab that holds none stays
- * loading and asks again on the backoff; later, the tab stays as it is. At load a 401 also goes on to the restore;
- * later it signs a cookie session out, and a Bearer session is not the cookie's to end. Nothing is deleted without a
- * definite answer. A sign-in or sign-out here wins (the generation).
+ * cookie this is the stored token's restore (`restoreFromStorage`). With it, the cookie alone, and never a stored token:
+ * one an earlier page stored was deleted unread when the store started (`restore`). Signed out is shown only on a
+ * definite answer, a 401 (the endpoint's only answer for no session). A well-formed session signs in, replacing what
+ * this tab holds, expiry included. Anything else (no answer, a time-out, a server error, a success connect cannot read)
+ * says nothing: at load the tab stays loading and asks again on the backoff; later, the tab stays as it is. At load a
+ * 401 signs out; later it signs a cookie session out, and a Bearer session this page accepted is not the cookie's to
+ * end. A sign-in or sign-out here wins (the generation).
  */
 async function ask(): Promise<void> {
   asking = true;
   const attempt = ++generation;
   lastAsked = Date.now();
-  // With the session cookie, the cookie ask (and from it the stored token's restore); without it, the restore alone.
+  // With the session cookie, the cookie ask alone; without it, the stored token's restore.
   try { await (sessionTransport() === 'cookie' ? askOnce(attempt) : restoreFromStorage(attempt)); }
   finally {
     asking = false;
@@ -243,8 +241,8 @@ async function askOnce(attempt: number): Promise<void> {
   } catch { response = null; }
   if (generation !== attempt) return;
   if (response?.status === 401) {
-    if (state.loading) return restoreFromStorage(attempt);
-    if (state.identity && 'transport' in state.identity.session) forget();
+    // Signed out: at load, and later for a cookie session. A Bearer session this page accepted is not the cookie's to end.
+    if (state.loading || (state.identity && 'transport' in state.identity.session)) forget();
     return;
   }
   let identity: AccountIdentityResult | null = null;
@@ -264,14 +262,13 @@ async function askOnce(attempt: number): Promise<void> {
     if (!sameCookieSession(state.identity, identity)) keep(identity);
     return;
   }
-  if (!state.loading) return;
-  if (holdsStoredToken()) return restoreFromStorage(attempt);
-  askLater();
+  if (state.loading) askLater();
 }
 
 /**
- * The restore from this tab's stored token, in both modes. With nothing stored the tab is signed out at once. With a
- * token it ends one of three ways: Dexter confirms it (signed in on it); a 401 (the token is forgotten: signed out);
+ * The restore from this tab's stored token, only without the session cookie (with it a stored token is never read).
+ * With nothing stored the tab is signed out at once. With a token it ends one of three ways: Dexter confirms it
+ * (signed in on it); a 401 (the token is forgotten: signed out);
  * anything else (no answer, a server error, a body connect cannot read): the token is kept, the tab stays checking and
  * asks again on the backoff, and is unreachable after the fourth miss. Only a 401 says signed out.
  */
@@ -296,7 +293,8 @@ async function restoreFromStorage(attempt: number) {
 
 async function restore() {
   if (state === initial && generation === 0) {
-    if (sessionTransport() === 'cookie') follow();
+    // With the session cookie, a token an earlier page stored in this tab is deleted unread before anything is asked.
+    if (sessionTransport() === 'cookie') { save(null); follow(); }
     return ask();
   }
   // A reader that comes back while the first definite answer is still awaited, and nothing is scheduled, asks.

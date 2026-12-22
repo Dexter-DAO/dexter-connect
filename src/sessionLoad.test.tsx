@@ -2,9 +2,10 @@
 //
 // At load, signed out is shown only on a definite answer (MAIN COORDINATOR, Dec 22, 2:19 AM). With the session cookie
 // on, when GET …/session gets no answer connect can read (the fetch fails or times out, a server error, a success it
-// cannot read) and it is not a 401: a tab that holds a stored token restores from it, as a 401 does; a tab that holds
-// none stays loading and asks again after 1, 2, 5 and 15 seconds and then every 30, each plus up to a fifth more, until
-// a 401 (signed out) or a session (signed in). The endpoint answers 401 for every missing or refused session, so a 401
+// cannot read) and it is not a 401, the tab stays loading and asks again after 1, 2, 5 and 15 seconds and then every 30,
+// each plus up to a fifth more, until a 401 (signed out) or a session (signed in). A token an earlier page stored is
+// deleted when the store starts and never restored (C2, MAIN COORDINATOR, Dec 22, 9:53 AM; until C2 a tab that held one
+// restored from it). The endpoint answers 401 for every missing or refused session, so a 401
 // is the only definite "no session". A sign-in or sign-out in this tab wins. With the setting off nothing changes.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -92,23 +93,23 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+// Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): no answer no longer restores from the stored token. The token is
+// deleted when the store starts and never sent; the tab stays loading, as a tab with nothing stored does.
 describe('at load, no answer and a stored token', () => {
   it.each<[string, Response | Error]>([
     ['a network failure', new Error('offline')],
     ['a server error', reply(503, { error: 'unavailable' })],
     ['a success connect cannot read', reply(200, { profile: 'other' })],
-  ])('%s restores from the stored token, as a 401 does', async (_label, failure) => {
+  ])('%s does not restore from the stored token: it is deleted and never sent, and the tab stays loading', async (_label, failure) => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(failure, reply(200, answer(A)));
     await load();
-    expect(sent).toHaveLength(2);
-    expect(sent[1].init).toEqual({
-      headers: { Authorization: 'Bearer token-a' }, credentials: 'omit', redirect: 'error',
-      cache: 'no-store', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal),
-    });
-    expect(latest.loading).toBe(false);
-    expect(latest.identity?.session).toMatchObject({ accessToken: 'token-a' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].init).toMatchObject({ credentials: 'include' });
+    expect(Object.keys((sent[0].init.headers ?? {}) as Record<string, string>)).toEqual([]);
+    expect(latest).toMatchObject({ identity: null, loading: true });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 });
 
