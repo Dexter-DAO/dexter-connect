@@ -895,7 +895,7 @@ describe('tabs', () => {
     const today = {
       tabId: TAB, seller: { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: null },
       cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z', endsAt: null, state: 'open',
-      close: null, connectionId: null, canClose: true, settled: false, tail: null,
+      cause: null, close: null, connectionId: null, canClose: true, endable: null, settled: false, tail: null,
     };
     const none = { standing: null, canStillBill: null, billingEndsAt: null, held: null, released: null,
       releasedSignature: null, tabClosedAt: null };
@@ -950,6 +950,122 @@ describe('tabs', () => {
       replies.push(json([{ ...open, ...fields }]));
       const [tab] = await listTabs({ identity });
       expect(tab).toEqual({ ...today, ...none });
+    });
+  });
+
+  describe('a Tab that carries its cause', () => {
+    const ENDS = '2026-12-22T21:04:00.000Z';
+    const CLOSE = { requestedAt: '2026-12-22T20:44:00.000Z', closeAt: ENDS, billedAtRequest: usdc('1250000') };
+    const closing = (cause: unknown, extra: Record<string, unknown> = {}) =>
+      ({ ...open, state: 'closing', cause, billingEndsAt: ENDS, close: null, ...extra });
+    const ended = (cause: unknown, extra: Record<string, unknown> = {}) =>
+      ({ ...open, state: 'ended', cause, billingEndsAt: ENDS, close: null, actions: { canClose: false }, ...extra });
+    const read = async (...tabs: unknown[]) => { replies.push(json(tabs)); return listTabs({ identity }); };
+    const refused = async (...tabs: unknown[]) => {
+      replies.push(json(tabs));
+      await expect(listTabs({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+    };
+    // The six standing fields beside billingEndsAt, as a Tab still in effect carries them.
+    const six = { standing: 'in-effect', canStillBill: usdc('0'), held: usdc('3750000'), released: null,
+      releasedSignature: null, tabClosedAt: null };
+    const noSix = { standing: null, canStillBill: null, held: null, released: null, releasedSignature: null, tabClosedAt: null };
+
+    it.each(['revoke', 'stop'])('reads a Tab closing by a %s, with no close object and its billingEndsAt', async (cause) => {
+      const [tab] = await read(closing(cause));
+      expect(tab).toMatchObject({ state: 'closing', cause, close: null, billingEndsAt: ENDS });
+    });
+
+    it('reads a Tab closing by the owner\'s close with its close object, and refuses one without', async () => {
+      const [tab] = await read(closing('close', { close: CLOSE }));
+      expect(tab).toMatchObject({ state: 'closing', cause: 'close', close: { closeAt: ENDS }, billingEndsAt: ENDS });
+      await refused(closing('close'));
+    });
+
+    it.each<[string, unknown]>([
+      ['no billingEndsAt', undefined], ['a null billingEndsAt', null], ['a billingEndsAt that does not parse', 'next Tuesday'],
+      ['a billingEndsAt that is not a string', 1766437440000],
+    ])('refuses a closing Tab with %s, whatever its cause', async (_label, billingEndsAt) => {
+      await refused(closing('revoke', { billingEndsAt }));
+      await refused(closing('stop', { billingEndsAt }));
+      await refused(closing('close', { billingEndsAt, close: CLOSE }));
+    });
+
+    it.each<[string, unknown]>([
+      ['null', null], ['expired', 'expired'], ['limit-used', 'limit-used'], ['a word not on the list', 'revoked'],
+      ['a cause in other letters', 'Stop'], ['a cause that is not a string', 42],
+    ])('refuses a closing Tab whose cause is %s', async (_label, cause) => {
+      await refused(closing(cause, { close: CLOSE }));
+    });
+
+    it('refuses an open Tab with a cause, and a cause not on the list for any state', async () => {
+      await refused({ ...open, cause: 'stop' });
+      await refused({ ...open, cause: 'close', close: CLOSE });
+      await refused(ended('cancelled'));
+      const [tab] = await read({ ...open, cause: null });
+      expect(tab).toMatchObject({ state: 'open', cause: null, close: null });
+    });
+
+    it.each(['close', 'revoke', 'stop', 'expired', 'limit-used', null])('reads an ended Tab whose cause is %s', async (cause) => {
+      const [tab] = await read(ended(cause, cause === 'close' ? { close: CLOSE } : {}));
+      expect(tab).toMatchObject({ state: 'ended', cause, close: cause === 'close' ? { closeAt: ENDS } : null, billingEndsAt: ENDS });
+    });
+
+    it('refuses an ended Tab whose cause is close with no close object', async () => {
+      await refused(ended('close'));
+    });
+
+    it('reads an ended Tab revoked with no recorded time: cause revoke, billingEndsAt null', async () => {
+      const [tab] = await read(ended('revoke', { billingEndsAt: null }));
+      expect(tab).toMatchObject({ state: 'ended', cause: 'revoke', billingEndsAt: null, close: null });
+    });
+
+    it('keeps both a close request and the revoke that ended billing first', async () => {
+      const [tab] = await read(closing('revoke', { close: CLOSE }));
+      expect(tab).toMatchObject({ state: 'closing', cause: 'revoke', close: CLOSE, billingEndsAt: ENDS });
+    });
+
+    it('reads billingEndsAt on its own: a bad one among the six blanks the six and keeps billingEndsAt', async () => {
+      const [bad] = await read(closing('revoke', { ...six, held: { ...usdc('3750000'), mint: WALLET } }));
+      expect(bad).toMatchObject({ ...noSix, billingEndsAt: ENDS });
+      const [good] = await read(closing('stop', six));
+      expect(good).toMatchObject({ ...six, billingEndsAt: ENDS });
+      // For an open or ended Tab a billingEndsAt that is not a time reads null and blanks nothing else.
+      const [openTab, endedTab] = await read({ ...open, cause: null, ...six, standing: 'open', billingEndsAt: 'next Tuesday' },
+        ended('expired', { ...six, billingEndsAt: 'next Tuesday' }));
+      expect(openTab).toMatchObject({ ...six, standing: 'open', billingEndsAt: null });
+      expect(endedTab).toMatchObject({ ...six, billingEndsAt: null });
+    });
+
+    it('reads canClose from the package alone for a Tab that carries its cause', async () => {
+      const tabs = await read(closing('revoke', { actions: { canClose: true } }), ended(null, { actions: { canClose: true } }),
+        closing('stop', { actions: { canClose: false } }), closing('stop', { actions: undefined }), { ...open, cause: null });
+      expect(tabs.map(tab => tab.canClose)).toEqual([true, true, false, false, true]);
+      // Today's list: a closing Tab never reads canClose, even when actions say so.
+      const [todays] = await read({ ...open, state: 'closing', close: CLOSE, actions: { canClose: true } });
+      expect(todays.canClose).toBe(false);
+    });
+
+    it('reads cause from today\'s list, which carries none: close for a closing Tab, null otherwise', async () => {
+      const tabs = await read(open, { ...open, state: 'closing', close: CLOSE }, { ...open, state: 'ended', actions: { canClose: false } });
+      expect(tabs.map(tab => tab.cause)).toEqual([null, 'close', null]);
+    });
+
+    it('reads a list mixing Tabs with and without cause, each by its own rule', async () => {
+      const tabs = await read(closing('revoke'), { ...open, state: 'closing', close: CLOSE, billingEndsAt: 'next Tuesday' }, open);
+      expect(tabs.map(tab => [tab.state, tab.cause, tab.close === null])).toEqual([
+        ['closing', 'revoke', true], ['closing', 'close', false], ['open', null, true]]);
+      // Without cause, a closing Tab still needs its close object, even beside one that carries cause.
+      await refused(closing('revoke'), { ...open, state: 'closing', close: null });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a Tab that carries its cause', ended('revoke', { ...six })],
+      ['a Tab on today\'s list', { ...open, state: 'ended', actions: { canClose: false }, ...six, billingEndsAt: ENDS }],
+    ])('reads endable for %s: true, false, and anything else as null, refusing nothing and blanking nothing', async (_label, tab) => {
+      const tabs = await read({ ...tab, endable: true }, { ...tab, endable: false }, tab, { ...tab, endable: null },
+        { ...tab, endable: 'true' }, { ...tab, endable: 1 });
+      expect(tabs.map(each => each.endable)).toEqual([true, false, null, null, null, null]);
+      for (const each of tabs) expect(each).toMatchObject({ state: 'ended', ...six, billingEndsAt: ENDS });
     });
   });
 });

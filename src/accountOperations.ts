@@ -1738,11 +1738,33 @@ export interface AccountTab {
   readonly opensAt: string | null;
   readonly endsAt: string | null;
   readonly state: 'open' | 'closing' | 'ended';
-  /** Set while closing: when it was asked for, when it takes effect, and what had been billed then. */
+  /**
+   * Why billing on the Tab is ending or has ended: `close` (the owner asked to close it), `revoke` (the permission it
+   * opened under was revoked), `stop` (a stop was recorded), `expired` (it ended after its end date), `limit-used`
+   * (its limit was used, so nothing was freed). `null` for an open Tab, and for an ended Tab with none of these on
+   * record. A closing Tab's cause is `close`, `revoke` or `stop`. From a list that carries no cause, `close` for a
+   * closing Tab and `null` otherwise.
+   */
+  readonly cause: 'close' | 'revoke' | 'stop' | 'expired' | 'limit-used' | null;
+  /**
+   * Set when the owner asked to close the Tab: when it was asked for, when it takes effect, and what had been billed
+   * then. `null` for a Tab closing by a revoke or a stop with no request: read `state`, not this, to know a Tab is closing.
+   */
   readonly close: { readonly requestedAt: string | null; readonly closeAt: string; readonly billedAtRequest: AccountAmount | null } | null;
   /** Set when an agent connection opened the Tab. */
   readonly connectionId: string | null;
+  /**
+   * Whether the program would accept the owner's close request now, as the API says. It can be `true` for a Tab
+   * closing by a revoke or a stop, or ended with its money still held: the owner's close frees that money before the
+   * Tab's end date. From a list that carries no cause, only an open Tab reads `true`.
+   */
   readonly canClose: boolean;
+  /**
+   * Whether the Tab can be ended now, by anyone, which is what frees its held money, as the package's call says.
+   * `null` when the list does not carry it or carries anything but `true` or `false`: a page then says the more
+   * careful sentence. It never refuses the list.
+   */
+  readonly endable: boolean | null;
   /**
    * For an ended Tab: the API reports that nothing is owed. It does not say the
    * Tab's hold is released: `standing` does. Always `false` for a Tab that has not ended.
@@ -1750,13 +1772,19 @@ export interface AccountTab {
   readonly settled: boolean;
   /** The Tab's tail in the token's smallest units, when the route carries it; `null` until then. */
   readonly tail: string | null;
-  // The seven standing fields are read together: all seven are `null` when the list does not carry them, or when
-  // any one of them is not as the API describes it. A page says released only when `standing` is released or gone.
+  // The standing fields are read together: all are `null` when the list does not carry them, or when any one of them
+  // is not as the API describes it. A page says released only when `standing` is released or gone. From a list that
+  // carries no cause the group is seven; when the list carries `cause` it is the six other than `billingEndsAt`,
+  // which is then read on its own.
   /** The chain's own standing: `open`, `in-effect` (the store's end has not run), `released` (it has), `gone` (closed, no longer on chain). */
   readonly standing: 'open' | 'in-effect' | 'released' | 'gone' | null;
   /** What the store may still bill until `billingEndsAt`; "0" for `released` and `gone`. */
   readonly canStillBill: AccountAmount | null;
-  /** The moment after which nothing more can be billed and the Tab can be ended; `null` for `gone`. */
+  /**
+   * When billing on the Tab ends or ended: after it nothing more can be billed and the Tab can be ended. Set for every
+   * closing Tab, whatever its cause. `null` for `gone`, and for an ended Tab revoked with no recorded time. When the
+   * list carries `cause` it is read on its own: a bad value among the other six does not blank it.
+   */
   readonly billingEndsAt: string | null;
   /** What is still set aside; "0" for `released` and `gone`. */
   readonly held: AccountAmount | null;
@@ -1806,11 +1834,14 @@ const NO_STANDING = Object.freeze({
 
 /**
  * The Tab list's seven standing fields, read together. No `standing` is a server that does not send them yet. Any of
- * the seven not as the API describes it makes all seven `null`, and the Tab still reads by its own rules.
+ * the seven not as the API describes it makes all seven `null`, and the Tab still reads by its own rules. For a Tab
+ * that carries `cause` (`alone`), `billingEndsAt` is read on its own and the other six are the group.
  */
-function standingFrom(value: Record<string, unknown>, cap: AccountAmount): Pick<AccountTab, keyof typeof NO_STANDING> {
+function standingFrom(value: Record<string, unknown>, cap: AccountAmount, alone: boolean): Pick<AccountTab, keyof typeof NO_STANDING> {
+  const billingEndsAt = time(value.billingEndsAt);
+  const blank = alone ? Object.freeze({ ...NO_STANDING, billingEndsAt }) : NO_STANDING;
   const { standing } = value;
-  if (standing !== 'open' && standing !== 'in-effect' && standing !== 'released' && standing !== 'gone') return NO_STANDING;
+  if (standing !== 'open' && standing !== 'in-effect' && standing !== 'released' && standing !== 'gone') return blank;
   const given = (field: unknown) => field !== null && field !== undefined;
   // An amount in the cap's token, or null: a refusal from amountFrom is caught here, so these never refuse the Tab.
   const amount = (field: unknown) => {
@@ -1818,12 +1849,12 @@ function standingFrom(value: Record<string, unknown>, cap: AccountAmount): Pick<
   };
   const canStillBill = amount(value.canStillBill), held = amount(value.held);
   const released = given(value.released) ? amount(value.released) : null;
-  const billingEndsAt = time(value.billingEndsAt), tabClosedAt = time(value.tabClosedAt);
+  const tabClosedAt = time(value.tabClosedAt);
   if (canStillBill === null || held === null || (given(value.released) && released === null) ||
       // Released money is named for released and gone, and only for them.
       (released !== null) !== (standing === 'released' || standing === 'gone') ||
-      (given(value.billingEndsAt) && billingEndsAt === null) || (given(value.tabClosedAt) && tabClosedAt === null) ||
-      (given(value.releasedSignature) && !transactionSignature(value.releasedSignature))) return NO_STANDING;
+      (!alone && given(value.billingEndsAt) && billingEndsAt === null) || (given(value.tabClosedAt) && tabClosedAt === null) ||
+      (given(value.releasedSignature) && !transactionSignature(value.releasedSignature))) return blank;
   return Object.freeze({ standing, canStillBill, billingEndsAt, held, released,
     releasedSignature: transactionSignature(value.releasedSignature) ? value.releasedSignature : null, tabClosedAt });
 }
@@ -1837,19 +1868,41 @@ function tabFrom(value: unknown): AccountTab {
     if (!record(c) || closeAt === null) malformed();
     close = Object.freeze({ requestedAt: time(c.requestedAt), closeAt, billedAtRequest: optionalAmount(c.billedAtRequest) });
   }
-  if (value.state === 'closing' && close === null) malformed();
+  // A list from a store that sends no cause is read as it always was: a closing Tab is one the owner asked to close.
+  const carriesCause = value.cause !== undefined;
+  if (!carriesCause && value.state === 'closing' && close === null) malformed();
+  const cause = carriesCause ? causeFrom(value, close) : value.state === 'closing' ? 'close' : null;
   const cap = amountFrom(value.cap);
   const used = amountFrom(value.used);
   if (cap.mint !== used.mint) malformed();
+  const canClose = record(value.actions) && value.actions.canClose === true;
   return Object.freeze({
     tabId: value.tabId, seller: sellerFrom(value.seller), cap, used,
-    opensAt: time(value.opensAt), endsAt: time(value.endsAt), state: value.state as AccountTab['state'], close,
+    opensAt: time(value.opensAt), endsAt: time(value.endsAt), state: value.state as AccountTab['state'], cause, close,
     connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
-    canClose: record(value.actions) && value.actions.canClose === true && value.state === 'open',
+    // With a cause on the Tab, the package's answer alone: a close may be asked for a Tab that is not open.
+    canClose: carriesCause ? canClose : canClose && value.state === 'open',
+    endable: typeof value.endable === 'boolean' ? value.endable : null,
     settled: value.state === 'ended' && value.settled === true,
     tail: optionalUnits(value.tail),
-    ...standingFrom(value, cap),
+    ...standingFrom(value, cap, carriesCause),
   });
+}
+
+const TAB_CAUSES = ['close', 'revoke', 'stop', 'expired', 'limit-used'] as const;
+
+/**
+ * The cause of a Tab that carries one, checked against its state. A closing Tab is closing by the owner's close, a
+ * revoke or a stop, and always says when its billing ends. `close` is said only where the owner's request is on the Tab.
+ */
+function causeFrom(value: Record<string, unknown>, close: AccountTab['close']): AccountTab['cause'] {
+  const { cause, state } = value;
+  if (cause !== null && !(TAB_CAUSES as readonly unknown[]).includes(cause)) malformed();
+  if (state === 'open' && cause !== null) malformed();
+  if (state === 'closing' && cause !== 'close' && cause !== 'revoke' && cause !== 'stop') malformed();
+  if (state === 'closing' && time(value.billingEndsAt) === null) malformed();
+  if (cause === 'close' && close === null) malformed();
+  return cause as AccountTab['cause'];
 }
 
 const optionalUnits = (value: unknown): string | null => units(value) ? value : null;
