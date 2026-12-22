@@ -11,7 +11,11 @@
 //   localStorage    dexter:passkey:wallets                    the Wallet roster (walletStore.ts)
 //   localStorage    dexter:wallet-identity-proof-session:<h>  one Wallet's proof session (walletProofSession.ts)
 //   localStorage    dexter:pending-wallet-creation:v1         a Wallet creation to retry (pendingCreation.ts)
-// connect sets no cookie, uses no Cache Storage and opens no IndexedDB. This device's opener key is kept by the SDK's
+// And one channel, named the same way, opened only with sessionTransport 'cookie':
+//   BroadcastChannel dexter.account.session-changed.v1       a ping { v: 1, ns } that tells other tabs to ask Dexter
+//                                                            who is signed in; it carries nothing else (accountSession.ts)
+// connect sets no cookie (with sessionTransport 'cookie', Dexter's API sets one this page cannot read), uses no Cache
+// Storage and opens no IndexedDB. This device's opener key is kept by the SDK's
 // device key function the page passes in (`@dexterai/account/device-key`, database "dexter-connect-opener-keys"): the
 // page names that store through the SDK, not through this setting.
 //

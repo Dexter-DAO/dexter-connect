@@ -40,7 +40,7 @@ const signedIn = await signInAccountIdentity();
 Both return `profile: 'account-identity-v1'`, `credential` (user handle,
 credential ID, compressed P-256 public key, and `prfEnabled`: whether the
 passkey's creation reported PRF, `null` when it said nothing; seal only when
-it is `true`), and an identity-only Bearer `session`. They do not create a wallet, install a Supabase session, discover a
+it is `true`), and an identity-only `session`: a Bearer session, or with `sessionTransport: 'cookie'` (see Session cookie) a cookie session that carries no token. They do not create a wallet, install a Supabase session, discover a
 Principal or authorize money movement. The Account integration must establish
 the current Principal/credential binding and obtain the required approvals.
 
@@ -253,7 +253,7 @@ while (page.next) page = await listActivity({ identity, cursor: page.next });
 
 ### Signing out
 
-`signOutAccountIdentity({ identity })` ends this session on Dexter's servers (`DELETE /api/connect/account-identity/session`); with `everywhere: true` it ends every session of the same passkey (`?scope=all`). The API answers 204, also for a session that was already signed out. A session the API no longer accepts counts as signed out, except with `everywhere`, which needs a live session. Then forget the stored session.
+`signOutAccountIdentity({ identity })` ends this session on Dexter's servers (`DELETE /api/connect/account-identity/session`); with `everywhere: true` it ends every session of the same passkey (`?scope=all`). The API answers 204, also for a session that was already signed out. A session the API no longer accepts counts as signed out, except with `everywhere`, which needs a live session. Then forget the stored session. A cookie session (see Session cookie) is ended the same way, with the cookie, and Dexter's answer clears the cookie.
 
 ### Token names
 
@@ -303,10 +303,26 @@ configureDexterConnect({ storageNamespace: 'purchase-run' });
 ```
 
 - `storageNamespace` is 1 to 32 characters of a-z, 0-9 and "-", starting and ending with a letter or digit; anything else is refused (`invalid_storage_namespace`). It is one setting for the whole page, the React pieces and the plain functions alike.
-- Set, every store connect writes is named `dexter-ns:<namespace>:<usual name>`, and every read looks only there: the Account sign-in's session token (sessionStorage `dexter.account.credential-session.v1`), the active Wallet and the Wallet roster (localStorage `dexter:passkey:userHandle`, `dexter:passkey:wallets`), each Wallet's proof session (`dexter:wallet-identity-proof-session:<handle>`) and a Wallet creation to retry (`dexter:pending-wallet-creation:v1`). Nothing is migrated or copied across. Unset, every name is as it always was.
+- Set, every store connect writes is named `dexter-ns:<namespace>:<usual name>`, and every read looks only there: the Account sign-in's session token (sessionStorage `dexter.account.credential-session.v1`), the active Wallet and the Wallet roster (localStorage `dexter:passkey:userHandle`, `dexter:passkey:wallets`), each Wallet's proof session (`dexter:wallet-identity-proof-session:<handle>`) and a Wallet creation to retry (`dexter:pending-wallet-creation:v1`). With the session cookie, the other tabs' channel (`BroadcastChannel` `dexter.account.session-changed.v1`) is named the same way. Nothing is migrated or copied across. Unset, every name is as it always was.
 - Set it before connect reads or writes any store; once one has been used, a different value is refused (`storage_namespace_fixed`).
-- connect sets no cookie, uses no Cache Storage and opens no IndexedDB. This device's opener key is kept by the SDK's device key function the page passes to `quoteTab` and `openTab` (database `dexter-connect-opener-keys`): name that store through the SDK.
+- connect sets no cookie (with `sessionTransport: 'cookie'`, Dexter's API sets one that the page cannot read), uses no Cache Storage and opens no IndexedDB. This device's opener key is kept by the SDK's device key function the page passes to `quoteTab` and `openTab` (database `dexter-connect-opener-keys`): name that store through the SDK.
 - It is not an API base: connect stays pinned to `https://api.dexter.cash`.
+
+## Session cookie
+
+`configureDexterConnect` has a second setting, for dexter.cash's own pages:
+
+```ts
+configureDexterConnect({ sessionTransport: 'cookie' });
+```
+
+With it, Sign in and Create ask Dexter to keep the Account session in a cookie that the page's script cannot read (`HttpOnly`). The token is then never in the page, and every tab of the browser is signed in. Any script on the same origin can still use the session from the visitor's browser while it lasts, though it cannot take it. The session outlives the tabs, until it expires or the person signs out. Dexter's API has to set the cookie: when it answers with a token instead, connect keeps that session as it always has, in this tab's `sessionStorage`, and sends it as a Bearer header.
+
+- `sessionTransport` is `'token'` (the default, which changes nothing) or `'cookie'`; anything else is refused (`invalid_session_transport`). Set it before connect reads or writes any store or calls Dexter. After that a different value is refused (`session_transport_fixed`), and a later call that leaves it out counts as `'token'`.
+- With a cookie session connect stores nothing. Account calls and sign-out go with the cookie (`credentials: 'include'`) and no `Authorization` header, and every call that is not a `GET` carries `Content-Type: application/json`.
+- `identity.session` is then `{ transport: 'cookie', expiresAt, expiresIn }`, with no token. A Bearer session has no `transport`.
+- At load, `useDexterAccountSession` asks `GET /api/connect/account-identity/session` with the cookie. A tab that signs in or out posts `{ v: 1, ns }` on the `BroadcastChannel` named `dexter.account.session-changed.v1` (under the namespace when one is set), and the browser's other tabs ask Dexter again. A tab that becomes visible asks again too, at most once every 30 seconds.
+- The hosted ceremony answers another site, so it always asks for a token.
 
 ## Account panel
 
@@ -340,7 +356,7 @@ import { DexterAccountControl } from '@dexterai/connect/react';
 
 - Signed in, the heading is the owner's name (`owner.name` from the Account, else the passkey's name, else "Dexter Account"), from the same store as `useDexterAccountName`, so a rename elsewhere on the page shows at once. Pass `accountName` to set it yourself. Below it are the Account's dollar balance, Send and Receive, Agents, and Sign out. Send, Receive, Agents and the balance open `https://dexter.cash/account`; `navigation` can point them elsewhere.
 - The balance uses the API's dollar total when it prices holdings, and otherwise counts USDC at a dollar. When something has no price the label reads Priced assets.
-- Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. `onSignOut` also runs when the Account API stops accepting the session. On the browser's own sign-in, the control forgets the session itself before calling `onSignOut`.
+- Sign out calls `signOutAccountIdentity`, then `onSignOut`. If Dexter's servers can't be reached, `onSignOut` still runs, so this device forgets the session either way. A cookie session is the exception: only Dexter can clear the cookie, so the control stays signed in and Sign out can be pressed again. `onSignOut` also runs when the Account API stops accepting the session. On the browser's own sign-in, the control forgets the session itself before calling `onSignOut`.
 - An Account that isn't set up yet shows a link to open it instead of a balance.
 - Signed out, Sign in and Create sit side by side with the same weight, both to `https://dexter.cash/account` (set `navigation.signIn` and `navigation.create` to change them).
 - `accountLoading` shows "Checking your sign-in..." while the host reads its stored session. On the browser's own sign-in, the control shows it while the saved sign-in is checked.
@@ -434,12 +450,14 @@ import { useDexterAccountSession } from '@dexterai/connect/react';
 const { identity, loading, accept, clear, signOut, signOutEverywhere } = useDexterAccountSession();
 ```
 
-One sign-in per browser tab, shared by every component that reads it.
+One sign-in per browser tab (per browser, with the session cookie), shared by every component that reads it.
 
 - `identity` is the `AccountIdentityResult` to pass to Account operations, or `null`. `loading` is true until a saved sign-in has been checked.
 - Only the session token is saved, in `sessionStorage`. On the first read, the hook sends the token to Dexter's fixed session endpoint and uses it only if Dexter confirms it. A token Dexter refuses is forgotten.
+- With `sessionTransport: 'cookie'` nothing is saved. The first read asks Dexter with the cookie; when Dexter answers with a session, any token this tab saved earlier is deleted, and when it has none (401), a saved token is restored as above.
 - `accept(identity)` keeps a sign-in from Sign in or Create. A request's refusal proof is never kept. The sign-in ends by itself when its session expires.
 - `signOut()` ends the session on Dexter's servers, then forgets it here, even when the servers can't be reached. `signOutEverywhere()` ends every session of the passkey; when that fails it throws and this device stays signed in so the person can try again. `clear()` forgets the sign-in here without asking Dexter.
+- A cookie session is the exception for `signOut()`: only Dexter can clear the cookie, so when Dexter can't be reached it throws and the tab stays signed in. `clear()` on a cookie session forgets it in this page only, until the page next asks Dexter (the next load, a sign-in or sign-out in another tab, or becoming visible). `signOut()` is what ends it.
 
 The sign-in identifies the person to the website. Work and payments run their own authority checks.
 
