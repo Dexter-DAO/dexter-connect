@@ -274,6 +274,19 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.43.0
+
+The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and off by default. For a page that does not set it, 0.43.0 behaves as 0.42.0 except in these ways:
+
+- The 30-day ceiling on a token session's life is gone. connect takes the expiry Dexter states.
+- A sign-in or creation answer whose expiry is not ahead of the page's clock is refused with `account_identity_result_malformed`. 0.42.0 accepted it and dropped it at once.
+- A restore from a stored token that gets no definite answer (no answer, a server error, or an answer connect cannot read, where 0.42.0 also forgot the token) no longer shows signed out. The token is kept, the store stays in its checking state and asks again after 1, 2, 5 and 15 seconds and then every 30, and after the fourth miss it sets `unreachable`, where the account control and the entry say `Can’t reach Dexter right now. Still trying.` Only a 401 signs the tab out.
+- The session store's state has one added field, `unreachable`, true only in that case.
+- In the account control's signed-out panel, a host that hides Sign in or Create (a `navigation` entry set to `false`) now gets the other button across the whole row, not in its left half.
+- `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
+
+The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and the control's and the portfolio's keys are as in 0.42.0.
+
 ## Install
 
 ```bash
@@ -316,13 +329,15 @@ configureDexterConnect({ storageNamespace: 'purchase-run' });
 configureDexterConnect({ sessionTransport: 'cookie' });
 ```
 
-With it, Sign in and Create ask Dexter to keep the Account session in a cookie that the page's script cannot read (`HttpOnly`). The token is then never in the page, and every tab of the browser is signed in. Any script on the same origin can still use the session from the visitor's browser while it lasts, though it cannot take it. The session outlives the tabs, until it expires or the person signs out. Dexter's API has to set the cookie: when it answers with a token instead, connect keeps that session as it always has, in this tab's `sessionStorage`, and sends it as a Bearer header.
+With it, Sign in and Create ask Dexter to keep the Account session in a cookie that the page's script cannot read (`HttpOnly`). The token is then never in the page, and every tab of the browser is signed in. Any script on the same origin can still use the session from the visitor's browser while it lasts, though it cannot take it. The session outlives the tabs, until it expires or the person signs out. Dexter's API has to set the cookie. When an answer carries a token anyway, connect drops it and keeps nothing (below); with no cookie behind it, the session ends at the next 401.
 
-- `sessionTransport` is `'token'` (the default, which changes nothing) or `'cookie'`; anything else is refused (`invalid_session_transport`). Set it before connect reads or writes any store or calls Dexter. After that a different value is refused (`session_transport_fixed`), and a later call that leaves it out counts as `'token'`.
+- `sessionTransport` is `'token'` (the default; see What changes in 0.43.0) or `'cookie'`; anything else is refused (`invalid_session_transport`). Set it before connect reads or writes any store or calls Dexter. After that a different value is refused (`session_transport_fixed`), and a later call that leaves it out counts as `'token'`.
 - With a cookie session connect stores nothing. Account calls and sign-out go with the cookie (`credentials: 'include'`) and no `Authorization` header, and every call that is not a `GET` carries `Content-Type: application/json`.
 - `identity.session` is then `{ transport: 'cookie', expiresAt, expiresIn }`, with no token. A Bearer session has no `transport`.
 - At load, `useDexterAccountSession` asks `GET /api/connect/account-identity/session` with the cookie. A tab that signs in or out posts `{ v: 1, ns }` on the `BroadcastChannel` named `dexter.account.session-changed.v1` (under the namespace when one is set), and the browser's other tabs ask Dexter again. A tab that becomes visible asks again too, at most once every 30 seconds.
 - The hosted ceremony answers another site, so it always asks for a token.
+- A token in Dexter's answer is never kept. A sign-in, creation or session answer that carries one has it dropped before anything holds it: not in the session, not in memory, not in `sessionStorage`. The page's console shows one warning naming the route, never the token: `@dexterai/connect: /api/connect/account-identity/login answered with a session token while sessionTransport is 'cookie'; the token was ignored and nothing was kept.` The rest of the answer is read as a cookie answer. The hosted ceremony keeps its token, and the request's refusal proof on `/tabs/setup` is not a session and is kept.
+- A token this tab saved before the setting is restored only after the cookie ask finds no session or gets no answer. That restore ends one of three ways: Dexter confirms the token (signed in on it); a 401 (the token is forgotten, signed out); anything else (the token is kept and the tab keeps checking, as described under `useDexterAccountSession`). Only a 401 signs the tab out.
 
 ## Account panel
 
