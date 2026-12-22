@@ -122,13 +122,18 @@ describe('the store\'s unreachable field', () => {
     expect(latest).toMatchObject({ loading: true, unreachable: true });
   });
 
-  it('is never true for a tab that restored from a stored token', async () => {
+  // Changed by N1 (MAIN COORDINATOR, 3:06 AM): a stored token whose restore gets no answer counts the same misses.
+  it('a tab whose stored token\'s restore gets no answer counts the same misses, the token kept', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     view = await render(<Probe/>);
     await settle();
-    await advance(60_000);
-    expect(latest).toMatchObject({ loading: false, identity: null, unreachable: false });
+    await advance(1_000);
+    await advance(2_000);
+    expect(latest).toMatchObject({ loading: true, unreachable: false });
+    await advance(5_000);
+    expect(latest).toMatchObject({ loading: true, identity: null, unreachable: true });
+    expect(sessionStorage.getItem(KEY)).toBe('token-a');
   });
 
   it('goes false when the store stops (no reader left), and a returning reader starts counting again', async () => {
@@ -142,7 +147,8 @@ describe('the store\'s unreachable field', () => {
     expect(latest).toMatchObject({ loading: true, unreachable: false });
   });
 
-  it('is always false with the setting off', async () => {
+  // Changed by N1 (MAIN COORDINATOR, 3:08 AM): the same rule with the setting off.
+  it('with the setting off: false with nothing stored; with a stored token whose restore gets no answer, true at the fourth miss', async () => {
     view = await render(<Probe/>);
     await settle();
     expect(latest).toMatchObject({ loading: false, unreachable: false });
@@ -151,8 +157,12 @@ describe('the store\'s unreachable field', () => {
     sessionStorage.setItem(KEY, 'token-a');
     view = await render(<Probe/>);
     await settle();
-    await advance(60_000);
-    expect(latest).toMatchObject({ loading: false, identity: null, unreachable: false });
+    await advance(1_000);
+    await advance(2_000);
+    expect(latest).toMatchObject({ loading: true, unreachable: false });
+    await advance(5_000);
+    expect(latest).toMatchObject({ loading: true, identity: null, unreachable: true });
+    expect(sessionStorage.getItem(KEY)).toBe('token-a');
   });
 });
 

@@ -241,12 +241,14 @@ describe('at load, no answer and nothing stored', () => {
 });
 
 describe('with the setting off', () => {
-  it('a restore that gets no answer is signed out for now, as today, and asks nothing more', async () => {
+  // Changed by N1 (MAIN COORDINATOR, 3:08 AM): the same rule in both modes. Each retry is the restore again.
+  it('a restore that gets no answer keeps the token and the tab checking, and asks again', async () => {
     sessionStorage.setItem(KEY, 'token-a');
     await load();
-    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(latest).toMatchObject({ identity: null, loading: true });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
-    await advance(120_000);
-    expect(sent).toHaveLength(1);
+    await advance(1_000);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
   });
 });

@@ -22,14 +22,14 @@ const SESSION_KEY = ACCOUNT_SESSION_STORAGE_KEY;
 const CHANNEL_NAME = 'dexter.account.session-changed.v1';
 /** Becoming visible asks Dexter again at most this often. */
 const VISIBLE_RECHECK_MS = 30_000;
-/** At load with no answer and no stored token: ask again after these waits, then every last one, each up to a fifth longer. */
+/** At load, until a definite answer: ask again after these waits, then every last one, each up to a fifth longer. */
 const RETRY_WAITS_MS = [1_000, 2_000, 5_000, 15_000, 30_000] as const;
 const sessionEndpoint = () => `${DEXTER_API_BASE}${ACCOUNT_IDENTITY_API_PATH}/session`;
 
 type Snapshot = {
   readonly identity: AccountIdentityResult | null;
   readonly loading: boolean;
-  /** Cookie sessions only: still loading, and Dexter has not answered `UNREACHABLE_AFTER` asks in a row. */
+  /** Still loading, and Dexter has not answered `UNREACHABLE_AFTER` asks in a row (either mode). */
   readonly unreachable: boolean;
 };
 const initial: Snapshot = Object.freeze({ identity: null, loading: true, unreachable: false });
@@ -43,10 +43,10 @@ const listeners = new Set<() => void>();
 let following = false;
 let channel: BroadcastChannel | null = null;
 let lastAsked = -Infinity;
-/** Cookie sessions only: one ask at a time; a ping during one asks again once it settles. */
+/** One ask at a time; a ping (cookie sessions) during one asks again once it settles. */
 let asking = false;
 let askAgain = false;
-/** Cookie sessions only: the next ask while the first answer is still awaited, and how many came before it. */
+/** The next ask while the first definite answer is still awaited, and how many asks went unanswered before it. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
 
@@ -164,7 +164,7 @@ function askAfterPing() {
   askAgain = true;
 }
 
-/** At load with no answer and no stored token: keep checking, on the backoff, until a definite answer. */
+/** At load with no definite answer (and no stored token, or one whose restore got none): ask again on the backoff. */
 function askLater() {
   const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];
   retries++;
@@ -212,19 +212,21 @@ function sameCookieSession(held: AccountIdentityResult | null, next: AccountIden
 }
 
 /**
- * Cookie sessions: ask Dexter who is signed in, by the cookie alone. One ask at a time; a ping during one asks again
- * once it settles. Signed out is shown only on a definite answer: a 401 (the endpoint's only answer for no session).
- * A well-formed session signs in, replacing what this tab holds, expiry included. Anything else (no answer, a time-out,
- * a server error, a success connect cannot read) says nothing: at load, a tab that holds a stored token restores from
- * it as a 401 does, and a tab that holds none stays loading and asks again on the backoff; later, the tab stays as it
- * is. At load a 401 runs today's restore from storage; later it signs a cookie session out, and a Bearer session is not
- * the cookie's to end. Nothing is deleted without a definite answer. A sign-in or sign-out here wins (the generation).
+ * Ask Dexter who is signed in. One ask at a time; a ping during one asks again once it settles. Without the session
+ * cookie this is the stored token's restore (`restoreFromStorage`). With it, the cookie alone: signed out is shown only
+ * on a definite answer, a 401 (the endpoint's only answer for no session). A well-formed session signs in, replacing
+ * what this tab holds, expiry included. Anything else (no answer, a time-out, a server error, a success connect cannot
+ * read) says nothing: at load, a tab that holds a stored token goes on to its restore, and a tab that holds none stays
+ * loading and asks again on the backoff; later, the tab stays as it is. At load a 401 also goes on to the restore;
+ * later it signs a cookie session out, and a Bearer session is not the cookie's to end. Nothing is deleted without a
+ * definite answer. A sign-in or sign-out here wins (the generation).
  */
 async function ask(): Promise<void> {
   asking = true;
   const attempt = ++generation;
   lastAsked = Date.now();
-  try { await askOnce(attempt); }
+  // With the session cookie, the cookie ask (and from it the stored token's restore); without it, the restore alone.
+  try { await (sessionTransport() === 'cookie' ? askOnce(attempt) : restoreFromStorage(attempt)); }
   finally {
     asking = false;
     if (askAgain) { askAgain = false; void ask(); }
@@ -260,11 +262,17 @@ async function askOnce(attempt: number): Promise<void> {
   askLater();
 }
 
-/** Today's restore from this tab's sessionStorage, to the letter. */
+/**
+ * The restore from this tab's stored token, in both modes. With nothing stored the tab is signed out at once. With a
+ * token it ends one of three ways: Dexter confirms it (signed in on it); a 401 (the token is forgotten: signed out);
+ * anything else (no answer, a server error, a body connect cannot read): the token is kept, the tab stays checking and
+ * asks again on the backoff, and is unreachable after the fourth miss. Only a 401 says signed out.
+ */
 async function restoreFromStorage(attempt: number) {
   let token: string | null = null;
   try { token = sessionStorage.getItem(storageName(SESSION_KEY)); } catch { /* Storage may be unavailable. */ }
   if (!token) { setState({ identity: null, loading: false, unreachable: false }); return; }
+  let identity: AccountIdentityResult | null = null;
   try {
     const response = await fetch(sessionEndpoint(), {
       headers: { Authorization: 'Bearer ' + token }, credentials: 'omit', redirect: 'error',
@@ -272,24 +280,20 @@ async function restoreFromStorage(attempt: number) {
     });
     if (generation !== attempt) return;
     if (response.status === 401) { forget(); return; }
-    if (!response.ok) throw new Error('session_unavailable');
-    const body = await response.json();
-    if (generation !== attempt) return;
-    const identity = sessionAnswer(body, token);
-    if (!identity) { forget(); return; }
-    keep(identity);
-  } catch {
-    if (generation === attempt) setState({ identity: null, loading: false, unreachable: false });
-  }
+    if (response.ok) identity = sessionAnswer(await response.json(), token);
+  } catch { identity = null; }
+  if (generation !== attempt) return;
+  if (identity) { keep(identity); return; }
+  if (state.loading) askLater();
 }
 
 async function restore() {
   if (state === initial && generation === 0) {
-    if (sessionTransport() === 'cookie') { follow(); return ask(); }
-    return restoreFromStorage(++generation);
+    if (sessionTransport() === 'cookie') follow();
+    return ask();
   }
-  // Cookie sessions: a reader that comes back while the first answer is still awaited, and nothing is scheduled, asks.
-  if (following && state.loading && retryTimer === undefined) askIfIdle();
+  // A reader that comes back while the first definite answer is still awaited, and nothing is scheduled, asks.
+  if (generation !== 0 && state.loading && retryTimer === undefined) askIfIdle();
 }
 
 /**
@@ -335,14 +339,14 @@ export interface DexterAccountSessionState {
   /** The signed-in Dexter Account, or null when signed out or still checking. */
   readonly identity: AccountIdentityResult | null;
   /**
-   * True until a saved sign-in has been checked with Dexter. With the session cookie and nothing stored in this tab,
-   * true until Dexter answers definitely; the store keeps asking meanwhile.
+   * True until Dexter has answered definitely: a session, or a 401. While no answer comes the store keeps asking and
+   * this stays true; a stored token is kept meanwhile. With nothing stored and no session cookie setting, false at once.
    */
   readonly loading: boolean;
   /**
-   * With the session cookie: still `loading`, and the first four asks at load went unanswered. The store keeps asking;
-   * a page can offer Sign in meanwhile. False the moment Dexter answers, the person signs in or out, or the store
-   * stops. Never true when `loading` is false, without the setting, or for a tab that restored a stored token.
+   * Still `loading`, and the first four asks at load went unanswered (either mode). The store keeps asking; a page can
+   * offer Sign in meanwhile. False the moment Dexter answers, the person signs in or out, or no reader is left. Never
+   * true when `loading` is false.
    */
   readonly unreachable: boolean;
   /** Keep a sign-in from Sign in or Create. Ends itself when the session expires. */

@@ -214,12 +214,14 @@ describe('6. at load, with the setting on', () => {
   // Changed by MAIN COORDINATOR's 2:19 AM ruling: an answer that is not definite no longer shows signed out when a
   // token is stored; the tab restores from it. Here that restore gets no answer either: today's restore, signed out for
   // now, and nothing deleted.
-  it('a malformed 200 restores from the stored token; that restore failing too is signed out for now and deletes nothing', async () => {
+  // Changed again by N1 (MAIN COORDINATOR, 3:06 and 3:08 AM): a restore that gets no definite answer keeps the token and
+  // the tab checking; only a 401 says signed out.
+  it('a malformed 200 restores from the stored token; that restore failing too keeps the token and the tab checking', async () => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(reply(200, { ...answer(A), credential: { ...credentialOf(A), publicKey: 'short' } }));
     await load();
-    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(latest).toMatchObject({ identity: null, loading: true });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
     expect(sent).toHaveLength(2);
     expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
@@ -228,12 +230,12 @@ describe('6. at load, with the setting on', () => {
   it.each<[string, Response | Error]>([
     ['a network failure', new Error('offline')],
     ['a server error', reply(503, { error: 'unavailable' })],
-  ])('%s restores from the stored token; that restore failing too is signed out for now and deletes nothing', async (_label, failure) => {
+  ])('%s restores from the stored token; that restore failing too keeps the token and the tab checking', async (_label, failure) => {
     cookieOn();
     sessionStorage.setItem(KEY, 'token-a');
     serve(failure);
     await load();
-    expect(latest).toMatchObject({ identity: null, loading: false });
+    expect(latest).toMatchObject({ identity: null, loading: true });
     expect(sessionStorage.getItem(KEY)).toBe('token-a');
     expect(sent).toHaveLength(2);
     expect(sent[1].init).toMatchObject({ credentials: 'omit', headers: { Authorization: 'Bearer token-a' } });
