@@ -11,9 +11,13 @@ vi.mock('./accountIdentity', async (original) => ({
   enrollAccountIdentity: ids.enroll, signInAccountIdentity: ids.signIn,
   enrollAccountAccess: ids.enrollAccess, signInAccountAccess: ids.signInAccess,
 }));
-const ops = vi.hoisted(() => ({ setOwnerName: vi.fn(async (_config: unknown) => ({ owner: { name: 'x', kind: 'person' } })) }));
+// C6: connect's own send of the typed name is the fill (fillOwnerName); setOwnerName, the plain PATCH, is a Rename only.
+const ops = vi.hoisted(() => ({
+  setOwnerName: vi.fn(async (_config: unknown) => ({ owner: { name: 'x', kind: 'person' } })),
+  fillOwnerName: vi.fn(async (_config: unknown) => ({ kind: 'filled', owner: { name: 'x', kind: 'person' } })),
+}));
 vi.mock('./accountOperations', async (original) => ({
-  ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName,
+  ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName, fillOwnerName: ops.fillOwnerName,
 }));
 
 import { DexterAccountEntry, ERROR_NOT_AN_ACCOUNT, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
@@ -138,15 +142,29 @@ describe('DexterAccountEntry', () => {
     await type(input(), 'Branch');
     await submitName();
     // Before the opening's first step is prepared, the API refuses a name: nothing is sent.
-    expect(ops.setOwnerName).not.toHaveBeenCalled();
+    expect(ops.fillOwnerName).not.toHaveBeenCalled();
     saveNameAfterOpeningStep(identity, step('preparing'));
-    expect(ops.setOwnerName).not.toHaveBeenCalled();
+    expect(ops.fillOwnerName).not.toHaveBeenCalled();
     saveNameAfterOpeningStep(identity, step('ready'));
-    expect(ops.setOwnerName).toHaveBeenCalledOnce();
-    expect(ops.setOwnerName).toHaveBeenCalledWith({ identity, name: 'Branch' });
+    expect(ops.fillOwnerName).toHaveBeenCalledOnce();
+    expect(ops.fillOwnerName).toHaveBeenCalledWith({ identity, name: 'Branch', forCredentialId: identity.credential.credentialId });
+    await flush();
     saveNameAfterOpeningStep(identity, step('passkey'));
     saveNameAfterOpeningStep(identity, step('confirmed'));
-    expect(ops.setOwnerName).toHaveBeenCalledOnce();
+    expect(ops.fillOwnerName).toHaveBeenCalledOnce();
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
+  });
+
+  it('never keeps or sends the default left untouched (C6)', async () => {
+    ids.enroll.mockResolvedValueOnce(identity);
+    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
+    await click(button('Create my Account'));
+    await submitName();
+    expect(ids.enroll).toHaveBeenCalledWith({ name: 'Dexter Account', transport: 'inline' });
+    expect(localStorage.getItem(`dexter.account.typed-name.v1:${identity.credential.credentialId}`)).toBeNull();
+    saveNameAfterOpeningStep(identity, step('ready'));
+    expect(ops.fillOwnerName).not.toHaveBeenCalled();
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
   });
 
   it('never saves a name for Sign in', async () => {
@@ -156,6 +174,7 @@ describe('DexterAccountEntry', () => {
     await flush();
     expect(ids.signIn).toHaveBeenCalledWith({ transport: 'inline' });
     saveNameAfterOpeningStep(identity, step('ready'));
+    expect(ops.fillOwnerName).not.toHaveBeenCalled();
     expect(ops.setOwnerName).not.toHaveBeenCalled();
   });
 
@@ -277,7 +296,8 @@ describe('DexterAccountEntry', () => {
     expect(onAccess).toHaveBeenLastCalledWith(access);
     expect(ids.enroll).not.toHaveBeenCalled();
     saveNameAfterOpeningStep(identity, step('ready'));
-    expect(ops.setOwnerName).toHaveBeenCalledWith({ identity, name: 'Work' });
+    expect(ops.fillOwnerName).toHaveBeenCalledWith({ identity, name: 'Work', forCredentialId: identity.credential.credentialId });
+    expect(ops.setOwnerName).not.toHaveBeenCalled();
   });
 
   it('takes a layout className without losing its own look', async () => {

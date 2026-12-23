@@ -471,17 +471,19 @@ describe('openTab', () => {
 // screen. Connect sends the typed name itself once the opening's first step is prepared (its owner's list carries the
 // set-up), and the store's answer clears the kept name.
 describe('C4: the typed name after a Tab opening that does its own set-up', () => {
-  it('sends ONE PATCH with the typed name after the opening\'s first prepared step, and clears what it kept', async () => {
+  it('sends ONE fill with the typed name after the opening\'s first prepared step, and clears what it kept', async () => {
     localStorage.clear();
     resetAccountNamesForTests();
     nameAtCreate(CREDENTIAL, 'Branch');
     const quote = await quoted();
+    // C6: connect's own send is the fill route, never PATCH /me.
     const patched: Array<{ name: string; after: string[] }> = [];
     const standIn = fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (init.method === 'PATCH') {
+      if (init.method === 'PATCH') throw new Error('connect sent PATCH /me by itself');
+      if (init.method === 'POST' && path(url) === '/me/owner-name/fill') {
         patched.push({ name: JSON.parse(String(init.body)).ownerName, after: calls.map(entry => `${entry.method} ${path(entry.url)}`) });
-        return json({ owner: { name: 'Branch', kind: 'person' } });
+        return json({ filled: true, owner: { name: 'Branch', kind: 'person' } });
       }
       return standIn(url, init);
     }));
@@ -493,6 +495,6 @@ describe('C4: the typed name after a Tab opening that does its own set-up', () =
     for (let i = 0; i < 40; i += 1) await Promise.resolve();
     expect(patched.map(entry => entry.name)).toEqual(['Branch']);
     expect(patched[0].after).toEqual(['GET /me', 'POST /tabs/open/prepare']);
-    expect(accountNameStatus(CREDENTIAL)).toEqual({ kept: false, problem: null });
+    expect(accountNameStatus(CREDENTIAL)).toEqual({ kept: false, keptIn: null, problem: null });
   });
 });

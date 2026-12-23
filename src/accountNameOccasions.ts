@@ -11,7 +11,11 @@ export interface AccountNameOccasionOverview {
   readonly account: unknown;
   readonly owner: { readonly name: string | null } | null;
 }
-export type AccountNameOccasion = (identity: AccountIdentityResult, overview?: AccountNameOccasionOverview) => void;
+/**
+ * `identity` is the flow's own and only says which passkey's moment it is: the keeper sends under the current session
+ * (C6). `ended` is true at the end of an Account's or a Tab's opening.
+ */
+export type AccountNameOccasion = (identity: AccountIdentityResult, overview?: AccountNameOccasionOverview, ended?: boolean) => void;
 
 let listener: AccountNameOccasion | null = null;
 
@@ -26,6 +30,6 @@ export function accountNameOccasionsHeard(): boolean {
 }
 
 /** Called synchronously by the flows; never throws into them, and nothing waits on it. */
-export function accountNameOccasion(identity: AccountIdentityResult, overview?: AccountNameOccasionOverview): void {
-  try { listener?.(identity, overview); } catch { /* The keeper's own; never the flow's. */ }
+export function accountNameOccasion(identity: AccountIdentityResult, overview?: AccountNameOccasionOverview, ended?: boolean): void {
+  try { listener?.(identity, overview, ended); } catch { /* The keeper's own; never the flow's. */ }
 }

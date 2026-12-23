@@ -505,13 +505,28 @@ or `null` to read nothing.
 - `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns `'stored'`, `'passkey-only'` (the API doesn't keep names), `'refused'` or `'failed'`.
 - `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
 
-Since 0.43.1 the name typed at Create reaches the Account by itself. Connect keeps it in this browser
-(`localStorage`, under the storage namespace) until Dexter holds it, and sends it on every road once the Account's
-set-up has begun: an Account opening, a Tab opening that sets the Account up, and any later overview with no owner name.
-A sign-out leaves it kept for the next sign-in. Nothing needs calling. To say when it has not arrived yet, read
-`useDexterAccountNameStatus()` (same arguments as `useDexterAccountName`): `{ name, kept, problem }`, where `kept` is
-true while the store does not hold the name and `problem` is `'refused'` (Dexter turned the name down; not tried again
-until a rename), `'failed'` (no answer or a server error; tried again by itself) or `null`. The words are yours.
+Since 0.43.1 the name typed at Create reaches the Account by itself on any page that loads connect's React entry
+(`@dexterai/connect/react`); a page that loads only the root entry sends nothing by itself. The default "Dexter
+Account", left as it was, is not a name: it stays the passkey's name and is never sent. Connect keeps a typed name in
+this browser (`localStorage`, under the storage namespace) until it hears that Dexter holds a name; when the browser
+refuses storage it keeps it in the page's memory only, until the page closes. It sends the name once the Account's
+set-up has begun: at each step of an Account opening or of a Tab opening that sets the Account up, at the end of
+either, and at any later overview with no owner name. Each of these sends only FILLS an empty name, and only for the
+passkey that typed it: it goes through Dexter's fill route, never `PATCH /me`, under the session signed in at that
+moment, and only when that session is the same passkey's. A name set meanwhile, here or on another device, stands, and
+connect forgets its own. A sign-out leaves the name kept for the same passkey's next sign-in on this browser; another
+person signing in here never sends it. A rename (`saveAccountName`, `setOwnerName`) is a plain write, as always.
+
+To say when it has not arrived yet, read `useDexterAccountNameStatus()` (same arguments as `useDexterAccountName`):
+`{ name, kept, keptIn, problem }`. Render `kept`, not only `problem`.
+
+- `kept` is true while connect keeps the name, until this browser hears that Dexter holds one. `keptIn` is `'browser'`, `'page'` (storage refused: gone when the page closes) or `null`.
+- `problem` is `null` while the name is kept and simply early: the set-up has not begun yet, or the session ended and the same passkey has not signed in again.
+- `'waiting'`: it has not arrived and it is no longer early. An opening this page ran has ended and Dexter still says not yet, Dexter's API does not take the fill yet, or the name was kept more than ten minutes ago.
+- `'refused'`: Dexter turned the name down. Connect never sends that name again by itself; a rename stores the new name and clears it.
+- `'failed'`: no answer, a server error, any other refusal, or a success that did not show Dexter filled the name. After no answer or a server error connect tries again by itself (10 s, 30 s, 2 minutes, then every 5 while the page is open); after a success without proof it does not.
+
+The words are yours.
 
 ### Sign in / Create: `DexterAccountEntry`
 
@@ -527,7 +542,7 @@ Sign in and Create my Account sit side by side at the same size, and stack on a
 phone. Either way the device asks for a passkey.
 
 - Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
-- The name is saved on the Account with `setOwnerName` once the Account's set-up has begun; before that the API refuses it. Since 0.43.1 connect sends it by itself (see The Account's name); `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep` still works and asks for the same send.
+- The typed name reaches the Account once the Account's set-up has begun; before that the API refuses it. Since 0.43.1 connect sends it by itself, filling an empty name only (see The Account's name); `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep` still works and asks for the same send. The default left as it was is not sent.
 - The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
 - `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.

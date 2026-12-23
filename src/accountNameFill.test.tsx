@@ -1,0 +1,459 @@
+// @vitest-environment happy-dom
+//
+// C6 (0.43.1, Builder's Brief 62 and the coordinator's 9:51 PM ruling): every send connect starts by itself only ever
+// FILLS an EMPTY name, and only for ITS OWN passkey. At the store: its own route (POST /me/owner-name/fill, body
+// { ownerName, forCredentialId }), which a store without it answers 404 and never turns into a write. In the browser:
+// the session current at the instant of sending, never one an occasion or a timer held. The stand-in below is a store
+// with people: each sign-in (a cookie, or a token) is one person's, and each person's Account has its own owner name.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const webauthn = vi.hoisted(() => ({ startAuthentication: vi.fn(), browserSupportsWebAuthn: vi.fn(() => true) }));
+vi.mock('@simplewebauthn/browser', () => webauthn);
+
+import type { AccountIdentityResult } from './accountIdentity';
+import { bytesToBase64url } from './base64';
+
+const A = 'Y3JlZGVudGlhbC1pZA';
+const B = 'QmVuLXBhc3NrZXk';
+const FILL = '/me/owner-name/fill';
+const keyOf = (credentialId: string) => `dexter.account.typed-name.v1:${credentialId}`;
+const PRINCIPAL = 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm';
+const WALLET = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
+const READY = { principal: PRINCIPAL, wallet: WALLET, status: 'ready', nextStep: null };
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const prepared = (step: string) => ({
+  operationId: `op_${step}`, step, stepsRemaining: 1, summary: `Summary for ${step}`,
+  publicKey: { challenge: bytesToBase64url(new Uint8Array(32).fill(7)), rpId: 'dexter.cash',
+    allowCredentials: [{ type: 'public-key', id: A }], userVerification: 'required', timeout: 120000 },
+  expiresAt: '2026-11-30T05:10:00Z',
+});
+
+let expiry = Math.floor(Date.now() / 1000) + 86_400;
+/** One sign-in: a cookie session (names nobody) or a Bearer token. Each new one has its own expiry. */
+function signInOf(credentialId: string, token?: string): AccountIdentityResult {
+  expiry += 1;
+  return {
+    profile: 'account-identity-v1',
+    session: token
+      ? { accessToken: token, expiresAt: expiry, expiresIn: 86_400, tokenType: 'Bearer' }
+      : { transport: 'cookie', expiresAt: expiry, expiresIn: 86_400 } as unknown as AccountIdentityResult['session'],
+    credential: { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId, publicKey: 'A'.repeat(44) },
+  };
+}
+
+type Person = { account: unknown; owner: { name: string | null; kind: string } | null };
+type Sent = { method: string; path: string; body: Record<string, unknown> | null; as: string | null };
+type FillReply = Response | Error | ((body: Record<string, unknown>, who: string) => Promise<Response>);
+let store: {
+  people: Record<string, Person>; cookie: string | null; tokens: Record<string, string>; oldStore: boolean;
+  fill: FillReply[]; sent: Sent[];
+};
+
+/** What a store with the fill route does: fills an empty name for the session's own passkey, else says why not. */
+function fillDefault(body: Record<string, unknown>, who: string): Response {
+  const person = store.people[who];
+  if (body.forCredentialId !== who) return json({ error: 'not_this_passkey' }, 409);
+  if (person.owner?.name) return json({ error: 'owner_name_already_set' }, 409);
+  if (!person.account) return json({ error: 'wrong_step' }, 409);
+  person.owner = { name: String(body.ownerName), kind: 'person' };
+  return json({ filled: true, owner: person.owner });
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.resetModules();
+  store = {
+    people: { [A]: { account: null, owner: null }, [B]: { account: null, owner: null } },
+    cookie: null, tokens: {}, oldStore: false, fill: [], sent: [],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const method = init.method ?? 'GET', path = url.split('/v1')[1];
+    const auth = (init.headers as Record<string, string>).Authorization;
+    const who = auth ? store.tokens[auth.replace(/^Bearer /, '')] ?? null : init.credentials === 'include' ? store.cookie : null;
+    const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+    store.sent.push({ method, path, body, as: who });
+    if (!who) return json({ error: 'unauthorized' }, 401);
+    const person = store.people[who];
+    if (method === 'GET' && path === '/me') return json({ account: person.account, owner: person.owner });
+    if (method === 'POST' && path === FILL) {
+      if (store.oldStore) return json({ error: 'not_found' }, 404);
+      const reply = store.fill.shift();
+      if (reply instanceof Error) throw reply;
+      if (typeof reply === 'function') return reply(body!, who);
+      if (reply) return reply;
+      return fillDefault(body!, who);
+    }
+    if (method === 'PATCH' && path === '/me') {
+      person.owner = { name: String(body!.ownerName), kind: 'person' };
+      return json({ owner: person.owner });
+    }
+    if (method === 'POST' && path === '/setup/prepare') return json(prepared('create-account'));
+    if (method === 'POST' && path === '/setup/complete') {
+      person.account = READY;
+      return json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null });
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  }));
+  Object.defineProperty(window, 'location', { configurable: true, value: new URL('https://dexter.cash/account') });
+  webauthn.startAuthentication.mockReset().mockImplementation(async () => ({
+    id: A, rawId: A, type: 'public-key',
+    response: { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln', userHandle: null },
+  }));
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+/** connect as a page loads it: fresh module state, the same storage. */
+async function load(transport: 'token' | 'cookie' = 'token') {
+  vi.resetModules();
+  const names = await import('./accountName');
+  const ops = await import('./accountOperations');
+  const settings = await import('./storageNamespace');
+  const session = await import('./accountSession');
+  settings.configureDexterConnect({ sessionTransport: transport });
+  /** A sign-in on this browser: the store's cookie (or token) is this person's, and connect's session store holds it. */
+  const signIn = (identity: AccountIdentityResult) => {
+    const token = (identity.session as { accessToken?: string }).accessToken;
+    if (token) store.tokens[token] = identity.credential.credentialId;
+    else store.cookie = identity.credential.credentialId;
+    session.acceptAccountSession(identity);
+  };
+  const signOut = () => { session.clearAccountSession(); store.cookie = null; };
+  return { ...names, ...ops, settings, session, signIn, signOut };
+}
+const settle = async () => {
+  for (let i = 0; i < 6; i += 1) {
+    for (let j = 0; j < 10; j += 1) await Promise.resolve();
+    if (!vi.isFakeTimers()) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+};
+const fills = () => store.sent.filter(entry => entry.method === 'POST' && entry.path === FILL);
+const patches = () => store.sent.filter(entry => entry.method === 'PATCH');
+const kept = (credentialId: string) => {
+  const raw = localStorage.getItem(keyOf(credentialId));
+  return raw === null ? null : JSON.parse(raw) as { name: string };
+};
+
+describe('C6: the kept name only ever fills its own passkey\'s empty name', () => {
+  it('1. two people on one browser, cookie session: A\'s retry never carries A\'s name under B; A\'s next sign-in sends it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    store.people[A].account = READY;
+    store.fill.push(json({ error: 'internal_error' }, 503));
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toHaveLength(1);
+    expect(page.accountNameStatus(A).problem).toBe('failed');
+    // A signs out; B signs in on the same browser before A's retry timer fires. B's Account has no name yet.
+    page.signOut();
+    store.people[B].account = READY;
+    page.signIn(signInOf(B));
+    const sentBefore = store.sent.length;
+    // Past every timer.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await settle();
+    const since = store.sent.slice(sentBefore);
+    expect(since.filter(entry => entry.body && entry.body.ownerName === 'Alice')).toEqual([]);
+    expect(patches()).toEqual([]);
+    expect(store.people[B].owner).toBeNull();
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    // B signs out, A signs in again: the next occasion sends it, under A, with the two members.
+    page.signOut();
+    const aliceAgain = signInOf(A);
+    page.signIn(aliceAgain);
+    await page.getAccountOverview({ identity: aliceAgain });
+    await settle();
+    const last = fills().at(-1)!;
+    expect(last).toEqual({ method: 'POST', path: FILL, body: { ownerName: 'Alice', forCredentialId: A }, as: A });
+    expect(store.people[A].owner?.name).toBe('Alice');
+    expect(store.people[B].owner).toBeNull();
+    expect(kept(A)).toBeNull();
+  });
+
+  it('2. a stale identity handed to getAccountOverview after B signed in: nothing is sent or dropped for A', async () => {
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    page.signOut();
+    store.people[B].account = READY;
+    page.signIn(signInOf(B));
+    // The app still holds A's identity; the cookie is B's, so the overview is B's.
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toEqual([]);
+    expect(store.people[B].owner).toBeNull();
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    // B has a name: an overview read with A's stale identity does not drop A's kept name.
+    store.people[B].owner = { name: 'Bob', kind: 'person' };
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toEqual([]);
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    expect(page.accountNameStatus(A).kept).toBe(true);
+  });
+
+  it('3. every send connect starts by itself is the fill with the two members; a Rename is the plain PATCH', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    // The opening's steps and its end.
+    page.nameAtCreate(A, 'Alice');
+    await page.openAccount({ identity: alice });
+    await settle();
+    expect(store.people[A].owner?.name).toBe('Alice');
+    // An overview, then a timer.
+    store.people[A].owner = null;
+    page.nameAtCreate(A, 'Alice 2');
+    store.fill.push(json({ error: 'internal_error' }, 503));
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle();
+    expect(store.people[A].owner?.name).toBe('Alice 2');
+    // An app's own saveNameAfterOpeningStep.
+    store.people[A].owner = null;
+    page.nameAtCreate(A, 'Alice 3');
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(store.people[A].owner?.name).toBe('Alice 3');
+    expect(patches()).toEqual([]);
+    expect(fills().length).toBeGreaterThanOrEqual(4);
+    for (const fill of fills()) {
+      expect(Object.keys(fill.body!).sort()).toEqual(['forCredentialId', 'ownerName']);
+      expect(fill.body!.forCredentialId).toBe(A);
+    }
+    // The person's own Rename.
+    expect(await page.saveAccountName(alice, 'Alice M')).toBe('stored');
+    expect(patches()).toEqual([{ method: 'PATCH', path: '/me', body: { ownerName: 'Alice M' }, as: A }]);
+  });
+
+  it('4. owner_name_already_set clears the entry silently; not_this_passkey keeps it, silent, no timer, nothing more under that session', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.people[A].account = READY;
+    page.nameAtCreate(A, 'Alice');
+    store.fill.push(json({ error: 'owner_name_already_set' }, 409));
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(kept(A)).toBeNull();
+    expect(page.accountNameStatus(A)).toEqual({ kept: false, keptIn: null, problem: null });
+
+    page.nameAtCreate(A, 'Alice');
+    store.fill.push(json({ error: 'not_this_passkey' }, 409));
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toHaveLength(2);
+    expect(page.accountNameStatus(A)).toEqual({ kept: true, keptIn: 'browser', problem: null });
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    await page.getAccountOverview({ identity: alice });
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(fills()).toHaveLength(2);
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    // A new sign-in of the same passkey is another session: it may try.
+    const aliceAgain = signInOf(A, 'token-alice-2');
+    page.signIn(aliceAgain);
+    await page.getAccountOverview({ identity: aliceAgain });
+    await settle();
+    expect(fills()).toHaveLength(3);
+    expect(store.people[A].owner?.name).toBe('Alice');
+  });
+
+  it('5a. a Rename on another device ("Bob"), then this browser\'s opening step: only a fill is asked; "Bob" stays', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    store.people[A].account = { ...READY, status: 'setting-up', nextStep: 'create-account' };
+    store.people[A].owner = { name: 'Bob', kind: 'person' };
+    await page.openAccount({ identity: alice });
+    await settle();
+    expect(fills().length).toBeGreaterThanOrEqual(1);
+    expect(patches()).toEqual([]);
+    expect(store.people[A].owner?.name).toBe('Bob');
+    expect(kept(A)).toBeNull();
+  });
+
+  it.each([['the fill lands first', true], ['the Rename lands first', false]])(
+    '5b. a Rename racing an in-flight kept send (%s): the Rename\'s name stands, at the store and on the page', async (_name, fillFirst) => {
+      const page = await load();
+      const { render } = await import('./testRender');
+      const { act } = await import('react');
+      const alice = signInOf(A, 'token-alice');
+      page.signIn(alice);
+      store.people[A].account = READY;
+      page.nameAtCreate(A, 'Alice');
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      store.fill.push(async (body, who) => {
+        if (fillFirst) { const reply = fillDefault(body, who); await gate; return reply; }
+        await gate;
+        return fillDefault(body, who);
+      });
+      const seen: Array<{ name: string | null }> = [];
+      function Reader() { seen.push(page.useDexterAccountNameStatus(alice)); return null; }
+      const view = await render(<Reader/>);
+      await act(async () => { page.saveNameAfterOpeningStep(alice, { phase: 'ready' }); await settle(); });
+      expect(fills()).toHaveLength(1);
+      await act(async () => {
+        expect(await page.saveAccountName(alice, 'Bob')).toBe('stored');
+        page.rememberAccountName(A, 'Bob');
+        release();
+        await settle();
+      });
+      expect(store.people[A].owner?.name).toBe('Bob');
+      expect(seen.at(-1)!.name).toBe('Bob');
+      expect(kept(A)).toBeNull();
+      expect(patches()).toHaveLength(1);
+      await view.unmount();
+    });
+
+  it('6. storage that throws on every call: kept for the page, sent on the occasion, and the status says page only', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    const refuse = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse, clear: refuse, key: refuse, get length() { return refuse(); } });
+    page.nameAtCreate(A, 'Alice');
+    expect(page.accountNameStatus(A)).toEqual({ kept: true, keptIn: 'page', problem: null });
+    store.people[A].account = READY;
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills().map(fill => fill.body)).toEqual([{ ownerName: 'Alice', forCredentialId: A }]);
+    expect(store.people[A].owner?.name).toBe('Alice');
+    expect(page.accountNameStatus(A)).toEqual({ kept: false, keptIn: null, problem: null });
+  });
+
+  it('7. a hung fill: no second send in this page while it hangs; after the 15-second lease another tab may try; nothing loops', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const alice = signInOf(A, 'token-alice');
+    const first = await load();
+    first.signIn(alice);
+    store.people[A].account = READY;
+    first.nameAtCreate(A, 'Alice');
+    const never = () => new Promise<Response>(() => undefined);
+    store.fill.push(never, never);
+    await first.getAccountOverview({ identity: alice });
+    await first.getAccountOverview({ identity: alice });
+    first.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(fills()).toHaveLength(1);
+    // Another tab, within the lease.
+    const second = await load();
+    second.signIn(alice);
+    await second.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toHaveLength(1);
+    // The lease lapses: that tab may try, once.
+    await vi.advanceTimersByTimeAsync(15_001);
+    await second.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toHaveLength(2);
+    // Both hang; nothing loops.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await settle();
+    expect(fills()).toHaveLength(2);
+  });
+
+  it('8a. a not-yet that outlasts the opening is said as waiting; before an opening has ended it is silent', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    store.people[A].account = { ...READY, status: 'setting-up', nextStep: 'create-account' };
+    store.fill.push(json({ error: 'wrong_step' }, 409));
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(page.accountNameStatus(A)).toEqual({ kept: true, keptIn: 'browser', problem: null });
+    // The store keeps answering not yet through the whole opening and after it.
+    for (let i = 0; i < 8; i += 1) store.fill.push(json({ error: 'wrong_step' }, 409));
+    await page.openAccount({ identity: alice });
+    await settle();
+    expect(page.accountNameStatus(A)).toEqual({ kept: true, keptIn: 'browser', problem: 'waiting' });
+  });
+
+  it('8b. a kept name older than ten minutes is said as waiting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const page = await load();
+    page.nameAtCreate(A, 'Alice');
+    expect(page.accountNameStatus(A).problem).toBeNull();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(page.accountNameStatus(A).problem).toBe('waiting');
+  });
+
+  it('8c. the default left untouched: nothing kept, nothing sent', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.people[A].account = READY;
+    page.nameAtCreate(A, 'Dexter Account');
+    expect(kept(A)).toBeNull();
+    expect(page.accountNameStatus(A)).toEqual({ kept: false, keptIn: null, problem: null });
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toEqual([]);
+    expect(patches()).toEqual([]);
+  });
+
+  it.each([
+    ['owner without filled', () => json({ owner: { name: 'Alice', kind: 'person' } })],
+    ['filled not true', () => json({ filled: 'yes', owner: { name: 'Alice', kind: 'person' } })],
+    ['no body', () => new Response(null, { status: 204 })],
+  ])('9. a success without proof of the fill (%s): said as failed, never repeated by itself', async (_name, reply) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.people[A].account = READY;
+    page.nameAtCreate(A, 'Alice');
+    store.fill.push(reply());
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(page.accountNameStatus(A)).toEqual({ kept: true, keptIn: 'browser', problem: 'failed' });
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await page.getAccountOverview({ identity: alice });
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(fills()).toHaveLength(1);
+    // A reload does not repeat it either, and still says it.
+    const later = await load();
+    later.signIn(alice);
+    await later.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills()).toHaveLength(1);
+    expect(later.accountNameStatus(A).problem).toBe('failed');
+  });
+
+  it('10. an old store (the route answers 404): nothing written anywhere, no PATCH ever, kept, and the hook says waiting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load();
+    const { render } = await import('./testRender');
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.oldStore = true;
+    page.nameAtCreate(A, 'Alice');
+    await page.openAccount({ identity: alice });
+    await page.getAccountOverview({ identity: alice });
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await settle();
+    expect(fills().length).toBeGreaterThanOrEqual(1);
+    expect(patches()).toEqual([]);
+    expect(store.people[A].owner).toBeNull();
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    const seen: unknown[] = [];
+    function Reader() { seen.push(page.useDexterAccountNameStatus(alice)); return null; }
+    const view = await render(<Reader/>);
+    expect(seen.at(-1)).toEqual({ name: 'Alice', kept: true, keptIn: 'browser', problem: 'waiting' });
+    await view.unmount();
+  });
+});

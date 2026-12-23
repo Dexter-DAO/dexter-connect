@@ -11,6 +11,11 @@
 //   localStorage    dexter:passkey:wallets                    the Wallet roster (walletStore.ts)
 //   localStorage    dexter:wallet-identity-proof-session:<h>  one Wallet's proof session (walletProofSession.ts)
 //   localStorage    dexter:pending-wallet-creation:v1         a Wallet creation to retry (pendingCreation.ts)
+//   localStorage    dexter.account.typed-name.v1:<credential> the name typed at Create for one passkey, until the store
+//                                                            has it: { v: 1, name, at, refused?, unproven? } (accountName.ts)
+//   localStorage    dexter.account.typed-name.v1:<credential>:sending
+//                                                            a 15-second lease, "<ms>:<random>", so one tab sends it at a
+//                                                            time (accountName.ts)
 // And one channel, named the same way, opened only with sessionTransport 'cookie':
 //   BroadcastChannel dexter.account.session-changed.v1       a ping { v: 1, ns } that tells other tabs to ask Dexter
 //                                                            who is signed in; it carries nothing else (accountSession.ts)

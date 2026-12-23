@@ -9,7 +9,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import type { AccountIdentityResult } from './accountIdentity';
-import { getAccountOverview, setOwnerName, type AccountOverview, type AccountStepView } from './accountOperations';
+import { fillOwnerName, getAccountOverview, setOwnerName, type AccountOverview, type AccountStepView } from './accountOperations';
 import { listenForAccountNameOccasions } from './accountNameOccasions';
 import { clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
 import { storageName } from './storageNamespace';
@@ -45,8 +45,11 @@ const codeOf = (cause: unknown) => (cause as { code?: string } | null)?.code ?? 
 export async function saveAccountName(identity: AccountIdentityResult, name: string): Promise<AccountNameSave> {
   try {
     await setOwnerName({ identity, name });
-    // A rename the store took: any name kept from Create for this passkey is settled (C4).
-    dropKept(identity.credential.credentialId);
+    // A rename the store took: any name kept from Create for this passkey is settled (C4), and a fill still in flight
+    // does not replace the name this page shows (C6).
+    const id = identity.credential.credentialId;
+    renames.set(id, (renames.get(id) ?? 0) + 1);
+    dropKept(id);
     return 'stored';
   } catch (cause) {
     const code = codeOf(cause);
@@ -78,51 +81,96 @@ export function rememberOverviewName(credentialId: string, overview: Pick<Accoun
 }
 
 /*
- * C4 (0.43.1): the name typed at Create is KEPT until the store has it.
+ * C4 (0.43.1): the name typed at Create is KEPT until the store has it. C6: connect's own sends only ever FILL an empty
+ * name, and only for their own passkey.
  * - Where: this browser's localStorage, one entry per passkey, `dexter.account.typed-name.v1:<credentialId>` under
- *   connect's storage namespace rule (storageName: `dexter-ns:<namespace>:…` when one is set), as `{ v: 1, name }`, with
- *   `refused: true` once the store turned it down. A build under another namespace never reads it.
- * - Removed only when the store answered that it holds that name (the PATCH stored it, or an overview carries an owner
- *   name), or a Rename stored another.
+ *   connect's storage namespace rule (storageName: `dexter-ns:<namespace>:…` when one is set), as `{ v: 1, name, at }`
+ *   (`at`: when Create kept it, ms since 1970), with `refused: true` once the store turned the name down and
+ *   `unproven: true` once a success came back without proof of a fill. A build under another namespace never reads it.
+ *   When the browser refuses storage it is kept in this page's memory instead, and the status says so (`keptIn: 'page'`).
+ * - The default "Dexter Account", the suggestion left as it was, is not a name: it is not kept and not sent.
+ * - Removed when the store answered that it filled the name, that a name is already set (`owner_name_already_set`), an
+ *   overview read under this passkey's own session carries an owner name, or a Rename stored another.
  * - Sent by connect itself, never by the app: after each step of `openAccount` and of `openTab` once it is prepared (and
  *   at its confirmation), at the end of either, and after each `getAccountOverview` with no owner name and an Account
- *   (accountOperations.ts, listenForAccountNameOccasions). `saveNameAfterOpeningStep` still works for an app that calls it.
+ *   (accountOperations.ts, listenForAccountNameOccasions). `saveNameAfterOpeningStep` still works for an app that calls
+ *   it. Every such send uses the FILL route (accountOperations.ts, OWNER_NAME_FILL), never `PATCH /me`.
+ * - Under whose session: the one current at the instant of sending (`currentAccountSession()`), and only when its
+ *   passkey is the entry's. An occasion's identity only names the passkey; a cookie session names nobody, so it is never
+ *   used. One exception: with no sign-in in connect's session store (a host that keeps its own sign-in), the occasion's
+ *   own Bearer identity for that passkey is used, since its token is that passkey's own. A timer holds only the passkey
+ *   id and looks the session up when it fires.
  * - One send at a time per passkey: in this page, and across this browser's tabs by a 15-second lease in localStorage.
- * - Each try's outcome: stored (removed; the store's name is remembered); not yet (kept, nothing said, no timer, the next
- *   occasion tries: `wrong_step`; a store with no name door, `not_found`, `http_404`, `http_405`; and a session that
- *   ended, `unauthorized`, `account_session_expired`, `account_session_required`, whose next sign-in's occasion sends it
- *   with its own session); refused (`invalid_name`, `http_400`, `http_409`: kept, not tried again by itself, said);
- *   failed (the network, a 5xx, anything else: kept, tried again at the next occasion and after 10 s, 30 s, 2 minutes,
- *   then every 5 minutes while the page is open, said). "Said" is useDexterAccountNameStatus's `problem`.
+ * - Each answer (OwnerNameFillAnswer): filled (removed; the store's name is remembered unless a Rename in this page came
+ *   after the send left); already set (removed, nothing said); not this passkey (kept, nothing said, no timer, nothing
+ *   more sent for it under that session); not yet, `wrong_step` (kept, no timer, the next occasion tries); no route, 404
+ *   or 405 (kept, no timer, said as `waiting`); session ended (kept, no timer, the same passkey's next sign-in sends it);
+ *   refused (`invalid_name`, `http_400`, `http_409`: kept, not tried again by itself, said); unproven (kept, not tried
+ *   again by itself, said as `failed`); failed (the network, a 5xx, anything else: kept, tried again at the next
+ *   occasion and after 10 s, 30 s, 2 minutes, then every 5 minutes while the page is open, said).
+ * - `waiting` is also said once an opening this page ran has ended and the store still answers not yet, and once the
+ *   entry is older than WAIT_MS with nothing else to say: a name that has not arrived is never silent for good.
  * - Sign-out leaves it: it is the person's own label for their Account, not a secret, and the store can still get it at
- *   the next sign-in on this device.
+ *   the same passkey's next sign-in on this browser.
  */
 const KEPT_PREFIX = 'dexter.account.typed-name.v1:';
 const LEASE_MS = 15_000;
 const RETRY_AFTER_MS = [10_000, 30_000, 120_000, 300_000];
-type Kept = { v: 1; name: string; refused?: true };
-type KeptProblem = 'refused' | 'failed';
-/** What the keeper knows of a passkey's typed name: kept or not, and the last try's problem. */
-export interface AccountNameStatus { readonly kept: boolean; readonly problem: KeptProblem | null }
+/**
+ * A kept name older than this is said as `waiting`: ten minutes is how long an opening's prepared step stays good, so a
+ * set-up begun right after Create has had every chance to take the name by then.
+ */
+const WAIT_MS = 10 * 60_000;
+type Kept = { v: 1; name: string; at: number; refused?: true; unproven?: true };
+type KeptProblem = 'refused' | 'failed' | 'waiting';
+/** What the keeper knows of a passkey's typed name: kept or not, where, and the problem to say. */
+export interface AccountNameStatus {
+  readonly kept: boolean;
+  readonly keptIn: 'browser' | 'page' | null;
+  readonly problem: KeptProblem | null;
+}
 
 const keptKey = (credentialId: string) => storageName(`${KEPT_PREFIX}${credentialId}`);
 const leaseKey = (credentialId: string) => storageName(`${KEPT_PREFIX}${credentialId}:sending`);
 const failedNow = new Set<string>();
+const waitingNow = new Set<string>();
 const sending = new Set<string>();
 const retries = new Map<string, { timer: ReturnType<typeof setTimeout> | null; tries: number }>();
 const statusCache = new Map<string, AccountNameStatus>();
+/** Kept in this page's memory because the browser refused storage (B3). */
+const pageKept = new Map<string, Kept>();
+/** The session under which the store answered `not_this_passkey`: nothing more is sent for that entry under it. */
+const notUnder = new Map<string, string>();
+/** Renames this page stored, per passkey. */
+const renames = new Map<string, number>();
+/** An opening this page ran has ended. */
+let openingEnded = false;
+const ageTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+function parseKept(raw: string): Kept | null {
+  const value = JSON.parse(raw) as Partial<Kept> | null;
+  return value && value.v === 1 && typeof value.name === 'string' && usable(value.name)
+    ? {
+      v: 1, name: value.name, at: typeof value.at === 'number' && Number.isFinite(value.at) ? value.at : 0,
+      ...(value.refused === true ? { refused: true as const } : {}),
+      ...(value.unproven === true ? { unproven: true as const } : {}),
+    } : null;
+}
 function readKept(credentialId: string): Kept | null {
-  try {
-    const raw = localStorage.getItem(keptKey(credentialId));
-    if (raw === null) return null;
-    const value = JSON.parse(raw) as Partial<Kept> | null;
-    return value && value.v === 1 && typeof value.name === 'string' && usable(value.name)
-      ? { v: 1, name: value.name, ...(value.refused === true ? { refused: true as const } : {}) } : null;
-  } catch { return null; }
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(keptKey(credentialId)); } catch { /* No storage: the page's own copy below. */ }
+  try { if (raw !== null) return parseKept(raw); } catch { return null; }
+  return pageKept.get(credentialId) ?? null;
 }
 function writeKept(credentialId: string, kept: Kept) {
-  try { localStorage.setItem(keptKey(credentialId), JSON.stringify(kept)); } catch { /* No storage: kept in this page only. */ }
+  try {
+    localStorage.setItem(keptKey(credentialId), JSON.stringify(kept));
+    pageKept.delete(credentialId);
+  } catch {
+    pageKept.set(credentialId, kept);
+    // A browser that reads but will not write (a full quota): an older stored copy must not stand in for this one.
+    try { localStorage.removeItem(keptKey(credentialId)); } catch { /* No storage at all. */ }
+  }
 }
 function changed() { version++; for (const listener of listeners) listener(); }
 function stopRetry(credentialId: string) {
@@ -133,7 +181,10 @@ function stopRetry(credentialId: string) {
 /** The store holds a name for this passkey: nothing is kept, nothing is said. */
 function dropKept(credentialId: string) {
   try { localStorage.removeItem(keptKey(credentialId)); } catch { /* Nothing to remove. */ }
+  pageKept.delete(credentialId);
   failedNow.delete(credentialId);
+  waitingNow.delete(credentialId);
+  notUnder.delete(credentialId);
   stopRetry(credentialId);
   changed();
 }
@@ -154,74 +205,145 @@ function releaseLease(credentialId: string, token: string) {
 /** @internal The keeper's status for one passkey (useDexterAccountNameStatus reads it). */
 export function accountNameStatus(credentialId: string): AccountNameStatus {
   const kept = readKept(credentialId);
-  const next: AccountNameStatus = { kept: kept !== null, problem: kept?.refused ? 'refused' : kept && failedNow.has(credentialId) ? 'failed' : null };
+  let problem: KeptProblem | null = null;
+  if (kept) {
+    const age = Date.now() - kept.at;
+    problem = kept.refused ? 'refused'
+      : kept.unproven || failedNow.has(credentialId) ? 'failed'
+        : waitingNow.has(credentialId) || age >= WAIT_MS ? 'waiting' : null;
+    // Said when the entry comes of age, with nothing else to change meanwhile. The timer holds only the passkey id.
+    if (problem === null && !ageTimers.has(credentialId)) {
+      ageTimers.set(credentialId, setTimeout(() => { ageTimers.delete(credentialId); changed(); }, WAIT_MS - age));
+    }
+  }
+  const keptIn = kept ? (kept === pageKept.get(credentialId) ? 'page' : 'browser') : null;
+  const next: AccountNameStatus = { kept: kept !== null, keptIn, problem };
   const last = statusCache.get(credentialId);
-  if (last && last.kept === next.kept && last.problem === next.problem) return last;
+  if (last && last.kept === next.kept && last.keptIn === next.keptIn && last.problem === next.problem) return last;
   statusCache.set(credentialId, next);
   return next;
 }
 
-/** One try of the kept name, for this passkey's session. Its PATCH leaves before the first await. Never throws. */
-function sendKept(identity: AccountIdentityResult, byItself = true): Promise<void> {
-  const id = identity.credential.credentialId;
+/** A session's own mark, to tell one sign-in from the next. Held in this page's memory only. */
+const sessionMark = (identity: AccountIdentityResult) => {
+  const session = identity.session as { accessToken?: unknown; expiresAt?: unknown };
+  return typeof session.accessToken === 'string' ? `t:${session.accessToken}` : `c:${String(session.expiresAt)}`;
+};
+const isBearer = (identity: AccountIdentityResult | undefined) => {
+  const session = identity?.session as { accessToken?: unknown; tokenType?: unknown } | undefined;
+  return typeof session?.accessToken === 'string' && session.tokenType === 'Bearer';
+};
+/**
+ * The session a send for this passkey goes under, looked up NOW: the current session when its passkey is this one.
+ * With no sign-in in connect's session store, an occasion's own Bearer identity for this passkey (a host that keeps its
+ * own sign-in: the token is that passkey's). Otherwise none: a cookie identity names nobody, a stale one is not used.
+ */
+function senderFor(credentialId: string, offered?: AccountIdentityResult): AccountIdentityResult | null {
+  const current = currentAccountSession();
+  if (current) return current.credential.credentialId === credentialId ? current : null;
+  return offered?.credential.credentialId === credentialId && isBearer(offered) ? offered : null;
+}
+
+/**
+ * One try of the kept name for this passkey, through the fill route, under the session current at this instant
+ * (senderFor). Its request leaves before the first await. Never throws.
+ */
+function sendKept(id: string, offered?: AccountIdentityResult): Promise<void> {
   const kept = readKept(id);
-  if (!kept || (kept.refused && byItself) || sending.has(id)) return Promise.resolve();
+  if (!kept || kept.refused || kept.unproven || sending.has(id)) return Promise.resolve();
+  const sender = senderFor(id, offered);
+  if (!sender) return Promise.resolve();
+  const mark = sessionMark(sender);
+  if (notUnder.get(id) === mark) return Promise.resolve();
   const lease = takeLease(id);
   if (!lease) return Promise.resolve();
   sending.add(id);
-  return setOwnerName({ identity, name: kept.name }).then(({ owner }) => {
-    if (owner.name) rememberAccountName(id, owner.name);
-    dropKept(id);
-  }, (cause: unknown) => {
-    const code = codeOf(cause);
-    // Not yet, kept and nothing said, no timer: the set-up has not begun (wrong_step); the store has no name door
-    // (not_found, http_404, http_405: not a refusal of the name); or this session ended (C5: a timer would only resend
-    // with the dead session; the next sign-in's occasion sends it, with its own).
-    if (code === 'wrong_step' || code === 'not_found' || code === 'http_404' || code === 'http_405' || sessionEnded(code)) {
-      failedNow.delete(id);
-      stopRetry(id);
-      changed();
-      return;
+  const renamesBefore = renames.get(id) ?? 0;
+  const endedBefore = openingEnded;
+  return fillOwnerName({ identity: sender, name: kept.name, forCredentialId: id }).then(answer => {
+    // A Rename stored meanwhile settled it already; nothing here may undo that.
+    if (!readKept(id)) return;
+    const settle = () => { failedNow.delete(id); waitingNow.delete(id); stopRetry(id); changed(); };
+    switch (answer.kind) {
+      case 'filled':
+        if ((renames.get(id) ?? 0) === renamesBefore && answer.owner.name) rememberAccountName(id, answer.owner.name);
+        dropKept(id);
+        return;
+      case 'already-set':
+        // The store's own name is what the next overview shows.
+        dropKept(id);
+        return;
+      case 'not-this-passkey':
+        notUnder.set(id, mark);
+        settle();
+        return;
+      case 'not-yet':
+        settle();
+        // Not yet, after an opening this page ran has ended: said as waiting (N6). Before one, silent.
+        if (endedBefore || openingEnded) { waitingNow.add(id); changed(); }
+        return;
+      case 'no-route':
+        // The store does not know the fill yet: kept, no timer, said as waiting; never a refusal of the name.
+        settle();
+        waitingNow.add(id);
+        changed();
+        return;
+      case 'session-ended':
+        // C5: a timer would only resend with the dead session; the same passkey's next sign-in sends it, with its own.
+        settle();
+        return;
+      case 'refused':
+        writeKept(id, { ...kept, refused: true });
+        settle();
+        return;
+      case 'unproven':
+        // A success that does not prove the store honoured the fill: a fault, said, never repeated by itself.
+        writeKept(id, { ...kept, unproven: true });
+        stopRetry(id);
+        failedNow.add(id);
+        changed();
+        return;
+      default:
+        failedNow.add(id);
+        changed();
+        retryLater(id);
     }
-    if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') {
-      writeKept(id, { v: 1, name: kept.name, refused: true });
-      failedNow.delete(id);
-      stopRetry(id);
-      changed();
-      return;
-    }
-    failedNow.add(id);
-    changed();
-    retryLater(identity);
   }).finally(() => { sending.delete(id); releaseLease(id, lease); });
 }
-/** A failed try is tried again by itself while the page is open, after a growing wait. */
-function retryLater(identity: AccountIdentityResult) {
-  const id = identity.credential.credentialId;
+/** A failed try is tried again by itself while the page is open, after a growing wait. The timer holds only the id. */
+function retryLater(id: string) {
   const retry = retries.get(id) ?? { timer: null, tries: 0 };
   if (retry.timer) return;
   const wait = RETRY_AFTER_MS[Math.min(retry.tries, RETRY_AFTER_MS.length - 1)];
   retry.tries += 1;
-  retry.timer = setTimeout(() => { retry.timer = null; void sendKept(identity); }, wait);
+  retry.timer = setTimeout(() => { retry.timer = null; void sendKept(id); }, wait);
   retries.set(id, retry);
 }
 
-// connect's own occasions (accountOperations.ts): an opening's prepared step, its end, and each overview read.
-listenForAccountNameOccasions((identity, overview) => {
+// connect's own occasions (accountOperations.ts): an opening's prepared step, its end, and each overview read. The
+// identity only names the passkey; an overview counts for this passkey only when read under its own session.
+listenForAccountNameOccasions((identity, overview, ended) => {
   const id = identity.credential.credentialId;
+  if (ended) openingEnded = true;
   if (overview) {
-    if (overview.owner?.name) { if (readKept(id)) dropKept(id); return; }
+    if (!readKept(id) || !senderFor(id, identity)) return;
+    if (overview.owner?.name) { dropKept(id); return; }
     if (!overview.account) return;
   }
-  void sendKept(identity);
+  void sendKept(id, identity);
 });
 
-/** @internal Create hands its name over here: kept until the store has it, and shown as the Account's name meanwhile. */
+/**
+ * @internal Create hands its name over here: kept until the store has it, and shown as the Account's name meanwhile.
+ * The default left as it was is not a name: not kept, not sent (the passkey still carries it).
+ */
 export function nameAtCreate(credentialId: string, name: string) {
   const typed = usable(name);
-  if (typed) {
-    writeKept(credentialId, { v: 1, name: typed });
+  if (typed && typed !== DEFAULT_ACCOUNT_NAME) {
+    writeKept(credentialId, { v: 1, name: typed, at: Date.now() });
     failedNow.delete(credentialId);
+    waitingNow.delete(credentialId);
+    notUnder.delete(credentialId);
     stopRetry(credentialId);
     changed();
   }
@@ -231,11 +353,12 @@ export function nameAtCreate(credentialId: string, name: string) {
 /**
  * Call from `openAccount`'s `onStep` if you like: since 0.43.1 connect's own openAccount, openTab and
  * getAccountOverview send the name typed at Create by themselves, once the Account's set-up has begun. Before a step is
- * prepared the API refuses it, so nothing is sent then. Nothing waits on it.
+ * prepared the API refuses it, so nothing is sent then. Nothing waits on it. Like every send connect starts itself, it
+ * only fills an empty name, for this passkey, under the session current when it is sent.
  */
 export function saveNameAfterOpeningStep(identity: AccountIdentityResult, view: Pick<AccountStepView, 'phase'>) {
   if (view.phase === 'preparing') return;
-  void sendKept(identity);
+  void sendKept(identity.credential.credentialId, identity);
 }
 
 const sessionEnded = (code: string) =>
@@ -270,11 +393,17 @@ export function useDexterAccountName(identity?: AccountIdentityResult | null): s
 export interface DexterAccountNameStatus {
   /** As useDexterAccountName: the name to show, the typed one while it is kept. */
   readonly name: string | null;
-  /** The name typed at Create is kept in this browser because the store does not hold it yet. */
+  /** The name typed at Create is kept because the store does not hold it yet. */
   readonly kept: boolean;
-  /** The last try's problem: `refused` (the store turned it down; not tried again by itself), `failed` (no answer, a
-   * server error or an ended session; tried again by itself), or null. The words are the app's. */
-  readonly problem: 'refused' | 'failed' | null;
+  /** Where it is kept: `'browser'` (this browser's storage, for the same passkey's next sign-in here), `'page'` (the
+   * browser refused storage: kept for this page only, gone when it closes), or null when nothing is kept. */
+  readonly keptIn: 'browser' | 'page' | null;
+  /** What to say: `refused` (the store turned the name down; not tried again by itself), `failed` (no answer, a server
+   * error, or a success that did not prove the name was filled; tried again by itself only after no answer or a server
+   * error), `waiting` (not arrived yet and no longer just early: an opening this page ran has ended, the store does not
+   * take it yet, or it was kept more than ten minutes ago), or null (kept and early, or nothing kept). The words are
+   * the app's. */
+  readonly problem: 'refused' | 'failed' | 'waiting' | null;
 }
 
 /** useDexterAccountName, with whether the typed name is still kept and the last try's problem. Same arguments. */
@@ -285,7 +414,7 @@ export function useDexterAccountNameStatus(identity?: AccountIdentityResult | nu
   const id = subject?.credential.credentialId ?? null;
   useSyncExternalStore(subscribe, () => version, () => 0);
   const status = id ? accountNameStatus(id) : null;
-  return { name, kept: status?.kept ?? false, problem: status?.problem ?? null };
+  return { name, kept: status?.kept ?? false, keptIn: status?.keptIn ?? null, problem: status?.problem ?? null };
 }
 
 /** @internal Tests only: forget every remembered name, and every name kept from Create in this browser. */
@@ -293,9 +422,16 @@ export function resetAccountNamesForTests() {
   names.clear();
   asked.clear();
   failedNow.clear();
+  waitingNow.clear();
   sending.clear();
   for (const id of [...retries.keys()]) stopRetry(id);
+  for (const timer of ageTimers.values()) clearTimeout(timer);
+  ageTimers.clear();
   statusCache.clear();
+  pageKept.clear();
+  notUnder.clear();
+  renames.clear();
+  openingEnded = false;
   try {
     for (const key of Object.keys(localStorage)) if (key.includes(KEPT_PREFIX)) localStorage.removeItem(key);
   } catch { /* No storage. */ }

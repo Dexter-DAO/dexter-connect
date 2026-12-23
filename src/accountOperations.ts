@@ -1107,6 +1107,69 @@ export async function setOwnerName(config: Pick<AccountOperationConfig, 'identit
   return Object.freeze({ owner });
 }
 
+/**
+ * @internal C6: THE ONE PLACE for the route connect's OWN sends of a name typed at Create use (accountName.ts). It only
+ * ever FILLS an empty owner name, and only when the session's own passkey is `forCredentialId`; the store changes
+ * nothing otherwise and says which. A person's own rename stays `setOwnerName`'s plain `PATCH /me`. A store without this
+ * route answers 404 and writes nothing, so the fill can never become a plain write by accident. `path` is a working
+ * value until the API's owner names it; every name here is a one-line change.
+ */
+export const OWNER_NAME_FILL = Object.freeze({
+  path: '/me/owner-name/fill',
+  nameMember: 'ownerName',
+  passkeyMember: 'forCredentialId',
+  /** A name is already set: nothing changed. */
+  alreadySet: 'owner_name_already_set',
+  /** The session's own passkey is not `forCredentialId`: nothing changed. */
+  notThisPasskey: 'not_this_passkey',
+});
+
+/**
+ * @internal What one fill answered. `filled`: the store set the name (proof: `filled: true` beside an `owner` with a
+ * name). `unproven`: a success without that proof, a fault. `already-set`, `not-this-passkey`: nothing changed.
+ * `not-yet`: the set-up has not begun (`wrong_step`). `no-route`: the store does not know the fill (404, 405,
+ * `not_found`). `refused`: the name itself was turned down. `session-ended`: this session no longer counts. `failed`:
+ * anything else (the network, a 5xx, a malformed reply).
+ */
+export type OwnerNameFillAnswer =
+  | { readonly kind: 'filled'; readonly owner: AccountOwner }
+  | { readonly kind: 'unproven' | 'already-set' | 'not-this-passkey' | 'not-yet' | 'no-route' | 'refused' | 'session-ended' | 'failed' };
+
+/** @internal C6: reads every answer of the fill route, a success (`cause` null) or a failure. The only reader. */
+export function ownerNameFillAnswer(value: unknown, cause: unknown): OwnerNameFillAnswer {
+  if (cause === null) {
+    const owner = record(value) && value.filled === true ? ownerFrom(value.owner) : null;
+    return owner?.name ? Object.freeze({ kind: 'filled' as const, owner }) : Object.freeze({ kind: 'unproven' as const });
+  }
+  const code = (cause as { code?: unknown } | null)?.code;
+  const kind: OwnerNameFillAnswer['kind'] =
+    code === OWNER_NAME_FILL.alreadySet ? 'already-set'
+      : code === OWNER_NAME_FILL.notThisPasskey ? 'not-this-passkey'
+        : code === 'wrong_step' ? 'not-yet'
+          : code === 'not_found' || code === 'http_404' || code === 'http_405' ? 'no-route'
+            : code === 'invalid_name' || code === 'http_400' || code === 'http_409' ? 'refused'
+              : code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required' ? 'session-ended'
+                : 'failed';
+  return Object.freeze({ kind });
+}
+
+/** @internal C6: fill the owner name for one passkey, through OWNER_NAME_FILL's route. Never throws. */
+export async function fillOwnerName(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
+  readonly name: string;
+  readonly forCredentialId: string;
+}): Promise<OwnerNameFillAnswer> {
+  const name = typeof config.name === 'string' ? config.name.normalize('NFC').trim() : '';
+  if (!name || [...name].length > OWNER_NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    return ownerNameFillAnswer(undefined, new ConnectError('invalid_name'));
+  }
+  const body = { [OWNER_NAME_FILL.nameMember]: name, [OWNER_NAME_FILL.passkeyMember]: config.forCredentialId };
+  try {
+    return ownerNameFillAnswer(await call(config.identity, 'POST', OWNER_NAME_FILL.path, body, false, config.signal), null);
+  } catch (cause) {
+    return ownerNameFillAnswer(undefined, cause);
+  }
+}
+
 /** Read where one operation stands. See `AccountOperationUnsettledError`. */
 export async function getAccountOperation(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
   readonly operationId: string;
@@ -1266,8 +1329,8 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
   await runFlow(withNameOccasions(config), SETUP_ROUTE, {});
   const account = await getAccount(config);
   if (!account) malformed();
-  // The Account is open: the keeper's occasion (C4), in case no step's own was taken.
-  nameOccasionNow(config.identity);
+  // The Account is open: the keeper's occasion (C4), in case no step's own was taken; the opening has ended (C6).
+  nameOccasionNow(config.identity, undefined, true);
   return account;
 }
 
@@ -2224,8 +2287,8 @@ export async function openTab(config: AccountOperationConfig & ({
     if (result.outcome.tabId !== quote.terms.tab || result.outcome.state !== 'open') malformed();
     const grant = result.outcome.identityGrantId ?? null;
     if (identityGrantId !== undefined && grant !== identityGrantId) malformed();
-    // The Tab is open, so the Account's set-up has been done: the keeper's occasion (C4).
-    nameOccasionNow(config.identity);
+    // The Tab is open, so the Account's set-up has been done: the keeper's occasion (C4); the opening has ended (C6).
+    nameOccasionNow(config.identity, undefined, true);
     return Object.freeze({
       status: 'open', signatures: result.signatures, tabId: quote.terms.tab, state: 'open', terms: quote.terms, identityGrantId: grant,
     });
