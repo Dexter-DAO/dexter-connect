@@ -238,7 +238,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
             disabled={!canContinue || resolvedTransport === 'unknown'}
             onClick={handleCreate}
           >
-            {error ? 'Retry' : account ? 'Create my account' : 'Create your Dexter Wallet'}
+            {error ? 'Retry' : account ? 'Create my Account' : 'Create your Dexter Wallet'}
           </DexterButton>
         </div>
       ) : (
@@ -256,7 +256,7 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
             ? 'Retry'
             : hosted
               ? account ? 'Continue to Dexter' : 'Continue to Dexter Wallet'
-              : account ? (ownerOnly ? 'Create my account' : 'Create account') : 'Create your Dexter Wallet'}
+              : account ? (ownerOnly ? 'Create my Account' : 'Create account') : 'Create your Dexter Wallet'}
         </DexterButton>
       )}
       {passkeyHint && !accountReady && <p className="dx-cwp__hint" id={`${nameInputId}-hint`}>{props.passkeyHintText ?? 'Your device will ask for a passkey.'}</p>}
