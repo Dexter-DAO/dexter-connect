@@ -14,6 +14,15 @@
   <a href="https://www.w3.org/TR/webauthn-2/"><img src="https://img.shields.io/badge/auth-passkey-00FF88" alt="Passkey"></a>
 </p>
 
+Dexter is the first to split the account from the key. A
+[Dexter Account](https://dexter.cash) keeps one address, its balance and its
+open commitments while passkeys, devices and agents are replaced. Connect signs
+the owner in to that Account from a web app and asks for each approval.
+
+The current Account programs run on Solana devnet, and no outside firm has
+reviewed them yet. Their test records are public in
+[dexter-article-evidence](https://github.com/Dexter-DAO/dexter-article-evidence).
+
 ## One Dexter Account
 
 Each person has one Dexter Account, owned by their passkey. A passkey sign-in
@@ -49,10 +58,10 @@ discoverable P-256 credential. The hosted operation names are `account-signin`
 and `account-enroll`. An uncertain enrollment submission must lead to sign-in
 with the new passkey, not automatic creation of another credential.
 
-Dexter’s own connection review at `/tabs/setup` uses `enrollAccountAccess`
+Dexter's own connection review at `/tabs/setup` uses `enrollAccountAccess`
 or `signInAccountAccess` when the original request includes a refusal ticket.
 Both pass the request ID and ticket to the passkey challenge and its completion.
-The returned `refusalProof` belongs in the current review’s memory. The popup
+The returned `refusalProof` belongs in the current review's memory. The popup
 returns only the ordinary identity result to the requesting app.
 
 These exports need the matching API identity profile and hosted page. Source
