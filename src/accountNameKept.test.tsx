@@ -31,19 +31,20 @@ const prepared = (step: string) => ({
 });
 
 type Reply = Response | Error | (() => Promise<Response>);
-let api: { account: unknown; owner: unknown; patch: Reply[]; patched: string[]; calls: string[] };
+let api: { account: unknown; owner: unknown; patch: Reply[]; patched: string[]; calls: string[]; tokens: string[] };
 
 beforeEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
   vi.resetModules();
-  api = { account: null, owner: null, patch: [], patched: [], calls: [] };
+  api = { account: null, owner: null, patch: [], patched: [], calls: [], tokens: [] };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const method = init.method ?? 'GET', path = url.split('/v1')[1];
     api.calls.push(`${method} ${path}`);
     if (method === 'PATCH' && path === '/me') {
       const name = JSON.parse(String(init.body)).ownerName as string;
       api.patched.push(name);
+      api.tokens.push((init.headers as Record<string, string>).Authorization ?? '');
       const reply = api.patch.shift();
       if (reply instanceof Error) throw reply;
       if (typeof reply === 'function') return reply();
@@ -224,6 +225,63 @@ describe('C4: the typed name is kept until the store has it', () => {
     other.nameAtCreate(CREDENTIAL, 'Other build');
     expect(JSON.parse(localStorage.getItem(`dexter-ns:b1:${KEY}`)!)).toEqual({ v: 1, name: 'Other build' });
     expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ v: 1, name: 'Branch' });
+  });
+
+  // C5: an ended session is not retried on a timer and is not a problem with the name.
+  it('an ended session: kept, no timer sends again with the old session, nothing said; the next sign-in\'s occasion sends it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await load();
+    page.nameAtCreate(CREDENTIAL, 'Branch');
+    api.account = READY;
+    api.patch.push(json({ error: 'unauthorized' }, 401));
+    await page.getAccountOverview({ identity });
+    await settle();
+    expect(api.patched).toEqual(['Branch']);
+    expect(page.accountNameStatus(CREDENTIAL)).toEqual({ kept: true, problem: null });
+    // Past every wait a failure would have: no second PATCH with the dead session.
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    await settle();
+    expect(api.patched).toEqual(['Branch']);
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ v: 1, name: 'Branch' });
+    // The next sign-in's identity, at its first occasion.
+    const next: AccountIdentityResult = { ...identity, session: { ...identity.session, accessToken: 'token-new' } };
+    await page.getAccountOverview({ identity: next });
+    await settle();
+    expect(api.patched).toEqual(['Branch', 'Branch']);
+    expect(api.tokens).toEqual(['Bearer token-abc', 'Bearer token-new']);
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  // C5: a store with no name door (404, 405) has not refused the name: not yet.
+  it.each([['404 not_found', () => json({ error: 'not_found' }, 404)], ['405', () => json({}, 405)]])(
+    'no name door (%s): kept, nothing said, no timer; the next occasion tries again', async (_name, reply) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const page = await load();
+      page.nameAtCreate(CREDENTIAL, 'Branch');
+      api.account = READY;
+      api.patch.push(reply());
+      await page.getAccountOverview({ identity });
+      await settle();
+      expect(page.accountNameStatus(CREDENTIAL)).toEqual({ kept: true, problem: null });
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ v: 1, name: 'Branch' });
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      await settle();
+      expect(api.patched).toEqual(['Branch']);
+      await page.getAccountOverview({ identity });
+      await settle();
+      expect(api.patched).toEqual(['Branch', 'Branch']);
+      expect(localStorage.getItem(KEY)).toBeNull();
+    });
+
+  it('invalid_name is still refused, and said', async () => {
+    const page = await load();
+    page.nameAtCreate(CREDENTIAL, 'Branch');
+    api.account = READY;
+    api.patch.push(json({ error: 'invalid_name' }, 400));
+    await page.getAccountOverview({ identity });
+    await settle();
+    expect(page.accountNameStatus(CREDENTIAL)).toEqual({ kept: true, problem: 'refused' });
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ v: 1, name: 'Branch', refused: true });
   });
 
   it('useDexterAccountNameStatus: the name typed, kept, and the problem once a try failed', async () => {

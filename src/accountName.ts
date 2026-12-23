@@ -88,10 +88,12 @@ export function rememberOverviewName(credentialId: string, overview: Pick<Accoun
  *   at its confirmation), at the end of either, and after each `getAccountOverview` with no owner name and an Account
  *   (accountOperations.ts, listenForAccountNameOccasions). `saveNameAfterOpeningStep` still works for an app that calls it.
  * - One send at a time per passkey: in this page, and across this browser's tabs by a 15-second lease in localStorage.
- * - Each try's outcome: stored (removed; the store's name is remembered); not yet (`wrong_step`: kept, nothing said);
- *   refused (`invalid_name` and the other refusals saveAccountName tells apart: kept, not tried again by itself, said);
- *   failed (the network, a 5xx, a session that ended: kept, tried again at the next occasion and after 10 s, 30 s, 2
- *   minutes, then every 5 minutes while the page is open, said). "Said" is useDexterAccountNameStatus's `problem`.
+ * - Each try's outcome: stored (removed; the store's name is remembered); not yet (kept, nothing said, no timer, the next
+ *   occasion tries: `wrong_step`; a store with no name door, `not_found`, `http_404`, `http_405`; and a session that
+ *   ended, `unauthorized`, `account_session_expired`, `account_session_required`, whose next sign-in's occasion sends it
+ *   with its own session); refused (`invalid_name`, `http_400`, `http_409`: kept, not tried again by itself, said);
+ *   failed (the network, a 5xx, anything else: kept, tried again at the next occasion and after 10 s, 30 s, 2 minutes,
+ *   then every 5 minutes while the page is open, said). "Said" is useDexterAccountNameStatus's `problem`.
  * - Sign-out leaves it: it is the person's own label for their Account, not a secret, and the store can still get it at
  *   the next sign-in on this device.
  */
@@ -172,8 +174,16 @@ function sendKept(identity: AccountIdentityResult, byItself = true): Promise<voi
     dropKept(id);
   }, (cause: unknown) => {
     const code = codeOf(cause);
-    if (code === 'wrong_step') return;
-    if (code === 'invalid_name' || code === 'http_400' || code === 'http_409' || code === 'not_found' || code === 'http_404' || code === 'http_405') {
+    // Not yet, kept and nothing said, no timer: the set-up has not begun (wrong_step); the store has no name door
+    // (not_found, http_404, http_405: not a refusal of the name); or this session ended (C5: a timer would only resend
+    // with the dead session; the next sign-in's occasion sends it, with its own).
+    if (code === 'wrong_step' || code === 'not_found' || code === 'http_404' || code === 'http_405' || sessionEnded(code)) {
+      failedNow.delete(id);
+      stopRetry(id);
+      changed();
+      return;
+    }
+    if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') {
       writeKept(id, { v: 1, name: kept.name, refused: true });
       failedNow.delete(id);
       stopRetry(id);

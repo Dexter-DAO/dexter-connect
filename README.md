@@ -505,6 +505,14 @@ or `null` to read nothing.
 - `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns `'stored'`, `'passkey-only'` (the API doesn't keep names), `'refused'` or `'failed'`.
 - `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
 
+Since 0.43.1 the name typed at Create reaches the Account by itself. Connect keeps it in this browser
+(`localStorage`, under the storage namespace) until Dexter holds it, and sends it on every road once the Account's
+set-up has begun: an Account opening, a Tab opening that sets the Account up, and any later overview with no owner name.
+A sign-out leaves it kept for the next sign-in. Nothing needs calling. To say when it has not arrived yet, read
+`useDexterAccountNameStatus()` (same arguments as `useDexterAccountName`): `{ name, kept, problem }`, where `kept` is
+true while the store does not hold the name and `problem` is `'refused'` (Dexter turned the name down; not tried again
+until a rename), `'failed'` (no answer or a server error; tried again by itself) or `null`. The words are yours.
+
 ### Sign in / Create: `DexterAccountEntry`
 
 ```tsx
@@ -519,7 +527,7 @@ Sign in and Create my Account sit side by side at the same size, and stack on a
 phone. Either way the device asks for a passkey.
 
 - Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
-- The name is saved on the Account with `setOwnerName` once the Account's opening has started; before that the API refuses it. Call `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep`: it sends the name once, after the first opening step is prepared.
+- The name is saved on the Account with `setOwnerName` once the Account's set-up has begun; before that the API refuses it. Since 0.43.1 connect sends it by itself (see The Account's name); `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep` still works and asks for the same send.
 - The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
 - `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
