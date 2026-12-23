@@ -511,7 +511,7 @@ or `null` to read nothing.
   - `'stored'`: Dexter keeps the name.
   - `'passkey-only'`: the API doesn't keep names (404, 405), so only the passkey carries it.
   - `'refused'`: Dexter turned the name itself down (`invalid_name`, a bare 400 or 409).
-  - `'not-yet'` (new in 0.43.1): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault, and a name kept from Create stays kept.
+  - `'not-yet'` (new in 0.43.1): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault: connect keeps this name, in place of any it kept before, and fills it in when Dexter takes it.
   - `'failed'`: no answer, or any other error.
 - The hooks' name, in order: the owner name Dexter holds, once connect has read one for this passkey; else the name typed at Create while it is kept, after a reload too, a refused one included; else the passkey's label. So a Rename field can open with the kept name.
 - `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).

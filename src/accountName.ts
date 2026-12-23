@@ -36,7 +36,8 @@ export function accountNameFrom(overview: Pick<AccountOverview, 'owner' | 'passk
  * (404/405), so only the passkey carries it. `refused`: the API turned the
  * name itself down (invalid_name, a bare 400 or 409). `not-yet` (0.43.1): the
  * Account's set-up has not begun, or Dexter has not let this passkey in yet
- * (wrong_step); not the name's fault, and a name kept from Create stays kept.
+ * (wrong_step); not the name's fault, and connect keeps this name, in place of
+ * any it kept before, and fills it in when Dexter takes it (C10).
  * `failed`: no answer, or any other error.
  */
 export type AccountNameSave = 'stored' | 'passkey-only' | 'refused' | 'not-yet' | 'failed';
@@ -55,8 +56,8 @@ export async function saveAccountName(identity: AccountIdentityResult, name: str
     return 'stored';
   } catch (cause) {
     const code = codeOf(cause);
-    if (code === 'not_found' || code === 'http_404' || code === 'http_405') return 'passkey-only';
-    if (code === 'wrong_step') return 'not-yet';
+    if (code === 'not_found' || code === 'http_404' || code === 'http_405') { keepNewest(identity.credential.credentialId, name, false); return 'passkey-only'; }
+    if (code === 'wrong_step') { keepNewest(identity.credential.credentialId, name, true); return 'not-yet'; }
     if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') return 'refused';
     return 'failed';
   }
@@ -181,6 +182,22 @@ function writeKept(credentialId: string, kept: Kept) {
     // A browser that reads but will not write (a full quota): an older stored copy must not stand in for this one.
     try { localStorage.removeItem(keptKey(credentialId)); } catch { /* No storage at all. */ }
   }
+}
+/**
+ * C10: a Rename the store could not take yet is the person's latest word, so it takes the place of the name kept from
+ * Create: otherwise the store would later be given the older one. `notYet` (the store said wrong_step): kept even when
+ * nothing was, and said as waiting at once. Otherwise (a store that keeps no names) only a name already kept is
+ * replaced. The entry keeps its first time, and starts clean of the old name's refusal or fault.
+ */
+function keepNewest(credentialId: string, name: string, notYet: boolean) {
+  const typed = usable(name), before = readKept(credentialId);
+  if (!typed || typed === DEFAULT_ACCOUNT_NAME || (!before && !notYet)) return;
+  writeKept(credentialId, { v: 1, name: typed, at: before?.at ?? Date.now() });
+  failedNow.delete(credentialId);
+  notUnder.delete(credentialId);
+  stopRetry(credentialId);
+  if (notYet) waitingNow.add(credentialId);
+  changed();
 }
 function changed() { version++; for (const listener of listeners) listener(); }
 function stopRetry(credentialId: string) {

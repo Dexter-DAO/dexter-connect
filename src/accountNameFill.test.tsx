@@ -730,7 +730,7 @@ describe('C9: after a reload connect still says which name is waiting', () => {
     await seen.view.unmount();
   });
 
-  it('saveAccountName answers not-yet for wrong_step, and the kept entry stays; invalid_name is still refused', async () => {
+  it('saveAccountName answers not-yet for wrong_step, and a name stays kept, now the newest (C10); invalid_name is still refused', async () => {
     const page = await load();
     const alice = signInOf(A, 'token-alice');
     page.signIn(alice);
@@ -738,9 +738,68 @@ describe('C9: after a reload connect still says which name is waiting', () => {
     // No Account yet: the store answers the plain PATCH with wrong_step.
     vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
     expect(await page.saveAccountName(alice, 'Alice M')).toBe('not-yet');
-    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    expect(kept(A)).toMatchObject({ name: 'Alice M' });
     vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'invalid_name' }, 400));
-    expect(await page.saveAccountName(alice, 'Alice M')).toBe('refused');
+    expect(await page.saveAccountName(alice, 'Alice N')).toBe('refused');
+    expect(kept(A)).toMatchObject({ name: 'Alice M' });
+  });
+});
+
+// C10: a Rename the store cannot take yet is the person's latest word: it replaces the name kept from Create, or the
+// store would later be given the older one.
+describe('C10: the newest name is the one kept', () => {
+  it('a Rename answered not-yet, then the store lets the passkey in: the newest name is filled, never the older one', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
+    expect(await page.saveAccountName(alice, 'Alice M')).toBe('not-yet');
+    // Said at once: the person has just been told it is not there yet.
+    expect(page.accountNameStatus(A)).toMatchObject({ kept: true, problem: 'waiting' });
+    expect(fills()).toEqual([]);
+    store.people[A].account = READY;
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(fills().map(fill => fill.body?.ownerName)).toEqual(['Alice M']);
+    expect(store.people[A].owner?.name).toBe('Alice M');
+    expect(kept(A)).toBeNull();
+  });
+
+  it('with nothing kept, a Rename answered not-yet is kept too; the default is not', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
+    expect(await page.saveAccountName(alice, 'Dexter Account')).toBe('not-yet');
+    expect(kept(A)).toBeNull();
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
+    expect(await page.saveAccountName(alice, 'Alice')).toBe('not-yet');
     expect(kept(A)).toMatchObject({ name: 'Alice' });
+  });
+
+  it('a refused name kept from Create, renamed while not yet: the new name is kept and is no longer refused', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    localStorage.setItem(keyOf(A), JSON.stringify({ v: 1, name: 'Bad', at: Date.now() - 1000, refused: true }));
+    expect(page.accountNameStatus(A).problem).toBe('refused');
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
+    await page.saveAccountName(alice, 'Alice');
+    expect(page.accountNameStatus(A).problem).toBe('waiting');
+    expect(JSON.parse(localStorage.getItem(keyOf(A))!)).not.toHaveProperty('refused');
+  });
+
+  it('a store that keeps no names (404): a kept name is replaced by the newer one; nothing kept stays nothing kept', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'not_found' }, 404));
+    expect(await page.saveAccountName(alice, 'Alice')).toBe('passkey-only');
+    expect(kept(A)).toBeNull();
+    page.nameAtCreate(A, 'Alice');
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'not_found' }, 404));
+    expect(await page.saveAccountName(alice, 'Alice M')).toBe('passkey-only');
+    expect(kept(A)).toMatchObject({ name: 'Alice M' });
   });
 });
