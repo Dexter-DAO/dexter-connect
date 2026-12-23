@@ -5,7 +5,7 @@ import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type
 import {
   sessionForgottenHook, sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored, type DexterSessionForgotten,
 } from './storageNamespace';
-import { listenForOtherPasskey } from './otherPasskey';
+import { listenForOtherPasskey, samePasskey } from './otherPasskey';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -391,6 +391,8 @@ async function signOut() {
   } else if (identity) {
     await signOutAccountIdentity({ identity }).catch(() => undefined);
   }
+  // C18: Dexter said the browser is now another person's, and the tab followed: that sign-in is not ended here.
+  if (identity && state.identity && !samePasskey(state.identity.credential.credentialId, identity.credential.credentialId)) return;
   clear();
 }
 

@@ -6,6 +6,21 @@
  */
 import { base64urlToBytes, bytesToBase64url } from './base64';
 
+/**
+ * The response header by which Dexter names the session's own passkey on its answers, whatever their status (C16). A
+ * browser reads it only when the API exposes it; absent is an older API, not a mismatch.
+ */
+export const SESSION_PASSKEY_HEADER = 'x-dexter-session-passkey';
+/**
+ * C18: the request header every write of connect's carries, naming the passkey the write is made for. A store that knows
+ * it compares it with the session's passkey before it does anything, and answers another one `409 not_this_passkey`,
+ * nothing done, still naming the session's passkey in SESSION_PASSKEY_HEADER. Not on reads: their answers are compared,
+ * and a header of our own there would put a browser's permission request before every read. A PAGE MUST NOT BELIEVE
+ * ITSELF PROTECTED ON AN OLDER STORE: it lets the header through and does not look at it, and an answer without
+ * SESSION_PASSKEY_HEADER says the store is one; a plain write's dropped answer there stays "not known".
+ */
+export const FOR_PASSKEY_HEADER = 'x-dexter-for-passkey';
+
 type Asker = (credentialId: string) => Promise<boolean>;
 let asker: Asker | null = null;
 
@@ -25,6 +40,27 @@ function byBytes(value: string): string | null {
 export function namesAnotherPasskey(said: string, held: string): boolean {
   const mine = byBytes(held);
   return mine !== null && said.split(',').map(byBytes).some(id => id !== null && id !== mine);
+}
+
+/**
+ * C18: the write's header naming `credentialId`, in the browser's own form (base64url without padding, as WebAuthn
+ * writes it), once. A held id in another form (padded, the other alphabet) is sent as its bytes in that form. One that
+ * is no id at all, or longer than the store takes (1400), is not sent: the store would refuse the write as
+ * `invalid_credential_id`, and connect's own answer check still guards what is shown.
+ */
+export function forPasskeyHeader(credentialId: string): Record<string, string> {
+  const canonical = byBytes(credentialId);
+  return canonical !== null && canonical.length >= 1 && canonical.length <= 1400 ? { [FOR_PASSKEY_HEADER]: canonical } : {};
+}
+
+/**
+ * Whether two passkey ids held by the page are the same passkey: the same text, or the same bytes in another base64
+ * form. (Unlike the store's word on an answer, two ids the page holds that are no base64 are compared as text.)
+ */
+export function samePasskey(a: string, b: string): boolean {
+  if (a === b) return true;
+  const left = byBytes(a);
+  return left !== null && left === byBytes(b);
 }
 
 /** C17: whether `said` names `held` itself: at least one id in it, and none another's. */

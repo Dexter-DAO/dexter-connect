@@ -102,8 +102,8 @@ describe('no prf anywhere: requests unchanged', () => {
     expect(recorded()).toMatchInlineSnapshot(`
       "webauthn {"optionsJSON":{"challenge":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","rpId":"dexter.cash","allowCredentials":[{"type":"public-key","id":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"}],"userVerification":"required","timeout":120000}}
       GET https://api.dexter.cash/api/account/v1/me {"Accept":"application/json","Authorization":"Bearer signed-identity-session"} 
-      POST https://api.dexter.cash/api/account/v1/setup/prepare {"Accept":"application/json","Authorization":"Bearer signed-identity-session","Content-Type":"application/json"} {}
-      POST https://api.dexter.cash/api/account/v1/setup/complete {"Accept":"application/json","Authorization":"Bearer signed-identity-session","Content-Type":"application/json"} {"operationId":"op_create-account","assertion":{"credentialId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM","authenticatorData":"Yg","clientDataJSON":"YQ","signature":"Yw","userHandle":"AQEBAQEBAQEBAQEBAQEBAQ"}}
+      POST https://api.dexter.cash/api/account/v1/setup/prepare {"Accept":"application/json","Authorization":"Bearer signed-identity-session","Content-Type":"application/json","x-dexter-for-passkey":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"} {}
+      POST https://api.dexter.cash/api/account/v1/setup/complete {"Accept":"application/json","Authorization":"Bearer signed-identity-session","Content-Type":"application/json","x-dexter-for-passkey":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"} {"operationId":"op_create-account","assertion":{"credentialId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM","authenticatorData":"Yg","clientDataJSON":"YQ","signature":"Yw","userHandle":"AQEBAQEBAQEBAQEBAQEBAQ"}}
       GET https://api.dexter.cash/api/account/v1/me {"Accept":"application/json","Authorization":"Bearer signed-identity-session"} "
     `);
   });

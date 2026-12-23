@@ -235,8 +235,9 @@ describe('5. a token answer', () => {
       expect(init.credentials).toBe('omit');
       expect(headers(init).Authorization).toBe('Bearer signed-identity-session');
     }
-    // The sign-out DELETE sends only what it sends today.
-    expect(headers(sent[3].init)).toEqual({ Accept: 'application/json', Authorization: 'Bearer signed-identity-session' });
+    // The sign-out DELETE sends what it sent before, and since 0.45.0 the passkey it is for (C18).
+    expect(headers(sent[3].init)).toEqual({ Accept: 'application/json', Authorization: 'Bearer signed-identity-session',
+      'x-dexter-for-passkey': signedIn.credential.credentialId });
   });
 
   it('with the setting on has its token dropped: a cookie session, and every call after it goes with the cookie', async () => {

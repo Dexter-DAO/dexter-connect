@@ -21,7 +21,9 @@ import {
   type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
   type OpenTabTermsJson,
 } from './accountTabOpen';
-import { namesAnotherPasskey, namesThisPasskey, stillThisPasskey } from './otherPasskey';
+import {
+  forPasskeyHeader, namesAnotherPasskey, namesThisPasskey, SESSION_PASSKEY_HEADER, stillThisPasskey,
+} from './otherPasskey';
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
@@ -477,12 +479,17 @@ function cancelled(signal?: AbortSignal): void {
 }
 
 /**
- * The response header by which Dexter names the session's own passkey on every answer of the Account API, whatever its
- * status (C16). A browser reads it only when the API exposes it; absent is an older API, not a mismatch.
+ * An answer given to another passkey's session: nothing of it is used. `refused`: it is the store's own
+ * `409 not_this_passkey` to a write that named this passkey (C18), so nothing was done.
  */
-const SESSION_PASSKEY_HEADER = 'x-dexter-session-passkey';
-/** An answer given to another passkey's session: nothing of it is used. */
-class OtherPasskey extends Error {}
+class OtherPasskey extends Error {
+  constructor(readonly refused = false) { super('not_this_passkey'); }
+}
+/**
+ * C18: the `not_this_passkey` errors that are the store's own refusal of a write made for this passkey: nothing was done.
+ * A flow's `complete` refused so is a definite failure, never unsettled. Kept beside the error, which carries no details.
+ */
+const refusedByStore = new WeakSet<object>();
 
 /**
  * THE ONE FUNCTION every read and every write of the Account API goes through. With the session cookie the browser may
@@ -494,6 +501,8 @@ class OtherPasskey extends Error {}
  *
  * `plainWrite`: the request changes something by itself, outside a flow whose record says what became of it (C17). When
  * its answer is dropped nobody here knows whether it went through, so the error carries `details: { written: 'unknown' }`.
+ * C18: every write names the passkey it is made for (FOR_PASSKEY_HEADER). When the answer is the store's own
+ * `409 not_this_passkey` from another passkey's session, nothing was done: the error carries no details.
  */
 async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
   body: unknown, uncertain: boolean, signal?: AbortSignal, plainWrite = false): Promise<unknown> {
@@ -504,7 +513,10 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
       const still = await stillThisPasskey(identity.credential.credentialId);
       cancelled(signal);
       if (method !== 'GET' || again || !still) {
-        throw new ConnectError('not_this_passkey', undefined, plainWrite ? Object.freeze({ written: 'unknown' }) : undefined);
+        const error = new ConnectError('not_this_passkey', undefined,
+          plainWrite && !cause.refused ? Object.freeze({ written: 'unknown' }) : undefined);
+        if (cause.refused) refusedByStore.add(error);
+        throw error;
       }
     }
   }
@@ -519,12 +531,16 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
     response = await fetch(`${DEXTER_API_BASE}${ACCOUNT_API_PATH}${path}`, {
       method,
       // A cookie session: no header, and every call that is not a GET says it is JSON, the body-less ones too.
-      headers: token === null
-        ? { Accept: 'application/json', ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }
-        : {
-          Accept: 'application/json', Authorization: `Bearer ${token}`,
-          ...(sendsBody ? { 'Content-Type': 'application/json' } : {}),
-        },
+      headers: {
+        ...(token === null
+          ? { Accept: 'application/json', ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }
+          : {
+            Accept: 'application/json', Authorization: `Bearer ${token}`,
+            ...(sendsBody ? { 'Content-Type': 'application/json' } : {}),
+          }),
+        // C18: a write says whom it is for, by cookie and by token alike.
+        ...(method === 'GET' ? {} : forPasskeyHeader(identity.credential.credentialId)),
+      },
       ...(sendsBody ? { body: JSON.stringify(body) } : {}),
       credentials: token === null ? 'include' : 'omit', cache: 'no-store', redirect: 'error', signal,
     });
@@ -535,7 +551,10 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
   }
   // Before anything of the answer is used, whatever its status.
   const named = response.headers.get(SESSION_PASSKEY_HEADER);
-  if (named && namesAnotherPasskey(named, identity.credential.credentialId)) throw new OtherPasskey();
+  if (named && namesAnotherPasskey(named, identity.credential.credentialId)) {
+    // The one thing read of an answer given to another passkey: whether it is the store's own refusal (C18).
+    throw new OtherPasskey(response.status === 409 && await isStoreRefusal(response));
+  }
   if (response.status === 204) return null;
   let parsed: unknown;
   try { parsed = await response.json(); }
@@ -556,6 +575,14 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
   const passkey = method === 'GET' && path === '/me' && record(parsed) ? parsed.passkey : null;
   if (record(passkey) && text(passkey.credentialId, 1400) && namesAnotherPasskey(passkey.credentialId, identity.credential.credentialId)) throw new OtherPasskey();
   return parsed;
+}
+
+/** C18: whether an answer is the store's own `{ "error": "not_this_passkey" }`. Read only for that; never throws. */
+async function isStoreRefusal(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.json();
+    return record(body) && body.error === 'not_this_passkey';
+  } catch { return false; }
 }
 
 /** C13: the HTTP status of a refusal `call()` threw, for the fill's reader only; the error itself is unchanged. */
@@ -1009,6 +1036,8 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
         try {
           landedStep = await landed(config, flow, signing.step, signing.operationId, await complete(config, route, signing.body));
         } catch (cause) {
+          // C18: the store refused it for another passkey's session before doing anything: nothing was sent.
+          if (refusedByStore.has(cause as object)) throw cause;
           landedStep = await settle(config, flow, signing.step, signing.operationId, cause);
         }
         if (landedStep.signature) signatures.push(landedStep.signature);
@@ -1058,6 +1087,9 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
           },
         }), watch?.holds);
       } catch (cause) {
+        // C18: the store's own refusal for another passkey's session, before it did anything: nothing was sent, so this
+        // is a definite failure. Asking the operation's record would be refused the same way and read as unsettled.
+        if (refusedByStore.has(cause as object)) throw cause;
         result = await settle(config, flow, prepared.step, prepared.operationId, cause, watch?.holds);
       }
       if (result.signature) signatures.push(result.signature);

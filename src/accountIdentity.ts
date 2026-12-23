@@ -13,6 +13,7 @@ import {
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
 import { sessionTransport, warnSessionTokenIgnored } from './storageNamespace';
+import { forPasskeyHeader, namesAnotherPasskey, SESSION_PASSKEY_HEADER, stillThisPasskey } from './otherPasskey';
 import { DEXTER_RP_ID, resolveDexterApiBase, resolveDexterConnectHost } from './trust';
 import { ConnectError, type CeremonyPhase } from './types';
 
@@ -486,17 +487,33 @@ export async function signOutAccountIdentity(config: {
     throw new ConnectError('account_session_required');
   }
   const everywhere = config.everywhere === true;
+  const forPasskey = config.identity.credential?.credentialId;
   let response: Response;
   try {
     response = await fetch(`${apiBase}${ACCOUNT_IDENTITY_API_PATH}/session${everywhere ? '?scope=all' : ''}`, {
       method: 'DELETE',
-      headers: cookie ? { Accept: 'application/json', 'Content-Type': 'application/json' }
-        : { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      headers: {
+        ...(cookie ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+          : { Accept: 'application/json', Authorization: `Bearer ${token}` }),
+        // C18: the sign-out says whose session it is for, so a store that knows ends nobody else's.
+        ...(typeof forPasskey === 'string' ? forPasskeyHeader(forPasskey) : {}),
+      },
       credentials: cookie ? 'include' : 'omit', cache: 'no-store', redirect: 'error', signal: config.signal,
     });
   } catch {
     if (config.signal?.aborted) throw new ConnectError('user_cancelled');
     throw new ConnectError('account_identity_unavailable');
+  }
+  // C18: answered for another passkey's session: the browser is now signed in as someone else.
+  const named = response.headers?.get(SESSION_PASSKEY_HEADER) ?? null;
+  if (named && typeof forPasskey === 'string' && namesAnotherPasskey(named, forPasskey)) {
+    const refused = response.status === 409 && await readErrorCode(response) === 'not_this_passkey';
+    // Ask whose session it is, so the tab follows; wait for it, so what the page is told after is true.
+    const still = await stillThisPasskey(forPasskey);
+    // The store's own refusal: nothing was done, and this person has no session left here, so a plain sign-out is DONE
+    // for them. Sign out everywhere could not be done for them. Still this person's after the asking: not done.
+    if (refused && !everywhere && !still) return;
+    throw new ConnectError('not_this_passkey', undefined, refused ? undefined : Object.freeze({ written: 'unknown' }));
   }
   if (response.status === 204) return;
   if (response.status === 401 && !everywhere) return;
