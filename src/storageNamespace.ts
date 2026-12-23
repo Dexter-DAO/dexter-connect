@@ -45,6 +45,24 @@ export interface DexterConnectSettings {
    * store or calls Dexter.
    */
   readonly sessionTransport?: DexterSessionTransport;
+  /**
+   * Called, synchronously, every time connect's session store forgets a sign-in, BEFORE anything is changed: with the
+   * passkey id being forgotten, or `null` when connect never knew whose it was. The endings that reach it, all through
+   * the store's one `forget()` or `keep()`:
+   * - a 401 at load: the stored token's restore (token mode, `null`), or the cookie ask (cookie mode, `null`: the cookie
+   *   is the browser's, so no tab of it is signed in);
+   * - a later 401 for a cookie session, when the page becomes visible or another tab pings;
+   * - the session's expiry (its timer, or a sign-in handed over already expired);
+   * - `clear()`, `signOut()` and `signOutEverywhere()` of `useDexterAccountSession`, the account control's own sign-out
+   *   and its forgetting of a session the Account API no longer accepts, and connect's own clears (accountName.ts);
+   * - a sign-in that replaces another passkey's (`keep()`, with the replaced passkey's id).
+   * Not called when nothing ended: a token-mode tab with no sign-in and no stored token has nothing to forget, whoever
+   * calls (its start, an app's `clear()`, an expired sign-in handed to `accept`), and the same session confirmed again
+   * changes nothing. It runs after a sign-out's request to Dexter, never before it: an app that
+   * must act before that request uses its own step, or the account control's `onBeforeSignOut`. A hook that throws
+   * never stops the ending; one that itself clears the session is not called again from inside itself.
+   */
+  readonly onSessionForgotten?: (credentialId: string | null) => void;
 }
 
 const NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -56,6 +74,7 @@ let transport: DexterSessionTransport = 'token';
 let transportRead = false;
 /** Above 0 while the hosted ceremony runs: its result goes to another origin, so it always asks for a token. */
 let tokenOnly = 0;
+let sessionForgotten: ((credentialId: string | null) => void) | null = null;
 
 /**
  * Configure connect for this page. Call it once, before any connect surface reads or writes a store or calls Dexter;
@@ -67,8 +86,13 @@ let tokenOnly = 0;
  */
 export function configureDexterConnect(settings: DexterConnectSettings): void {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
-      Object.keys(settings).some(key => key !== 'storageNamespace' && key !== 'sessionTransport')) {
-    throw new ConnectError('invalid_connect_settings', 'configureDexterConnect takes { storageNamespace?, sessionTransport? }');
+      Object.keys(settings).some(key => key !== 'storageNamespace' && key !== 'sessionTransport' && key !== 'onSessionForgotten')) {
+    throw new ConnectError('invalid_connect_settings',
+      'configureDexterConnect takes { storageNamespace?, sessionTransport?, onSessionForgotten? }');
+  }
+  const hook = settings.onSessionForgotten;
+  if (hook !== undefined && typeof hook !== 'function') {
+    throw new ConnectError('invalid_connect_settings', 'onSessionForgotten must be a function');
   }
   const next = settings.storageNamespace;
   if (next !== undefined && (typeof next !== 'string' || !NAMESPACE.test(next))) {
@@ -90,6 +114,12 @@ export function configureDexterConnect(settings: DexterConnectSettings): void {
   }
   namespace = value;
   transport = transportValue;
+  sessionForgotten = hook ?? null;
+}
+
+/** @internal The app's `onSessionForgotten`, or null (accountSession.ts calls it). */
+export function sessionForgottenHook(): ((credentialId: string | null) => void) | null {
+  return sessionForgotten;
 }
 
 /**
@@ -141,4 +171,5 @@ export function resetConnectSettingsForTests(): void {
   transport = 'token';
   transportRead = false;
   tokenOnly = 0;
+  sessionForgotten = null;
 }

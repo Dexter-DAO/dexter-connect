@@ -123,6 +123,73 @@ describe('C7: onBeforeSignOut runs first on every ending the control starts', ()
     expect(session.signOut).not.toHaveBeenCalled();
   });
 
+  // C8: a sign-out cannot be held, and after the wait only the session that ended is forgotten.
+  it('a hook that never settles: the sign-out goes on after 3 seconds', async () => {
+    const onBeforeSignOut = vi.fn(() => new Promise<void>(() => undefined));
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut, onSignOut });
+    await click(button('Sign out'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2_500)); });
+    expect(session.signOut).not.toHaveBeenCalled();
+    expect(isSignedIn()).toBe(true);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+    await flush();
+    expect(session.signOut).toHaveBeenCalledWith({ identity });
+    expect(isSignedIn()).toBe(false);
+    expect(onSignOut).toHaveBeenCalledOnce();
+  }, 10_000);
+
+  it('Sign out: the same passkey\'s session renewed during the wait is still signed out, and onSignOut runs', async () => {
+    let finish: () => void = () => undefined;
+    const onBeforeSignOut = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut, onSignOut });
+    await click(button('Sign out'));
+    await flush();
+    // The store renews the same person's session (another token) while the hook runs.
+    await act(async () => store.accept({ ...identity, session: { ...identity.session, accessToken: 'token-renewed' } }));
+    await act(async () => { finish(); });
+    await flush(); await flush();
+    expect(session.signOut).toHaveBeenCalledWith({ identity });
+    expect(isSignedIn()).toBe(false);
+    expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
+  it('Sign out: another passkey\'s sign-in that arrives during the wait stays, and onSignOut is not called', async () => {
+    let finish: () => void = () => undefined;
+    const onBeforeSignOut = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut, onSignOut });
+    await click(button('Sign out'));
+    await flush();
+    const other = { ...identity, session: { ...identity.session, accessToken: 'token-other' },
+      credential: { ...identity.credential, credentialId: 'b3RoZXItcGFzc2tleQ' } };
+    await act(async () => store.accept(other));
+    await act(async () => { finish(); });
+    await flush(); await flush();
+    expect(currentAccountSession()?.credential.credentialId).toBe('b3RoZXItcGFzc2tleQ');
+    expect(onSignOut).not.toHaveBeenCalled();
+  });
+
+  it('a session the API stopped accepting, renewed (same passkey, another token) during the wait: the live one stays, onSignOut is not called', async () => {
+    let finish: () => void = () => undefined;
+    const onBeforeSignOut = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut, onSignOut });
+    portfolio.error = 'unauthorized';
+    await view!.rerender(<><Page/><DexterAccountControl onBeforeSignOut={onBeforeSignOut} onSignOut={onSignOut}/></>);
+    await flush();
+    expect(onBeforeSignOut).toHaveBeenCalledOnce();
+    // Someone signs in again during the wait.
+    portfolio.error = null;
+    const next = { ...identity, session: { ...identity.session, accessToken: 'token-next' } };
+    await act(async () => store.accept(next));
+    await act(async () => { finish(); });
+    await flush(); await flush();
+    expect(currentAccountSession()?.session).toMatchObject({ accessToken: 'token-next' });
+    expect(onSignOut).not.toHaveBeenCalled();
+  });
+
   it('without the hook, onSignOut is exactly as before: after the request, once, with the session forgotten', async () => {
     const onSignOut = vi.fn();
     await signedIn({ onSignOut });

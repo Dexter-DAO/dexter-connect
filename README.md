@@ -485,6 +485,7 @@ One sign-in per browser tab (per browser, with the session cookie), shared by ev
 - `accept(identity)` keeps a sign-in from Sign in or Create. A request's refusal proof is never kept. The sign-in ends by itself when its session expires.
 - `signOut()` ends the session on Dexter's servers, then forgets it here, even when the servers can't be reached. `signOutEverywhere()` ends every session of the passkey; when that fails it throws and this device stays signed in so the person can try again. `clear()` forgets the sign-in here without asking Dexter.
 - A cookie session is the exception for `signOut()`: only Dexter can clear the cookie, so when Dexter can't be reached it throws and the tab stays signed in. `clear()` on a cookie session forgets it in this page only, until the page next asks Dexter (the next load, a sign-in or sign-out in another tab, or becoming visible). `signOut()` is what ends it.
+- `configureDexterConnect({ onSessionForgotten })` hears of every sign-in this store forgets, before anything changes: a 401 at load or later, the session's expiry, `clear()`, `signOut()`, `signOutEverywhere()`, connect's own clears, and a sign-in replacing another passkey's. It gets the passkey id, or `null` when connect never knew whose session it was; it is not called for a tab that never had a session, and it runs after a sign-out's request to Dexter, so work that must come before that request goes in your own step or the account control's `onBeforeSignOut`.
 
 The sign-in identifies the person to the website. Work and payments run their own authority checks.
 
@@ -522,7 +523,7 @@ To say when it has not arrived yet, read `useDexterAccountNameStatus()` (same ar
 
 - `kept` is true while connect keeps the name, until this browser hears that Dexter holds one. `keptIn` is `'browser'`, `'page'` (storage refused: gone when the page closes) or `null`.
 - `problem` is `null` while the name is kept and simply early: the set-up has not begun yet, or the session ended and the same passkey has not signed in again.
-- `'waiting'`: it has not arrived and it is no longer early. An opening this page ran has ended and Dexter still says not yet, Dexter's API does not take the fill yet, or the name was kept more than ten minutes ago.
+- `'waiting'`: it has not arrived and it is no longer early. An opening this page ran for this passkey has ended and Dexter still says not yet, Dexter's API does not take the fill yet, or the name was kept more than ten minutes ago. This is not a failure: word it as "not there yet". Dexter may not let a passkey in for hours or days, and connect keeps the name and sends it again at every sign-in and set-up step until it is filled.
 - `'refused'`: Dexter turned the name down. Connect never sends that name again by itself; a rename stores the new name and clears it.
 - `'failed'`: no answer, a server error, any other refusal, or a success that did not show Dexter filled the name. After no answer or a server error connect tries again by itself (10 s, 30 s, 2 minutes, then every 5 while the page is open); after a success without proof it does not.
 

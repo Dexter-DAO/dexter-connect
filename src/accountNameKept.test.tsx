@@ -46,7 +46,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const method = init.method ?? 'GET', path = url.split('/v1')[1];
     api.calls.push(`${method} ${path}`);
-    if (method === 'POST' && path === '/me/owner-name/fill') {
+    if (method === 'POST' && path === '/me/owner-name-fill') {
       const body = JSON.parse(String(init.body)) as { ownerName: string; forCredentialId: string };
       api.filled.push(body.ownerName);
       api.tokens.push((init.headers as Record<string, string>).Authorization ?? '');

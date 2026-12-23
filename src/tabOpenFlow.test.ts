@@ -481,7 +481,7 @@ describe('C4: the typed name after a Tab opening that does its own set-up', () =
     const standIn = fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'PATCH') throw new Error('connect sent PATCH /me by itself');
-      if (init.method === 'POST' && path(url) === '/me/owner-name/fill') {
+      if (init.method === 'POST' && path(url) === '/me/owner-name-fill') {
         patched.push({ name: JSON.parse(String(init.body)).ownerName, after: calls.map(entry => `${entry.method} ${path(entry.url)}`) });
         return json({ filled: true, owner: { name: 'Branch', kind: 'person' } });
       }

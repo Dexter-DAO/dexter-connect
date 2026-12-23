@@ -86,11 +86,15 @@ export function rememberOverviewName(credentialId: string, overview: Pick<Accoun
  * - Where: this browser's localStorage, one entry per passkey, `dexter.account.typed-name.v1:<credentialId>` under
  *   connect's storage namespace rule (storageName: `dexter-ns:<namespace>:…` when one is set), as `{ v: 1, name, at }`
  *   (`at`: when Create kept it, ms since 1970), with `refused: true` once the store turned the name down and
- *   `unproven: true` once a success came back without proof of a fill. A build under another namespace never reads it.
+ *   `unproven: true` once a try ended in a fault a repeat would not mend (a success without proof of a fill, or the
+ *   store's `invalid_credential_id`, connect's own fault; C8 uses the one mark for both). A build under another
+ *   namespace never reads it.
  *   When the browser refuses storage it is kept in this page's memory instead, and the status says so (`keptIn: 'page'`).
  * - The default "Dexter Account", the suggestion left as it was, is not a name: it is not kept and not sent.
  * - Removed when the store answered that it filled the name, that a name is already set (`owner_name_already_set`), an
- *   overview read under this passkey's own session carries an owner name, or a Rename stored another.
+ *   overview read with this passkey's own Bearer token carries an owner name, or a Rename stored another. An overview
+ *   read by cookie never removes it (C8): it answers for whoever the browser's cookie is, which this tab may not know
+ *   yet, so connect asks the store with a fill instead, and the store says which.
  * - Sent by connect itself, never by the app: after each step of `openAccount` and of `openTab` once it is prepared (and
  *   at its confirmation), at the end of either, and after each `getAccountOverview` with no owner name and an Account
  *   (accountOperations.ts, listenForAccountNameOccasions). `saveNameAfterOpeningStep` still works for an app that calls
@@ -103,13 +107,16 @@ export function rememberOverviewName(credentialId: string, overview: Pick<Accoun
  * - One send at a time per passkey: in this page, and across this browser's tabs by a 15-second lease in localStorage.
  * - Each answer (OwnerNameFillAnswer): filled (removed; the store's name is remembered unless a Rename in this page came
  *   after the send left); already set (removed, nothing said); not this passkey (kept, nothing said, no timer, nothing
- *   more sent for it under that session); not yet, `wrong_step` (kept, no timer, the next occasion tries); no route, 404
- *   or 405 (kept, no timer, said as `waiting`); session ended (kept, no timer, the same passkey's next sign-in sends it);
- *   refused (`invalid_name`, `http_400`, `http_409`: kept, not tried again by itself, said); unproven (kept, not tried
- *   again by itself, said as `failed`); failed (the network, a 5xx, anything else: kept, tried again at the next
- *   occasion and after 10 s, 30 s, 2 minutes, then every 5 minutes while the page is open, said).
- * - `waiting` is also said once an opening this page ran has ended and the store still answers not yet, and once the
- *   entry is older than WAIT_MS with nothing else to say: a name that has not arrived is never silent for good.
+ *   more sent for it under that session); not yet, `wrong_step` (the set-up has not begun, or the store has not let this
+ *   passkey in yet, which can last days: kept, no timer, sent again at the next sign-in and after each set-up step,
+ *   never given up, never a failure); no route, 404 or 405 (kept, no timer, said as `waiting`); session ended (kept, no
+ *   timer, the same passkey's next sign-in sends it); refused (`invalid_name`, `http_400`, `http_409`: kept, not tried
+ *   again by itself, said); unproven or `invalid_credential_id` (kept, not tried again by itself, said as `failed`);
+ *   failed (the network, a 5xx, anything else: kept, tried again at the next occasion and after 10 s, 30 s, 2 minutes,
+ *   then every 5 minutes while the page is open, said).
+ * - `waiting` is also said once an opening this page ran FOR THIS PASSKEY has ended and the store still answers not
+ *   yet, and once the entry is older than WAIT_MS with nothing else to say: a name that has not arrived is never silent
+ *   for good. `waiting` is NOT a failure: it means "not there yet", and connect keeps trying at every occasion.
  * - Sign-out leaves it: it is the person's own label for their Account, not a secret, and the store can still get it at
  *   the same passkey's next sign-in on this browser.
  */
@@ -143,8 +150,8 @@ const pageKept = new Map<string, Kept>();
 const notUnder = new Map<string, string>();
 /** Renames this page stored, per passkey. */
 const renames = new Map<string, number>();
-/** An opening this page ran has ended. */
-let openingEnded = false;
+/** The passkeys for which an opening this page ran has ended (C8: per passkey, not per page). */
+const openingsEnded = new Set<string>();
 const ageTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function parseKept(raw: string): Kept | null {
@@ -259,7 +266,7 @@ function sendKept(id: string, offered?: AccountIdentityResult): Promise<void> {
   if (!lease) return Promise.resolve();
   sending.add(id);
   const renamesBefore = renames.get(id) ?? 0;
-  const endedBefore = openingEnded;
+  const endedBefore = openingsEnded.has(id);
   return fillOwnerName({ identity: sender, name: kept.name, forCredentialId: id }).then(answer => {
     // A Rename stored meanwhile settled it already; nothing here may undo that.
     if (!readKept(id)) return;
@@ -274,13 +281,16 @@ function sendKept(id: string, offered?: AccountIdentityResult): Promise<void> {
         dropKept(id);
         return;
       case 'not-this-passkey':
+      case 'former-owner':
+        // Kept (the same passkey could own an Account again), nothing said, no timer, nothing more under this session.
         notUnder.set(id, mark);
         settle();
         return;
       case 'not-yet':
         settle();
-        // Not yet, after an opening this page ran has ended: said as waiting (N6). Before one, silent.
-        if (endedBefore || openingEnded) { waitingNow.add(id); changed(); }
+        // Not yet, after an opening this page ran for this passkey has ended: said as waiting, which is not a failure
+        // (N6). Before one, silent. Never a timer: the next sign-in and each set-up step send it again.
+        if (endedBefore || openingsEnded.has(id)) { waitingNow.add(id); changed(); }
         return;
       case 'no-route':
         // The store does not know the fill yet: kept, no timer, said as waiting; never a refusal of the name.
@@ -297,7 +307,9 @@ function sendKept(id: string, offered?: AccountIdentityResult): Promise<void> {
         settle();
         return;
       case 'unproven':
-        // A success that does not prove the store honoured the fill: a fault, said, never repeated by itself.
+      case 'bad-passkey-id':
+        // A success that does not prove the store honoured the fill, or the store's `invalid_credential_id` (connect's
+        // own fault, never a refusal of the name): said as failed, never repeated by itself. One mark for both.
         writeKept(id, { ...kept, unproven: true });
         stopRetry(id);
         failedNow.add(id);
@@ -321,14 +333,16 @@ function retryLater(id: string) {
 }
 
 // connect's own occasions (accountOperations.ts): an opening's prepared step, its end, and each overview read. The
-// identity only names the passkey; an overview counts for this passkey only when read under its own session.
+// identity only names the passkey. An overview with an owner name drops the entry only when it was read with this
+// passkey's own Bearer token; read by cookie it may be anyone's (C8), so the store is asked with a fill, and answers
+// `owner_name_already_set` (cleared) or `not_this_passkey` (kept).
 listenForAccountNameOccasions((identity, overview, ended) => {
   const id = identity.credential.credentialId;
-  if (ended) openingEnded = true;
+  if (ended) openingsEnded.add(id);
   if (overview) {
-    if (!readKept(id) || !senderFor(id, identity)) return;
-    if (overview.owner?.name) { dropKept(id); return; }
-    if (!overview.account) return;
+    if (!readKept(id)) return;
+    if (overview.owner?.name && isBearer(identity)) { dropKept(id); return; }
+    if (!overview.owner?.name && !overview.account) return;
   }
   void sendKept(id, identity);
 });
@@ -431,7 +445,7 @@ export function resetAccountNamesForTests() {
   pageKept.clear();
   notUnder.clear();
   renames.clear();
-  openingEnded = false;
+  openingsEnded.clear();
   try {
     for (const key of Object.keys(localStorage)) if (key.includes(KEPT_PREFIX)) localStorage.removeItem(key);
   } catch { /* No storage. */ }

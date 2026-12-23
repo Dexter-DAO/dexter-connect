@@ -1111,29 +1111,39 @@ export async function setOwnerName(config: Pick<AccountOperationConfig, 'identit
  * @internal C6: THE ONE PLACE for the route connect's OWN sends of a name typed at Create use (accountName.ts). It only
  * ever FILLS an empty owner name, and only when the session's own passkey is `forCredentialId`; the store changes
  * nothing otherwise and says which. A person's own rename stays `setOwnerName`'s plain `PATCH /me`. A store without this
- * route answers 404 and writes nothing, so the fill can never become a plain write by accident. `path` is a working
- * value until the API's owner names it; every name here is a one-line change.
+ * route answers 404 and writes nothing, so the fill can never become a plain write by accident. The store's contract:
+ * `200 { owner, filled: true }`; 409 `not_this_passkey`, `owner_name_already_set`, `wrong_step` (also for a signed-in
+ * passkey with no Account, or one the store has not let in yet); 400 `invalid_name`, `invalid_credential_id`. Every
+ * name here is a one-line change.
  */
 export const OWNER_NAME_FILL = Object.freeze({
-  path: '/me/owner-name/fill',
+  path: '/me/owner-name-fill',
   nameMember: 'ownerName',
   passkeyMember: 'forCredentialId',
   /** A name is already set: nothing changed. */
   alreadySet: 'owner_name_already_set',
   /** The session's own passkey is not `forCredentialId`: nothing changed. */
   notThisPasskey: 'not_this_passkey',
+  /** `forCredentialId` missing or not base64url: connect's own fault, never a refusal of the name. */
+  badPasskeyId: 'invalid_credential_id',
+  /** The session's passkey no longer owns its Account (403, as on every Account route; connect passes the code on). */
+  formerOwner: 'not_current_owner',
 });
 
 /**
  * @internal What one fill answered. `filled`: the store set the name (proof: `filled: true` beside an `owner` with a
- * name). `unproven`: a success without that proof, a fault. `already-set`, `not-this-passkey`: nothing changed.
- * `not-yet`: the set-up has not begun (`wrong_step`). `no-route`: the store does not know the fill (404, 405,
- * `not_found`). `refused`: the name itself was turned down. `session-ended`: this session no longer counts. `failed`:
- * anything else (the network, a 5xx, a malformed reply).
+ * name). `unproven`: a success without that proof, a fault. `bad-passkey-id`: the store says connect sent no usable
+ * passkey id (`invalid_credential_id`), connect's own fault. `already-set`, `not-this-passkey`: nothing changed.
+ * `former-owner`: the session's passkey no longer owns its Account (`not_current_owner`); nothing changed.
+ * `not-yet`: the set-up has not begun, or the store has not let this passkey in yet (`wrong_step`; it can last days and
+ * is never a failure). `no-route`: the store does not know the fill (404, 405, `not_found`). `refused`: the name itself
+ * was turned down. `session-ended`: this session no longer counts. `failed`: anything else (the network, a 5xx, a
+ * malformed reply).
  */
 export type OwnerNameFillAnswer =
   | { readonly kind: 'filled'; readonly owner: AccountOwner }
-  | { readonly kind: 'unproven' | 'already-set' | 'not-this-passkey' | 'not-yet' | 'no-route' | 'refused' | 'session-ended' | 'failed' };
+  | { readonly kind: 'unproven' | 'bad-passkey-id' | 'already-set' | 'not-this-passkey' | 'former-owner' | 'not-yet'
+    | 'no-route' | 'refused' | 'session-ended' | 'failed' };
 
 /** @internal C6: reads every answer of the fill route, a success (`cause` null) or a failure. The only reader. */
 export function ownerNameFillAnswer(value: unknown, cause: unknown): OwnerNameFillAnswer {
@@ -1145,6 +1155,8 @@ export function ownerNameFillAnswer(value: unknown, cause: unknown): OwnerNameFi
   const kind: OwnerNameFillAnswer['kind'] =
     code === OWNER_NAME_FILL.alreadySet ? 'already-set'
       : code === OWNER_NAME_FILL.notThisPasskey ? 'not-this-passkey'
+        : code === OWNER_NAME_FILL.formerOwner ? 'former-owner'
+        : code === OWNER_NAME_FILL.badPasskeyId ? 'bad-passkey-id'
         : code === 'wrong_step' ? 'not-yet'
           : code === 'not_found' || code === 'http_404' || code === 'http_405' ? 'no-route'
             : code === 'invalid_name' || code === 'http_400' || code === 'http_409' ? 'refused'

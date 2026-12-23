@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, ty
 import { ConnectError } from './types';
 import { signInAccountIdentity, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
 import { useDexterAccountName } from './accountName';
-import { useAccountSessionStore } from './accountSession';
+import { currentAccountSession, useAccountSessionStore } from './accountSession';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
@@ -49,7 +49,11 @@ export interface DexterAccountControlProps {
    * Account mode: called, and awaited, FIRST on every ending the control starts itself: before Sign out's request to
    * Dexter and before the control forgets the session, and before it forgets a session the Account API no longer
    * accepts. For what must go before the session ends (removing a person's saved documents, say). It runs also when
-   * Dexter's sign-out then fails. A hook that throws or rejects never stops the sign-out.
+   * Dexter's sign-out then fails. A hook that throws or rejects never stops the sign-out, and the control waits for it
+   * at most 3 seconds, then goes on. After the wait, Sign out leaves alone only another passkey's sign-in that arrived
+   * meanwhile (the same passkey's, renewed, is still signed out); a session the API stopped accepting is forgotten
+   * only if it is still the one held. onSignOut is not called for one left alone. For endings the session store starts itself (a 401, expiry,
+   * another tab), see `configureDexterConnect({ onSessionForgotten })`.
    */
   onBeforeSignOut?: () => void | Promise<void>;
   open?: boolean;
@@ -340,6 +344,12 @@ const usableName = (value: string | null | undefined) => {
 };
 
 const ACCOUNT_HOME = 'https://dexter.cash/account';
+/** The longest an ending waits for the app's onBeforeSignOut before it goes on (C8). */
+const BEFORE_SIGN_OUT_WAIT_MS = 3_000;
+/** One key per session: a cookie session has no token, so its passkey's handle and its expiry name it. */
+const sessionKey = (identity: AccountIdentityResult) => `${identity.credential.credentialId}:${'transport' in identity.session
+  ? `cookie:${identity.credential.userHandle}:${identity.session.expiresAt}` : identity.session.accessToken}`;
+
 /** The Account API no longer accepts this session. */
 const sessionEnded = (code: string | null | undefined) =>
   code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required';
@@ -361,21 +371,41 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   isOpen.current = open;
   const changeOpen = useRef(setOpen);
   changeOpen.current = setOpen;
-  const signedOut = useRef(() => { if (!hostSession) browser.clear(); onSignOut?.(); });
-  signedOut.current = () => { if (!hostSession) browser.clear(); onSignOut?.(); };
-  // C7: the app's own step before any ending the control starts. Never stops the ending.
+  // The sign-in the control shows now, read when an ending lands (the host's latest, or the browser's live one).
+  const hostIdentity = useRef(accountIdentity);
+  hostIdentity.current = accountIdentity;
+  /**
+   * The session that ended is forgotten, and onSignOut called, unless another sign-in has taken its place meanwhile
+   * (C8: an ending that waited on onBeforeSignOut must not forget a sign-in that arrived during the wait). `by`:
+   * `'press'` (Sign out) leaves alone only ANOTHER passkey's sign-in: the same passkey's, renewed meanwhile, is what
+   * the person asked to end. `'session'` (the Account API stopped accepting it) leaves alone any other session: a
+   * renewed session of the same passkey is a live one.
+   */
+  const signedOut = useRef((_ended: AccountIdentityResult, _by: 'press' | 'session') => undefined as void);
+  signedOut.current = (ended: AccountIdentityResult, by: 'press' | 'session') => {
+    const now = hostSession ? hostIdentity.current ?? null : currentAccountSession();
+    if (now && (by === 'press'
+      ? now.credential.credentialId !== ended.credential.credentialId
+      : sessionKey(now) !== sessionKey(ended))) return;
+    if (!hostSession) browser.clear();
+    onSignOut?.();
+  };
+  // C7: the app's own step before any ending the control starts. Never stops the ending, nor holds it past 3 seconds.
   const beforeEnd = useRef(onBeforeSignOut);
   beforeEnd.current = onBeforeSignOut;
   const runBeforeEnd = async () => {
     const hook = beforeEnd.current;
     if (!hook) return;
-    try { await hook(); } catch { /* The app's own; the sign-out goes on. */ }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, BEFORE_SIGN_OUT_WAIT_MS); });
+    try { await Promise.race([Promise.resolve().then(hook), waited]); } catch { /* The app's own; the sign-out goes on. */ }
+    finally { clearTimeout(timer); }
   };
   // The Account API no longer accepts the session: the app's step first, then forget it here as before.
-  const sessionGone = useRef(() => undefined as void);
-  sessionGone.current = () => {
-    if (!beforeEnd.current) { signedOut.current?.(); return; }
-    void runBeforeEnd().then(() => signedOut.current?.());
+  const sessionGone = useRef((_ended: AccountIdentityResult) => undefined as void);
+  sessionGone.current = (ended: AccountIdentityResult) => {
+    if (!beforeEnd.current) { signedOut.current?.(ended, 'session'); return; }
+    void runBeforeEnd().then(() => signedOut.current?.(ended, 'session'));
   };
   const reduced = useReducedMotion();
   const id = useId();
@@ -383,9 +413,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   // The browser's own sign-in only: Dexter has not answered for a while; the store keeps asking, Sign in stays near.
   const unreachable = !hostSession && browser.loading && browser.unreachable;
   const identity = loading ? null : hostSession ? accountIdentity : browser.identity;
-  // One key per session: a cookie session has no token, so its passkey's handle and its expiry name it.
-  const key = identity ? `${identity.credential.credentialId}:${'transport' in identity.session
-    ? `cookie:${identity.credential.userHandle}:${identity.session.expiresAt}` : identity.session.accessToken}` : null;
+  const key = identity ? sessionKey(identity) : null;
   const links = resolveAccountNavigation({ money: { href: ACCOUNT_HOME, label: 'Dexter Account' },
     agents: { href: ACCOUNT_HOME, label: 'Agents' }, ...navigation },
     identity ? { userHandle: identity.credential.userHandle } : null);
@@ -415,7 +443,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
     finally {
       setSigningOut(false);
       if (ended) {
-        signedOut.current?.();
+        signedOut.current?.(identity, 'press');
         if (isOpen.current) dismiss();
       } else setSignOutFailed(true);
     }
@@ -445,7 +473,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
           : identity ? <div key={key}>
             {renderSummary ? renderSummary(close)
               : <AccountBalance identity={identity} navigation={links} LinkComponent={LinkComponent} onNavigate={close}
-                onSessionEnded={() => sessionGone.current?.()} styleNonce={styleNonce}/>}
+                onSessionEnded={() => sessionGone.current?.(identity)} styleNonce={styleNonce}/>}
           </div>
           : <div className="dx-account-choices">
             {links.signIn !== false && <LinkComponent href={links.signIn?.href ?? ACCOUNT_HOME} onClick={close}>{links.signIn?.label ?? 'Sign in'}</LinkComponent>}

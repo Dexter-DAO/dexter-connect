@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
-import { sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored } from './storageNamespace';
+import { sessionForgottenHook, sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored } from './storageNamespace';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -79,8 +79,36 @@ function save(token: string | null) {
   } catch { /* In private browsing the current page still works. */ }
 }
 
-/** Forget the sign-in here, telling no one. */
+/** Inside the app's onSessionForgotten: a hook that clears the session itself is not called again (C8). */
+let tellingForgotten = false;
+/** C8: tell the app, before anything changes, that a sign-in is being forgotten. Never stops the ending. */
+function tellForgotten(credentialId: string | null) {
+  const hook = sessionForgottenHook();
+  if (!hook || tellingForgotten) return;
+  tellingForgotten = true;
+  try { hook(credentialId); } catch { /* The app's own; the ending goes on. */ }
+  finally { tellingForgotten = false; }
+}
+
+/** This tab's stored token, read before anything removes it. */
+function storedToken(): string | null {
+  try { return sessionStorage.getItem(storageName(SESSION_KEY)); } catch { return null; }
+}
+/**
+ * With no sign-in held, whether a session could really have ended: while loading, in cookie mode (the cookie is the
+ * browser's), or in token mode only when this tab has a stored token. A token-mode tab with nothing stored has nothing
+ * to forget, whoever calls (an app's clear() on another read's 401, or an expired sign-in handed to accept).
+ */
+function sessionCouldHaveEnded(): boolean {
+  return state.loading && (sessionTransport() === 'cookie' || storedToken() !== null);
+}
+
+/**
+ * Forget the sign-in here, telling no one but the app's onSessionForgotten, first: with the passkey's id, or null at
+ * load when connect never knew whose session it was. Nothing ended when nothing was held and no session could have.
+ */
 function forget() {
+  if (state.identity || sessionCouldHaveEnded()) tellForgotten(state.identity?.credential.credentialId ?? null);
   generation++;
   clearTimeout(expiryTimer);
   stopRetrying();
@@ -97,6 +125,9 @@ function keep(result: AccountIdentityResult): boolean {
   };
   const remaining = identity.session.expiresAt * 1000 - Date.now();
   if (!Number.isFinite(remaining) || remaining <= 0) { forget(); return false; }
+  // A sign-in that replaces another passkey's ends that one (C8).
+  const held = state.identity;
+  if (held && held.credential.credentialId !== identity.credential.credentialId) tellForgotten(held.credential.credentialId);
   generation++;
   clearTimeout(expiryTimer);
   stopRetrying();
