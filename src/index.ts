@@ -74,6 +74,9 @@ export { configureDexterConnect, storageNamespace } from './storageNamespace';
 export type {
   DexterConnectSettings, DexterSessionEnding, DexterSessionForgotten, DexterSessionTransport, DexterSignOutStarting,
 } from './storageNamespace';
+// C19: for a page that calls Dexter's Account or identity API itself: the same comparison connect's own calls make.
+export { ensureAnswerIsForSignIn, writeHeadersForSignIn } from './otherPasskey';
+export type { DexterSignInPasskey } from './otherPasskey';
 // Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
 export type { DexterDeviceKey, DexterDeviceKeyFunction } from './deviceKey';
 export type {

@@ -145,7 +145,7 @@ function keep(result: AccountIdentityResult): boolean {
   if (!Number.isFinite(remaining) || remaining <= 0) { forget(); return false; }
   // A sign-in that replaces another passkey's ends that one (C8).
   const held = state.identity;
-  if (held && held.credential.credentialId !== identity.credential.credentialId) tellForgotten(held.credential.credentialId, 'replaced');
+  if (held && !samePasskey(held.credential.credentialId, identity.credential.credentialId)) tellForgotten(held.credential.credentialId, 'replaced');
   generation++;
   clearTimeout(expiryTimer);
   stopRetrying();
@@ -226,7 +226,7 @@ function askAfterPing() {
  */
 export async function askWhoseSession(credentialId: string): Promise<boolean> {
   const holds = () => sessionTransport() === 'cookie' && state.identity !== null && 'transport' in state.identity.session
-    && state.identity.credential.credentialId === credentialId;
+    && samePasskey(state.identity.credential.credentialId, credentialId);
   if (!holds()) return false;
   askAfterPing();
   while (asking) await lastAsk;
@@ -273,7 +273,7 @@ function sessionAnswer(body: any, token: string | null): AccountIdentityResult |
 /** The same cookie session: the same passkey and the same expiry. */
 function sameCookieSession(held: AccountIdentityResult | null, next: AccountIdentityResult): boolean {
   return held !== null && 'transport' in held.session && held.session.expiresAt === next.session.expiresAt
-    && held.credential.userHandle === next.credential.userHandle && held.credential.credentialId === next.credential.credentialId
+    && held.credential.userHandle === next.credential.userHandle && samePasskey(held.credential.credentialId, next.credential.credentialId)
     && held.credential.publicKey === next.credential.publicKey && held.credential.prfEnabled === next.credential.prfEnabled;
 }
 

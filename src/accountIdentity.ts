@@ -13,7 +13,7 @@ import {
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
 import { sessionTransport, warnSessionTokenIgnored } from './storageNamespace';
-import { forPasskeyHeader, namesAnotherPasskey, SESSION_PASSKEY_HEADER, stillThisPasskey } from './otherPasskey';
+import { forPasskeyHeader, samePasskey, stillThisPasskey, whoseAnswer } from './otherPasskey';
 import { DEXTER_RP_ID, resolveDexterApiBase, resolveDexterConnectHost } from './trust';
 import { ConnectError, type CeremonyPhase } from './types';
 
@@ -260,7 +260,8 @@ function enrollmentResult<T extends AccountIdentityResult>(value: unknown, decod
   cookie: boolean, expected?: { credentialId: string; userHandle: string }): T {
   try {
     const result = decode(value, cookie);
-    if (expected && (result.credential.credentialId !== expected.credentialId ||
+    // C19: by bytes, through the one helper.
+    if (expected && (!samePasskey(result.credential.credentialId, expected.credentialId) ||
         result.credential.userHandle !== expected.userHandle)) {
       throw new ConnectError('account_identity_credential_mismatch');
     }
@@ -370,7 +371,7 @@ async function signIn<T extends AccountIdentityResult>(config: SignInAccountIden
         output = takePrfOutput(credential);
         onPhase?.('verifying');
         result = decode(await post(apiBase, 'login', { credential, ...context }, cookie), cookie);
-        if (result.credential.credentialId !== credential.id ||
+        if (!samePasskey(result.credential.credentialId, credential.id) ||
             (credential.response.userHandle && result.credential.userHandle !== credential.response.userHandle)) {
           throw new ConnectError('account_identity_credential_mismatch');
         }
@@ -504,10 +505,10 @@ export async function signOutAccountIdentity(config: {
     if (config.signal?.aborted) throw new ConnectError('user_cancelled');
     throw new ConnectError('account_identity_unavailable');
   }
-  // C18: answered for another passkey's session: the browser is now signed in as someone else.
-  const named = response.headers?.get(SESSION_PASSKEY_HEADER) ?? null;
-  if (named && typeof forPasskey === 'string' && namesAnotherPasskey(named, forPasskey)) {
-    const refused = response.status === 409 && await readErrorCode(response) === 'not_this_passkey';
+  // C18: answered for another passkey's session: the browser is now signed in as someone else. The one comparison (C19).
+  const whose = typeof forPasskey === 'string' ? await whoseAnswer(response, forPasskey) : 'this';
+  if (whose !== 'this' && typeof forPasskey === 'string') {
+    const refused = whose === 'refused';
     // Ask whose session it is, so the tab follows; wait for it, so what the page is told after is true.
     const still = await stillThisPasskey(forPasskey);
     // The store's own refusal: nothing was done, and this person has no session left here, so a plain sign-out is DONE

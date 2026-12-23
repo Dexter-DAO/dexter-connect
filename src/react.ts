@@ -59,6 +59,9 @@ export { configureDexterConnect, storageNamespace } from './storageNamespace';
 export type {
   DexterConnectSettings, DexterSessionEnding, DexterSessionForgotten, DexterSessionTransport, DexterSignOutStarting,
 } from './storageNamespace';
+// C19: the same comparison connect's own calls make, for a page that calls Dexter itself.
+export { ensureAnswerIsForSignIn, writeHeadersForSignIn } from './otherPasskey';
+export type { DexterSignInPasskey } from './otherPasskey';
 export type { DexterAccountSessionState } from './accountSession';
 export {
   useDexterAccountName,

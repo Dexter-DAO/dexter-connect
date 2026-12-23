@@ -5,6 +5,7 @@
  * that keeps its own sign-in and loads the root entry alone) the answer is still dropped; nothing is asked.
  */
 import { base64urlToBytes, bytesToBase64url } from './base64';
+import { ConnectError } from './types';
 
 /**
  * The response header by which Dexter names the session's own passkey on its answers, whatever their status (C16). A
@@ -28,7 +29,12 @@ let asker: Asker | null = null;
 function byBytes(value: string): string | null {
   const bare = value.trim().replace(/=+$/, '');
   if (!/^[A-Za-z0-9+/_-]+$/.test(bare) || bare.length % 4 === 1) return null;
-  try { return bytesToBase64url(base64urlToBytes(bare)); } catch { return null; }
+  try {
+    const canonical = bytesToBase64url(base64urlToBytes(bare));
+    // C19: only a value whose last character carries no stray bits is an id: otherwise "cred-A" and "cred-B" decode to the
+    // same bytes, and two passkeys would be taken for one.
+    return canonical === bare.replace(/\+/g, '-').replace(/\//g, '_') ? canonical : null;
+  } catch { return null; }
 }
 
 /**
@@ -76,4 +82,52 @@ export function listenForOtherPasskey(next: Asker | null): void {
 /** Ask whose session it is now. True when it is still, or again, this passkey's: a read may then be made once more. */
 export async function stillThisPasskey(credentialId: string): Promise<boolean> {
   try { return asker !== null && await asker(credentialId); } catch { return false; }
+}
+
+/**
+ * @internal C19: THE ONE COMPARISON of an answer of Dexter's with the passkey it was asked for, used by connect's Account
+ * calls, its sign-out, and the exported `ensureAnswerIsForSignIn`. `'other'`: the store named another passkey;
+ * `'refused'`: and the answer is its own `409 not_this_passkey`, so nothing was done; `'this'`: it named this one, or
+ * named nobody (an older store: a page must not believe itself protected there). The body is read from a copy, only to
+ * tell a refusal, so the caller can still read it.
+ */
+export async function whoseAnswer(response: Response, credentialId: string): Promise<'this' | 'other' | 'refused'> {
+  const named = response.headers?.get(SESSION_PASSKEY_HEADER) ?? null;
+  if (!named || !namesAnotherPasskey(named, credentialId)) return 'this';
+  if (response.status !== 409) return 'other';
+  try {
+    const body: unknown = await (typeof response.clone === 'function' ? response.clone() : response).json();
+    return body !== null && typeof body === 'object' && (body as { error?: unknown }).error === 'not_this_passkey' ? 'refused' : 'other';
+  } catch { return 'other'; }
+}
+
+/** The sign-in an answer was asked for: only its passkey is read. */
+export interface DexterSignInPasskey { readonly credential: { readonly credentialId: string } }
+
+/**
+ * For a page that calls Dexter's Account or identity API itself (its own grants or identity client): what connect's own
+ * calls do with every answer, so no page has to copy the comparison. Call it with the answer before anything of it is
+ * used. When Dexter says the answer was given to ANOTHER passkey's session (the browser changed person since the page
+ * last asked), it asks whose session it is (connect's session store follows, or signs out), and throws `not_this_passkey`.
+ * With `write: true` and an answer that is not the store's own refusal, the error carries `details: { written: 'unknown' }`:
+ * read the state again before offering the press again. The store's own `409 not_this_passkey` means nothing was done,
+ * and carries no details. Resolves, and reads nothing more, when the answer is this passkey's, or names nobody (an older
+ * store: a page must not believe itself protected there).
+ */
+export async function ensureAnswerIsForSignIn(response: Response, signIn: DexterSignInPasskey,
+  options: { readonly write?: boolean } = {}): Promise<void> {
+  const credentialId = signIn.credential.credentialId;
+  const whose = await whoseAnswer(response, credentialId);
+  if (whose === 'this') return;
+  await stillThisPasskey(credentialId);
+  throw new ConnectError('not_this_passkey', undefined,
+    options.write === true && whose !== 'refused' ? Object.freeze({ written: 'unknown' }) : undefined);
+}
+
+/**
+ * The header a page's own write to Dexter carries, naming the passkey it is made for (`x-dexter-for-passkey`): spread it
+ * into the request's headers for every method but GET. Empty when the sign-in's passkey id is no id.
+ */
+export function writeHeadersForSignIn(signIn: DexterSignInPasskey): Readonly<Record<string, string>> {
+  return Object.freeze(forPasskeyHeader(signIn.credential.credentialId));
 }

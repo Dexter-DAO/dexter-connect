@@ -7,6 +7,7 @@ import { signInAccountIdentity, signOutAccountIdentity, type AccountIdentityResu
 import { useDexterAccountName } from './accountName';
 import { currentAccountSession, useAccountSessionStore } from './accountSession';
 import type { DexterSignOutStarting } from './storageNamespace';
+import { samePasskey } from './otherPasskey';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
@@ -388,7 +389,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   signedOut.current = (ended: AccountIdentityResult, by: 'press' | 'session') => {
     const now = hostSession ? hostIdentity.current ?? null : currentAccountSession();
     if (now && (by === 'press'
-      ? now.credential.credentialId !== ended.credential.credentialId
+      ? !samePasskey(now.credential.credentialId, ended.credential.credentialId)
       : sessionKey(now) !== sessionKey(ended))) return;
     if (!hostSession) browser.clear();
     onSignOut?.();

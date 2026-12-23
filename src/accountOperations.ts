@@ -21,9 +21,7 @@ import {
   type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
   type OpenTabTermsJson,
 } from './accountTabOpen';
-import {
-  forPasskeyHeader, namesAnotherPasskey, namesThisPasskey, SESSION_PASSKEY_HEADER, stillThisPasskey,
-} from './otherPasskey';
+import { forPasskeyHeader, namesAnotherPasskey, namesThisPasskey, stillThisPasskey, whoseAnswer } from './otherPasskey';
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
@@ -550,11 +548,10 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
     throw new ConnectError(uncertain ? 'account_operation_uncertain' : 'account_unavailable');
   }
   // Before anything of the answer is used, whatever its status.
-  const named = response.headers.get(SESSION_PASSKEY_HEADER);
-  if (named && namesAnotherPasskey(named, identity.credential.credentialId)) {
-    // The one thing read of an answer given to another passkey: whether it is the store's own refusal (C18).
-    throw new OtherPasskey(response.status === 409 && await isStoreRefusal(response));
-  }
+  // The one comparison (C19): the one thing read of an answer given to another passkey is whether it is the store's
+  // own refusal (C18).
+  const whose = await whoseAnswer(response, identity.credential.credentialId);
+  if (whose !== 'this') throw new OtherPasskey(whose === 'refused');
   if (response.status === 204) return null;
   let parsed: unknown;
   try { parsed = await response.json(); }
@@ -575,14 +572,6 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
   const passkey = method === 'GET' && path === '/me' && record(parsed) ? parsed.passkey : null;
   if (record(passkey) && text(passkey.credentialId, 1400) && namesAnotherPasskey(passkey.credentialId, identity.credential.credentialId)) throw new OtherPasskey();
   return parsed;
-}
-
-/** C18: whether an answer is the store's own `{ "error": "not_this_passkey" }`. Read only for that; never throws. */
-async function isStoreRefusal(response: Response): Promise<boolean> {
-  try {
-    const body: unknown = await response.json();
-    return record(body) && body.error === 'not_this_passkey';
-  } catch { return false; }
 }
 
 /** C13: the HTTP status of a refusal `call()` threw, for the fill's reader only; the error itself is unchanged. */

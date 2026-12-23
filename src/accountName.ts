@@ -11,6 +11,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { AccountIdentityResult } from './accountIdentity';
 import { fillOwnerName, getAccountOverview, setOwnerName, type AccountOverview, type AccountStepView } from './accountOperations';
 import { listenForAccountNameOccasions, overviewSessionPasskey } from './accountNameOccasions';
+import { samePasskey } from './otherPasskey';
 import { askWhoseSession, clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
 import { storageName } from './storageNamespace';
 
@@ -296,8 +297,8 @@ const isBearer = (identity: AccountIdentityResult | undefined) => {
  */
 function senderFor(credentialId: string, offered?: AccountIdentityResult): AccountIdentityResult | null {
   const current = currentAccountSession();
-  if (current) return current.credential.credentialId === credentialId ? current : null;
-  return offered?.credential.credentialId === credentialId && isBearer(offered) ? offered : null;
+  if (current) return samePasskey(current.credential.credentialId, credentialId) ? current : null;
+  return offered && samePasskey(offered.credential.credentialId, credentialId) && isBearer(offered) ? offered : null;
 }
 
 /**
@@ -402,7 +403,7 @@ function retryLater(id: string) {
 /** Whether an overview was read with this passkey's own Bearer token: `read`'s, else (no identity given) connect's own session's. */
 function readByToken(id: string, read: AccountIdentityResult | undefined): boolean {
   const by = read ?? currentAccountSession() ?? undefined;
-  return by?.credential.credentialId === id && isBearer(by);
+  return by !== undefined && samePasskey(by.credential.credentialId, id) && isBearer(by);
 }
 
 /**
@@ -421,8 +422,8 @@ function readByToken(id: string, read: AccountIdentityResult | undefined): boole
 function nameFromOverview(id: string, overview: Pick<AccountOverview, 'owner' | 'passkey'>, read: AccountIdentityResult | undefined,
   road: 'occasion' | 'hook' | 'app' | 'settled'): void {
   const said = overviewSessionPasskey(overview);
-  if (said !== null && said !== id) return;
-  const proven = said === id || readByToken(id, read);
+  if (said !== null && !samePasskey(said, id)) return;
+  const proven = (said !== null && samePasskey(said, id)) || readByToken(id, read);
   const owner = usable(overview.owner?.name);
   const hasAccount = Boolean((overview as { account?: unknown }).account);
   if (readKept(id)) {
