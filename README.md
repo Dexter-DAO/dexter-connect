@@ -293,8 +293,10 @@ write is judged under whoever the cookie is, and a dropped answer stays "not kno
   padding). An app changes nothing.
 - **The store's own refusal means nothing was done.** When Dexter answers `409 not_this_passkey` from another person's
   session, the error carries no `details`: nothing was done under this sign-in; the browser is now signed in as someone
-  else. The tab follows. When the session is still this person's after connect asks, whether the write went through is
-  not known (`details.written === 'unknown'`), as before.
+  else. The tab follows. That holds too when the browser is this person's again by the time connect asks: the refused
+  request did nothing. ANY OTHER answer given to another person's session leaves a write not known
+  (`details.written === 'unknown'`), as before. A refusal speaks only for the request it answers: after an earlier lost
+  answer, read the state as this person before saying the earlier press did not happen.
 - **Sign out on a tab whose person is gone** is done for them: it resolves, nobody else is signed out, and the tab follows
   to whoever is signed in now; `onSessionForgotten` says the passkey before was `'replaced'`. **Sign out everywhere** could
   not be done for them: it throws `not_this_passkey`, and the tab follows.
