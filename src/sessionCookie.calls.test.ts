@@ -174,10 +174,11 @@ describe('4. a cookie answer, and every call after it', () => {
     cookieOn();
     serve(json(loginChallenge), json(cookieAnswer));
     const identity = await signInAccountIdentity();
-    serve(json({}), json({}), json({}), new Response(null, { status: 204 }), new Response(null, { status: 204 }));
+    // C15: by cookie a rename reads whose session it is first, so there is one GET more.
+    serve(json({}), json({}), json({}), json({}), new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await everyAccountCall(identity);
-    expect(sent.map(({ init }) => init.method)).toEqual(['GET', 'PATCH', 'POST', 'DELETE', 'DELETE']);
-    expect(sent.slice(3).map(({ url }) => url)).toEqual([
+    expect(sent.map(({ init }) => init.method)).toEqual(['GET', 'GET', 'PATCH', 'POST', 'DELETE', 'DELETE']);
+    expect(sent.slice(4).map(({ url }) => url)).toEqual([
       'https://api.dexter.cash/api/connect/account-identity/session',
       'https://api.dexter.cash/api/connect/account-identity/session?scope=all',
     ]);
@@ -188,7 +189,7 @@ describe('4. a cookie answer, and every call after it', () => {
       expect(headers(init)['Content-Type']).toBe(init.method === 'GET' ? undefined : 'application/json');
     }
     expect(bodyOf(sent[0].init)).toBeUndefined();
-    expect(sent[3].init.body).toBeUndefined();
+    expect(sent[4].init.body).toBeUndefined();
   });
 
   it('a cookie sign-out answers as today: 204 done, 401 already signed out, everywhere needs a live session', async () => {

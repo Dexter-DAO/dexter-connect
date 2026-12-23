@@ -282,9 +282,9 @@ marked `@deprecated` in its type declaration.
 
 ## What changes in 0.44.0
 
-A minor version, not a patch: an app sees one new answer, a new setting and a new prop.
+A minor version, not a patch: an app sees two new answers, a new setting and a new prop.
 
-- **The new answer.** `AccountNameSave`, the answer of `saveAccountName`, has a fifth member, `'not-yet'`, for `wrong_step`, which 0.43.0 answered as `'refused'`. Code that switches over every answer needs a case for it: say "not there yet", not an error.
+- **The new answers.** `AccountNameSave`, the answer of `saveAccountName`, has two more members, and code that switches over every answer needs a case for each. `'not-yet'` is for `wrong_step`, which 0.43.0 answered as `'refused'`: say "not there yet", not an error. `'not-this-passkey'` means this browser is signed in with another passkey now and nothing was written: close the field and forget what was typed.
 - **The new setting.** `configureDexterConnect({ onSessionForgotten })` is told `{ credentialId, reason: 'ended' | 'replaced' }` when a session connect knew ends. It asks nothing unless you pass it; if you remove a person's things there, remove only what belongs to that `credentialId`.
 - **The new prop.** The account control's `onBeforeSignOut` is told `{ credentialId, reason: 'pressed' | 'ended' }` and awaited, for at most 3 seconds, before the control ends a session. It asks nothing unless you pass it; act on `'pressed'` for what only a person's own sign-out should remove.
 - The name typed at Create now reaches the Account by itself (see The Account's name), and `useDexterAccountNameStatus` says when it has not yet.
@@ -512,11 +512,12 @@ or `null` to read nothing.
 
 - `rememberOverviewName(credentialId, overview)`: a page that read the overview for its own reasons hands the name over.
 - `rememberAccountName(credentialId, name)`: after a rename, every part of the page shows the new name.
-- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns one of five answers:
+- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. Pass the sign-in the field was opened with: the name is written only under that passkey. It returns one of six answers:
   - `'stored'`: Dexter keeps the name.
   - `'passkey-only'`: the API doesn't keep names (404, 405), so only the passkey carries it.
   - `'refused'`: Dexter turned the name itself down (`invalid_name`, a bare 400 or 409).
   - `'not-yet'` (new in 0.44.0): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault: connect keeps this name, in place of any it kept before, and fills it in when Dexter takes it.
+  - `'not-this-passkey'` (new in 0.44.0): this browser is signed in with another passkey now (`not_this_passkey`). Nothing was written and connect keeps nothing of it; with the session cookie it asks Dexter again whose session this is, so the tab follows. Close the field and forget what was typed: the next person must not see it.
   - `'failed'`: no answer, or any other error.
 - The hooks' name, both hooks the same:
   - a name typed at Create that is kept and still waiting comes first, after a reload too, even when an overview read by cookie carries an owner name;
@@ -538,7 +539,9 @@ sign-in occasion: with no Account yet, only an opening sends it. Each of these s
 passkey that typed it: it goes through Dexter's fill route, never `PATCH /me`, under the session signed in at that
 moment, and only when that session is the same passkey's. A name set meanwhile, here or on another device, stands, and
 connect forgets its own. A sign-out leaves the name kept for the same passkey's next sign-in on this browser; another
-person signing in here never sends it. A rename (`saveAccountName`, `setOwnerName`) is a plain write, as always.
+person signing in here never sends it. A rename (`saveAccountName`, `setOwnerName`) replaces
+whatever name is there, and only under the passkey of the sign-in it is given: it carries that passkey's id, and with the
+session cookie connect first reads whose session it is. An older Dexter API that names no passkey takes it as before.
 
 To say when it has not arrived yet, read `useDexterAccountNameStatus()` (same arguments as `useDexterAccountName`):
 `{ name, kept, keptIn, problem }`. Render `kept`, not only `problem`.

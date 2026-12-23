@@ -30,8 +30,8 @@ export function accountNameOccasionsHeard(): boolean {
 }
 
 /**
- * C14: the passkey the store said an overview was read for (GET /me's session passkey member, once the store sends
- * it), kept beside the overview object, not on it, so the public type is unchanged. Here, in the module with no
+ * C14: the passkey the store said an overview was read for (GET /me's `passkey.credentialId`; an older
+ * store sends none), kept beside the overview object, not on it, so the public type is unchanged. Here, in the module with no
  * imports, so a page or test that mocks the operations module still reads it.
  */
 const overviewSessionPasskeys = new WeakMap<object, string>();

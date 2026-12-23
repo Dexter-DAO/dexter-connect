@@ -41,7 +41,7 @@ describe('the Account name', () => {
     expect(await saveAccountName(identity, 'A')).toBe('stored');
     for (const [code, outcome] of [['http_404', 'passkey-only'], ['http_405', 'passkey-only'], ['not_found', 'passkey-only'],
       // C9: wrong_step is not the name's fault: not yet.
-      ['wrong_step', 'not-yet'], ['invalid_name', 'refused'], ['http_409', 'refused'], ['account_unavailable', 'failed']] as const) {
+      ['wrong_step', 'not-yet'], ['not_this_passkey', 'not-this-passkey'], ['invalid_credential_id', 'failed'], ['invalid_name', 'refused'], ['http_409', 'refused'], ['account_unavailable', 'failed']] as const) {
       ops.setOwnerName.mockRejectedValueOnce(new ConnectError(code));
       expect(await saveAccountName(identity, 'A')).toBe(outcome);
     }

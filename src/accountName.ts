@@ -11,7 +11,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { AccountIdentityResult } from './accountIdentity';
 import { fillOwnerName, getAccountOverview, setOwnerName, type AccountOverview, type AccountStepView } from './accountOperations';
 import { listenForAccountNameOccasions, overviewSessionPasskey } from './accountNameOccasions';
-import { clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
+import { askWhoseSession, clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
 import { storageName } from './storageNamespace';
 
 /** The name Create suggests, and the one the passkey gets when the field is left empty. */
@@ -38,13 +38,18 @@ export function accountNameFrom(overview: Pick<AccountOverview, 'owner' | 'passk
  * Account's set-up has not begun, or Dexter has not let this passkey in yet
  * (wrong_step); not the name's fault, and connect keeps this name, in place of
  * any it kept before, and fills it in when Dexter takes it (C10).
+ * `not-this-passkey` (0.44.0): this browser is signed in with another passkey
+ * now, so nothing was written; the page forgets what was typed (C15).
  * `failed`: no answer, or any other error.
  */
-export type AccountNameSave = 'stored' | 'passkey-only' | 'refused' | 'not-yet' | 'failed';
+export type AccountNameSave = 'stored' | 'passkey-only' | 'refused' | 'not-yet' | 'not-this-passkey' | 'failed';
 
 const codeOf = (cause: unknown) => (cause as { code?: string } | null)?.code ?? '';
 
-/** Save the owner's name on the Account with setOwnerName. Never throws. */
+/**
+ * Save the owner's name on the Account with setOwnerName. Never throws. `identity` is the sign-in the name was typed
+ * under: it is written only under that passkey (C15).
+ */
 export async function saveAccountName(identity: AccountIdentityResult, name: string): Promise<AccountNameSave> {
   try {
     await setOwnerName({ identity, name });
@@ -58,6 +63,8 @@ export async function saveAccountName(identity: AccountIdentityResult, name: str
     const code = codeOf(cause);
     if (code === 'not_found' || code === 'http_404' || code === 'http_405') { keepNewest(identity.credential.credentialId, name, false); return 'passkey-only'; }
     if (code === 'wrong_step') { keepNewest(identity.credential.credentialId, name, true); return 'not-yet'; }
+    // C15: another person's session. The typed name is kept nowhere, and the tab asks again whose session it is.
+    if (code === 'not_this_passkey') { askWhoseSession(); return 'not-this-passkey'; }
     if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') return 'refused';
     return 'failed';
   }
@@ -336,8 +343,9 @@ function sendKept(id: string, offered?: AccountIdentityResult, stuckToo = false,
         // passkey's: the owner name read by cookie with this fill is this Account's (C14).
         if (mine) { ownerRead.add(id); rememberAccountName(id, mine.name); dropKept(id); return; }
         dropKept(id);
-        // No name came with this fill: read the store's now, so the name shown is the Account's, not the one kept.
-        void getAccountOverview({ identity: sender }).then(overview => nameFromOverview(id, overview, sender, 'app'), () => undefined);
+        // No name came with this fill: read the store's now, so the name shown is the Account's, not the one kept. That is
+        // a second request, and the browser's cookie may be another person's by then, so only a proven name is taken (C15).
+        void getAccountOverview({ identity: sender }).then(overview => nameFromOverview(id, overview, sender, 'settled'), () => undefined);
         return;
       case 'not-this-passkey':
       case 'former-owner':
@@ -399,17 +407,19 @@ function readByToken(id: string, read: AccountIdentityResult | undefined): boole
 
 /**
  * C14: THE ONE ROAD by which a name read from an overview becomes this passkey's: connect's overview occasion
- * (`road: 'occasion'`), the hook's own first read (`'hook'`) and an app's rememberOverviewName (`'app'`).
- * - An overview the store says it answered for another passkey (GET /me's `credentialId`, once sent) gives no name.
+ * (`road: 'occasion'`), the hook's own first read (`'hook'`), an app's rememberOverviewName (`'app'`) and connect's
+ * read after an `owner_name_already_set` that brought no name (`'settled'`, C15).
+ * - An overview the store says it answered for another passkey (GET /me's `passkey.credentialId`) gives no name.
  * - Proof that it is this passkey's: the store says so, or it was read with this passkey's own Bearer token.
  * - While a name typed at Create is kept, an overview without that proof (read by cookie, or by a read connect cannot
  *   tell from one) gives this passkey NO name: the cookie may already be another person's. The occasion asks the store
  *   with a fill and holds the owner name aside with it (sendKept); only that fill's `owner_name_already_set` makes it
  *   this passkey's. With proof, an owner name is remembered and settles the kept name.
- * - With nothing kept, the hook and an app remember as before; the occasion remembers nothing.
+ * - With nothing kept, the hook and an app remember as before; the occasion remembers nothing; the read after an
+ *   `owner_name_already_set` remembers only with proof (C15).
  */
 function nameFromOverview(id: string, overview: Pick<AccountOverview, 'owner' | 'passkey'>, read: AccountIdentityResult | undefined,
-  road: 'occasion' | 'hook' | 'app'): void {
+  road: 'occasion' | 'hook' | 'app' | 'settled'): void {
   const said = overviewSessionPasskey(overview);
   if (said !== null && said !== id) return;
   const proven = said === id || readByToken(id, read);
@@ -423,7 +433,7 @@ function nameFromOverview(id: string, overview: Pick<AccountOverview, 'owner' | 
     if (owner) { ownerRead.add(id); rememberAccountName(id, owner); dropKept(id); return; }
     if (road === 'occasion') { if (hasAccount) void sendKept(id, read); return; }
   }
-  if (road === 'occasion') return;
+  if (road === 'occasion' || (road === 'settled' && !proven)) return;
   const name = accountNameFrom(overview);
   if (road === 'hook') { if (!names.has(id)) rememberAccountName(id, name); return; }
   if (name || !names.has(id)) rememberAccountName(id, name);

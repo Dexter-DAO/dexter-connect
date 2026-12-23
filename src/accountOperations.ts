@@ -1060,19 +1060,13 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
     text(pending.step, 80)
     ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
   const overview: AccountOverview = Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
-  // C14: the passkey the store says this session is, when it says (GET /me does not carry it yet).
-  const said = body[OVERVIEW_SESSION_PASSKEY];
-  if (text(said, 1400)) noteOverviewSessionPasskey(overview, said);
+  // C14: the passkey the store says this session is, `passkey.credentialId` (C15: the store's owner names it so and sends
+  // it with the fill route; an older store does not). Noted beside the overview (accountNameOccasions.ts), not on it.
+  if (record(raw) && text(raw.credentialId, 1400)) noteOverviewSessionPasskey(overview, raw.credentialId);
   // A later page load: the keeper sends a kept name when the store holds none (C4).
   nameOccasionNow(config.identity, overview);
   return overview;
 }
-
-/**
- * C14: the member of `GET /me` that names the session's own passkey, once the store sends it (asked of the API's owner;
- * a one-line change if it is named otherwise). Noted beside the overview (accountNameOccasions.ts), not on it.
- */
-const OVERVIEW_SESSION_PASSKEY = 'credentialId';
 
 /** C4: the typed name's keeper hears of each overview, each opening's end and its steps (accountNameOccasions.ts). */
 const nameOccasionNow = accountNameOccasion;
@@ -1107,6 +1101,14 @@ const OWNER_NAME_MAX = 80;
  * wallet nickname. 1 to 80 characters of plain text; refused before any
  * request otherwise (`invalid_name`). The API answers `wrong_step` (409)
  * before the Account's opening has started.
+ *
+ * Written only under the passkey `identity` names (C15): pass the sign-in the
+ * name was typed under, not one read as it is sent. A browser with the session
+ * cookie may be another person's by then. So the request carries
+ * `forCredentialId`, and with a cookie session the Account is read first: when
+ * Dexter names another passkey, there or in answer to the write, this throws
+ * `not_this_passkey` and nothing is written. When that read fails, nothing is
+ * sent and its error is thrown.
  */
 export async function setOwnerName(config: Pick<AccountOperationConfig, 'identity' | 'signal'> & {
   readonly name: string;
@@ -1115,7 +1117,14 @@ export async function setOwnerName(config: Pick<AccountOperationConfig, 'identit
   if (!name || [...name].length > OWNER_NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     throw new ConnectError('invalid_name');
   }
-  const value = await call(config.identity, 'PATCH', '/me', { ownerName: name }, false, config.signal);
+  const forCredentialId = config.identity.credential.credentialId;
+  // An older store ignores `forCredentialId` and writes, so whose session it is is compared here too, when it says.
+  if (!('accessToken' in config.identity.session)) {
+    const now = await call(config.identity, 'GET', '/me', undefined, false, config.signal) as Record<string, unknown>;
+    const said = record(now.passkey) ? now.passkey.credentialId : undefined;
+    if (text(said, 1400) && said !== forCredentialId) throw new ConnectError('not_this_passkey');
+  }
+  const value = await call(config.identity, 'PATCH', '/me', { ownerName: name, forCredentialId }, false, config.signal);
   const owner = record(value) ? ownerFrom(value.owner) : null;
   if (owner === null) malformed();
   return Object.freeze({ owner });

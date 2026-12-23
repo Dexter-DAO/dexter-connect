@@ -215,6 +215,14 @@ function askAfterPing() {
   askAgain = true;
 }
 
+/**
+ * @internal C15: Dexter just said this browser's cookie is not the held passkey's: ask whose session it is, so the tab
+ * follows, or signs out. Nothing for a sign-in this store does not hold by cookie.
+ */
+export function askWhoseSession(): void {
+  if (sessionTransport() === 'cookie' && state.identity && 'transport' in state.identity.session) askAfterPing();
+}
+
 /** At load with no definite answer (the cookie ask's, or a stored token's restore's): ask again on the backoff. */
 function askLater() {
   const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];

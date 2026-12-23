@@ -1095,7 +1095,8 @@ describe('the owner\'s name', () => {
   it('sets it with PATCH /me', async () => {
     replies.push(json({ owner: { name: 'Branch Manager', kind: 'person' } }));
     expect(await setOwnerName({ identity, name: '  Branch Manager ' })).toEqual({ owner: { name: 'Branch Manager', kind: 'person' } });
-    expect(calls[0]).toMatchObject({ url: 'https://api.dexter.cash/api/account/v1/me', method: 'PATCH', body: { ownerName: 'Branch Manager' },
+    expect(calls[0]).toMatchObject({ url: 'https://api.dexter.cash/api/account/v1/me', method: 'PATCH',
+      body: { ownerName: 'Branch Manager', forCredentialId: identity.credential.credentialId },
       auth: 'Bearer token-abc' });
   });
 

@@ -47,8 +47,10 @@ type FillReply = Response | Error | ((body: Record<string, unknown>, who: string
 let store: {
   people: Record<string, Person>; cookie: string | null; tokens: Record<string, string>; oldStore: boolean;
   fill: FillReply[]; sent: Sent[]; urls: string[];
-  /** C14: GET /me names the session's passkey (`credentialId`), as the store is asked to. */
+  /** C14, C15: GET /me names the session's passkey (`passkey.credentialId`, the store owner's name for it). */
   says?: boolean;
+  /** C15: run as a PATCH arrives, before the store reads whose session it is. */
+  beforePatch?: () => void;
 };
 
 /** What a store with the fill route does: fills an empty name for the session's own passkey, else says why not. */
@@ -72,15 +74,21 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const method = init.method ?? 'GET', path = url.split('/v1')[1];
     store.urls.push(`${method} ${url}`);
-    const auth = (init.headers as Record<string, string>).Authorization;
+    const auth = (init.headers as Record<string, string> | undefined)?.Authorization;
     const who = auth ? store.tokens[auth.replace(/^Bearer /, '')] ?? null : init.credentials === 'include' ? store.cookie : null;
+    // Whose session the browser has (accountSession.ts's own ask), for a tab that asks again.
+    if (url.endsWith('/account-identity/session')) {
+      if (!who) return json({ error: 'account_session_required' }, 401);
+      return json({ profile: 'account-identity-v1', expiresAt: Math.floor(Date.now() / 1000) + 3_600,
+        credential: { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId: who, publicKey: 'A'.repeat(44) } });
+    }
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
     store.sent.push({ method, path, body, as: who });
     if (!who) return json({ error: 'unauthorized' }, 401);
     const person = store.people[who];
     if (method === 'GET' && path === '/me') {
-      return json({ account: person.account, owner: person.owner, ...(person.passkey ? { passkey: person.passkey } : {}),
-        ...(store.says ? { credentialId: who } : {}) });
+      return json({ account: person.account, owner: person.owner,
+        ...(store.says ? { passkey: { name: null, createdAt: null, ...person.passkey, credentialId: who } } : person.passkey ? { passkey: person.passkey } : {}) });
     }
     if (method === 'POST' && path === FILL) {
       if (store.oldStore) return json({ error: 'not_found' }, 404);
@@ -91,6 +99,11 @@ beforeEach(() => {
       return fillDefault(body!, who);
     }
     if (method === 'PATCH' && path === '/me') {
+      store.beforePatch?.();
+      const now = auth ? who : store.cookie!;
+      // C15: a store with the guard writes only for the passkey the name was typed under; an older one ignores the member.
+      if (store.says && body!.forCredentialId !== undefined && body!.forCredentialId !== now) return json({ error: 'not_this_passkey' }, 409);
+      if (now !== who) { store.people[now].owner = { name: String(body!.ownerName), kind: 'person' }; return json({ owner: store.people[now].owner }); }
       person.owner = { name: String(body!.ownerName), kind: 'person' };
       return json({ owner: person.owner });
     }
@@ -235,7 +248,7 @@ describe('C6: the kept name only ever fills its own passkey\'s empty name', () =
     }
     // The person's own Rename.
     expect(await page.saveAccountName(alice, 'Alice M')).toBe('stored');
-    expect(patches()).toEqual([{ method: 'PATCH', path: '/me', body: { ownerName: 'Alice M' }, as: A }]);
+    expect(patches()).toEqual([{ method: 'PATCH', path: '/me', body: { ownerName: 'Alice M', forCredentialId: A }, as: A }]);
   });
 
   it('4. owner_name_already_set clears the entry silently; not_this_passkey keeps it, silent, no timer, nothing more under that session', async () => {
@@ -976,7 +989,70 @@ describe('C14: a cookie read never makes another person\'s name this passkey\'s'
     await view.unmount();
   });
 
-  it('GET /me naming another passkey (credentialId): the overview gives this passkey no name, kept or not', async () => {
+  it.each([
+    ['the store does not name the passkey', false], ['the store names it', true],
+  ])('C15: already_set with no name held, then B signs in elsewhere before connect reads the name again (%s): never B\'s name', async (_name, says) => {
+    store.says = says;
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.people[A] = { account: READY, owner: { name: 'Alice M', kind: 'person' } };
+    store.people[B] = { account: READY, owner: { name: 'Ben', kind: 'person' } };
+    page.nameAtCreate(A, 'Alice');
+    // A set-up step's fill carries no overview: Dexter answers for A, and the browser's cookie is B's a moment later.
+    store.fill.push(async (body, who) => { const answer = fillDefault(body, who); store.cookie = B; return answer; });
+    const { render } = await import('./testRender');
+    const { act } = await import('react');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(alice), page.useDexterAccountNameStatus(alice).name); return null; }
+    const view = await render(<Reader/>);
+    await act(async () => { page.saveNameAfterOpeningStep(alice, { phase: 'ready' }); await settle(); });
+    expect(store.sent.filter(sent => sent.method === 'GET' && sent.path === '/me').map(sent => sent.as)).toEqual([B]);
+    expect(kept(A)).toBeNull();
+    expect(seen).not.toContain('Ben');
+    expect(patches()).toEqual([]);
+    await view.unmount();
+  });
+
+  it.each([
+    ['by cookie, the store naming the passkey', 'cookie', true], ['by this passkey\'s own token', 'token', false],
+  ] as const)('C15: already_set with no name held: the name read again is shown when it is proven (%s)', async (_name, transport, says) => {
+    store.says = says;
+    const page = await load(transport);
+    const alice = signInOf(A, transport === 'token' ? 'token-alice' : undefined);
+    page.signIn(alice);
+    store.people[A] = { account: READY, owner: { name: 'Alice M', kind: 'person' } };
+    page.nameAtCreate(A, 'Alice');
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    expect(kept(A)).toBeNull();
+    const { render } = await import('./testRender');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(alice)); return null; }
+    const view = await render(<Reader/>);
+    expect(seen.at(-1)).toBe('Alice M');
+    await view.unmount();
+  });
+
+  it('C15: the hook\'s own first read, nothing kept, a stale sign-in of A under B\'s cookie: the store names B\'s passkey, so no name', async () => {
+    store.says = true;
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.cookie = B;
+    store.people[B] = { account: READY, owner: { name: 'Ben', kind: 'person' } };
+    const { render } = await import('./testRender');
+    const { act } = await import('react');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(alice)); return null; }
+    const view = await render(<Reader/>);
+    await act(async () => { await settle(); });
+    expect(store.sent.map(sent => [sent.method, sent.path, sent.as])).toEqual([['GET', '/me', B]]);
+    expect(seen.every(name => name === null)).toBe(true);
+    await view.unmount();
+  });
+
+  it('GET /me naming another passkey (passkey.credentialId): the overview gives this passkey no name, kept or not', async () => {
     store.says = true;
     const page = await load('cookie');
     const alice = signInOf(A);
@@ -992,5 +1068,89 @@ describe('C14: a cookie read never makes another person\'s name this passkey\'s'
     expect(seen).not.toContain('Ben');
     expect(fills()).toEqual([]);
     await view.unmount();
+  });
+});
+
+// C15 (the store owner's finding, ruled Dec 23, 2026, 12:20 AM ET): what is WRITTEN is guarded as what is shown is. A
+// Rename carries the passkey its field was opened for; another person's session never gets it.
+describe('C15: a Rename is written only under the passkey its field was opened for', () => {
+  const setUp = async (says: boolean) => {
+    store.says = says;
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.people[A] = { account: READY, owner: { name: 'Alice M', kind: 'person' } };
+    store.people[B] = { account: READY, owner: { name: 'Ben', kind: 'person' } };
+    return { page, alice };
+  };
+  const following = async (page: Awaited<ReturnType<typeof load>>) => { await settle(); return page.session.currentAccountSession()?.credential.credentialId ?? null; };
+
+  it('her own session: read first, then written, with her passkey\'s id', async () => {
+    const { page, alice } = await setUp(true);
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('stored');
+    expect(store.sent.map(sent => `${sent.method} ${sent.path}`)).toEqual(['GET /me', 'PATCH /me']);
+    expect(patches()[0].body).toEqual({ ownerName: 'Alice Two', forCredentialId: A });
+    expect(store.people[A].owner?.name).toBe('Alice Two');
+  });
+
+  it('the browser is another person\'s and the store says so: nothing is sent, and the tab asks again whose session it is', async () => {
+    const { page, alice } = await setUp(true);
+    store.cookie = B;
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('not-this-passkey');
+    expect(patches()).toEqual([]);
+    expect(store.people[B].owner?.name).toBe('Ben');
+    expect(await following(page)).toBe(B);
+  });
+
+  it('the session changes between the read and the write: the store refuses it, nothing is written, and the typed name is nowhere', async () => {
+    const { page, alice } = await setUp(true);
+    store.beforePatch = () => { store.cookie = B; };
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('not-this-passkey');
+    expect(patches()).toHaveLength(1);
+    expect([store.people[A].owner?.name, store.people[B].owner?.name]).toEqual(['Alice M', 'Ben']);
+    expect(await following(page)).toBe(B);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain('Alice Two');
+    expect([page.accountNameStatus(A).kept, page.accountNameStatus(B).kept]).toEqual([false, false]);
+    const { render } = await import('./testRender');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(), page.useDexterAccountName(alice)); return null; }
+    const view = await render(<Reader/>);
+    await settle();
+    expect(seen).not.toContain('Alice Two');
+    await view.unmount();
+  });
+
+  it('a name kept from Create stays hers through it, and is not sent under the other session', async () => {
+    const { page, alice } = await setUp(true);
+    page.nameAtCreate(A, 'Alice');
+    store.cookie = B;
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('not-this-passkey');
+    await settle();
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    expect(store.people[B].owner?.name).toBe('Ben');
+  });
+
+  it('a store that does not name the passkey yet: the rename goes as before, carrying the id for the day it is read', async () => {
+    const { page, alice } = await setUp(false);
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('stored');
+    expect(patches()[0].body).toEqual({ ownerName: 'Alice Two', forCredentialId: A });
+  });
+
+  it('the read before it fails: nothing is written', async () => {
+    const { page, alice } = await setUp(true);
+    store.people[A] = undefined as never;
+    expect(await page.saveAccountName(alice, 'Alice Two')).toBe('failed');
+    expect(patches()).toEqual([]);
+  });
+
+  it('by her own token there is no read first: the token is the passkey\'s', async () => {
+    store.says = true;
+    const page = await load('token');
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.people[A] = { account: READY, owner: null };
+    expect(await page.saveAccountName(alice, 'Alice')).toBe('stored');
+    expect(store.sent.map(sent => `${sent.method} ${sent.path}`)).toEqual(['PATCH /me']);
+    expect(patches()[0].body).toEqual({ ownerName: 'Alice', forCredentialId: A });
   });
 });
