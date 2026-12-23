@@ -210,7 +210,7 @@ describe('C6: the kept name only ever fills its own passkey\'s empty name', () =
     await settle();
     expect(store.people[A].owner?.name).toBe('Alice');
     // An overview, then a timer.
-    store.people[A].owner = null;
+    store.people[A] = { ...store.people[A], owner: null };
     page.nameAtCreate(A, 'Alice 2');
     store.fill.push(json({ error: 'internal_error' }, 503));
     await page.getAccountOverview({ identity: alice });
@@ -219,7 +219,7 @@ describe('C6: the kept name only ever fills its own passkey\'s empty name', () =
     await settle();
     expect(store.people[A].owner?.name).toBe('Alice 2');
     // An app's own saveNameAfterOpeningStep.
-    store.people[A].owner = null;
+    store.people[A] = { ...store.people[A], owner: null };
     page.nameAtCreate(A, 'Alice 3');
     page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
     await settle();
