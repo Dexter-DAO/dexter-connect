@@ -476,11 +476,13 @@ describe('C4: the typed name after a Tab opening that does its own set-up', () =
     resetAccountNamesForTests();
     nameAtCreate(CREDENTIAL, 'Branch');
     const quote = await quoted();
-    // C6: connect's own send is the fill route, never PATCH /me.
+    // C6: connect's own send is the fill route, never PATCH /me. C13: a PATCH is recorded and asserted (a throw here
+    // would be swallowed by connect's call() as account_unavailable).
     const patched: Array<{ name: string; after: string[] }> = [];
+    const plainPatches: string[] = [];
     const standIn = fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (init.method === 'PATCH') throw new Error('connect sent PATCH /me by itself');
+      if (init.method === 'PATCH') { plainPatches.push(path(url)); return json({ owner: { name: 'Branch', kind: 'person' } }); }
       if (init.method === 'POST' && path(url) === '/me/owner-name-fill') {
         patched.push({ name: JSON.parse(String(init.body)).ownerName, after: calls.map(entry => `${entry.method} ${path(entry.url)}`) });
         return json({ filled: true, owner: { name: 'Branch', kind: 'person' } });
@@ -496,5 +498,6 @@ describe('C4: the typed name after a Tab opening that does its own set-up', () =
     expect(patched.map(entry => entry.name)).toEqual(['Branch']);
     expect(patched[0].after).toEqual(['GET /me', 'POST /tabs/open/prepare']);
     expect(accountNameStatus(CREDENTIAL)).toEqual({ kept: false, keptIn: null, problem: null });
+    expect(plainPatches).toEqual([]);
   });
 });

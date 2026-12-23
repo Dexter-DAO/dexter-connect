@@ -280,9 +280,14 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
-## What changes in 0.43.1
+## What changes in 0.44.0
 
-- `AccountNameSave`, the answer of `saveAccountName`, has a fifth member, `'not-yet'`, for `wrong_step`, which 0.43.0 answered as `'refused'`. Code that switches over every answer needs a case for it.
+A minor version, not a patch: an app sees one new answer, a new setting and a new prop.
+
+- **The new answer.** `AccountNameSave`, the answer of `saveAccountName`, has a fifth member, `'not-yet'`, for `wrong_step`, which 0.43.0 answered as `'refused'`. Code that switches over every answer needs a case for it: say "not there yet", not an error.
+- **The new setting.** `configureDexterConnect({ onSessionForgotten })` is told `{ credentialId, reason: 'ended' | 'replaced' }` when a session connect knew ends. It asks nothing unless you pass it; if you remove a person's things there, remove only what belongs to that `credentialId`.
+- **The new prop.** The account control's `onBeforeSignOut` is told `{ credentialId, reason: 'pressed' | 'ended' }` and awaited, for at most 3 seconds, before the control ends a session. It asks nothing unless you pass it; act on `'pressed'` for what only a person's own sign-out should remove.
+- The name typed at Create now reaches the Account by itself (see The Account's name), and `useDexterAccountNameStatus` says when it has not yet.
 
 ## What changes in 0.43.0
 
@@ -511,18 +516,25 @@ or `null` to read nothing.
   - `'stored'`: Dexter keeps the name.
   - `'passkey-only'`: the API doesn't keep names (404, 405), so only the passkey carries it.
   - `'refused'`: Dexter turned the name itself down (`invalid_name`, a bare 400 or 409).
-  - `'not-yet'` (new in 0.43.1): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault: connect keeps this name, in place of any it kept before, and fills it in when Dexter takes it.
+  - `'not-yet'` (new in 0.44.0): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault: connect keeps this name, in place of any it kept before, and fills it in when Dexter takes it.
   - `'failed'`: no answer, or any other error.
-- The hooks' name, in order: the owner name Dexter holds, once connect has read one for this passkey; else the name typed at Create while it is kept, after a reload too, a refused one included; else the passkey's label. So a Rename field can open with the kept name.
+- The hooks' name, both hooks the same:
+  - a name typed at Create that is kept and still waiting comes first, after a reload too, even when an overview read by cookie carries an owner name (that may be another person's until the store answers connect's fill);
+  - else the owner name Dexter holds, once connect has read one for this passkey; a refused or unproven kept name gives way to it, and its `problem` is then `null`;
+  - else a refused or unproven kept name, when no owner name has been read;
+  - else the passkey's label.
+
+  So a Rename field can open with the kept name.
 - `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
 
-Since 0.43.1 the name typed at Create reaches the Account by itself on any page that loads connect's React entry
+Since 0.44.0 the name typed at Create reaches the Account by itself on any page that loads connect's React entry
 (`@dexterai/connect/react`); a page that loads only the root entry sends nothing by itself. The default "Dexter
 Account", left as it was, is not a name: it stays the passkey's name and is never sent. Connect keeps a typed name in
 this browser (`localStorage`, under the storage namespace) until it hears that Dexter holds a name; when the browser
 refuses storage it keeps it in the page's memory only, until the page closes. It sends the name once the Account's
 set-up has begun: at each step of an Account opening or of a Tab opening that sets the Account up, at the end of
-either, and at any later overview with no owner name. Each of these sends only FILLS an empty name, and only for the
+either, and at any later overview that shows an Account with no owner name (or, by cookie, with one). There is no
+sign-in occasion: with no Account yet, only an opening sends it. Each of these sends only FILLS an empty name, and only for the
 passkey that typed it: it goes through Dexter's fill route, never `PATCH /me`, under the session signed in at that
 moment, and only when that session is the same passkey's. A name set meanwhile, here or on another device, stands, and
 connect forgets its own. A sign-out leaves the name kept for the same passkey's next sign-in on this browser; another
@@ -533,7 +545,8 @@ To say when it has not arrived yet, read `useDexterAccountNameStatus()` (same ar
 
 - `kept` is true while connect keeps the name, until this browser hears that Dexter holds one. `keptIn` is `'browser'`, `'page'` (storage refused: gone when the page closes) or `null`.
 - `problem` is `null` while the name is kept and simply early: the set-up has not begun yet, or the session ended and the same passkey has not signed in again.
-- `'waiting'`: it has not arrived and it is no longer early. An opening this page ran for this passkey has ended and Dexter still says not yet, Dexter's API does not take the fill yet, or the name was kept more than ten minutes ago. This is not a failure: word it as "not there yet". Dexter may not let a passkey in for hours or days, and connect keeps the name and sends it again at every sign-in and set-up step until it is filled.
+- `'waiting'`: it has not arrived and it is no longer early. An opening this page ran for this passkey has ended and Dexter still says not yet, Dexter's API does not take the fill yet, or the name was kept more than ten minutes ago. This is not a failure: word it as "not there yet". Dexter may not let a passkey in for hours or days, and connect keeps the name and sends it again at each opening step and at each overview that shows an Account, until it is filled.
+- A name Dexter said is not this session's passkey's, or a former owner's (any 403), says nothing at any age: connect keeps it and sends nothing more for it under that session.
 - `'refused'`: Dexter turned the name down. Connect never sends that name again by itself; a rename stores the new name and clears it.
 - `'failed'`: no answer, a server error, any other refusal, or a success that did not show Dexter filled the name. After no answer or a server error connect tries again by itself (10 s, 30 s, 2 minutes, then every 5 while the page is open); after a success without proof it does not.
 
@@ -553,7 +566,7 @@ Sign in and Create my Account sit side by side at the same size, and stack on a
 phone. Either way the device asks for a passkey.
 
 - Create asks for the Account's name first, prefilled "Dexter Account", with the line "This is the name your phone or browser shows when it asks which passkey to use." The name goes to `enrollAccountIdentity` and becomes the passkey's name. An emptied field takes "Dexter Account".
-- The typed name reaches the Account once the Account's set-up has begun; before that the API refuses it. Since 0.43.1 connect sends it by itself, filling an empty name only (see The Account's name); `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep` still works and asks for the same send. The default left as it was is not sent.
+- The typed name reaches the Account once the Account's set-up has begun; before that the API refuses it. Since 0.44.0 connect sends it by itself, filling an empty name only (see The Account's name); `saveNameAfterOpeningStep(identity, view)` from `openAccount`'s `onStep` still works and asks for the same send. The default left as it was is not sent.
 - The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
 - `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.

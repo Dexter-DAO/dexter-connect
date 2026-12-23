@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// C4 (0.43.1): the name a person types at Create reaches the store on every road. It is kept in this browser's
+// C4 (0.44.0): the name a person types at Create reaches the store on every road. It is kept in this browser's
 // localStorage (connect's namespace rule) until the store answers that it holds it; connect sends it itself once the
 // Account's set-up has begun (an opening step, the end of the opening, an overview with no owner name); a failure is
 // kept, tried again, and said through useDexterAccountNameStatus. The API is stood in for by route.

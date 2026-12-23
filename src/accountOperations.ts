@@ -511,10 +511,15 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
     const message = record(parsed) && text(parsed.message, 400) ? parsed.message : undefined;
     // What the answer carries beside its code (`missing`, `state`), for the calls that turn it into a result.
     const { error: _error, message: _message, ...rest } = record(parsed) ? parsed : {};
-    throw new ConnectError(code, message, Object.keys(rest).length > 0 ? Object.freeze(rest) : undefined);
+    const refusal = new ConnectError(code, message, Object.keys(rest).length > 0 ? Object.freeze(rest) : undefined);
+    httpStatusOf.set(refusal, response.status);
+    throw refusal;
   }
   return parsed;
 }
+
+/** C13: the HTTP status of a refusal `call()` threw, for the fill's reader only; the error itself is unchanged. */
+const httpStatusOf = new WeakMap<object, number>();
 
 function accountFrom(value: unknown): DexterAccount | null {
   if (!record(value) || !('account' in value)) malformed();
@@ -1134,7 +1139,8 @@ export const OWNER_NAME_FILL = Object.freeze({
  * @internal What one fill answered. `filled`: the store set the name (proof: `filled: true` beside an `owner` with a
  * name). `unproven`: a success without that proof, a fault. `bad-passkey-id`: the store says connect sent no usable
  * passkey id (`invalid_credential_id`), connect's own fault. `already-set`, `not-this-passkey`: nothing changed.
- * `former-owner`: the session's passkey no longer owns its Account (`not_current_owner`); nothing changed.
+ * `former-owner`: the session's passkey no longer owns its Account (`not_current_owner`), or any other 403; nothing
+ * changed.
  * `not-yet`: the set-up has not begun, or the store has not let this passkey in yet (`wrong_step`; it can last days and
  * is never a failure). `no-route`: the store does not know the fill (404, 405, `not_found`). `refused`: the name itself
  * was turned down. `session-ended`: this session no longer counts. `failed`: anything else (the network, a 5xx, a
@@ -1155,7 +1161,9 @@ export function ownerNameFillAnswer(value: unknown, cause: unknown): OwnerNameFi
   const kind: OwnerNameFillAnswer['kind'] =
     code === OWNER_NAME_FILL.alreadySet ? 'already-set'
       : code === OWNER_NAME_FILL.notThisPasskey ? 'not-this-passkey'
-        : code === OWNER_NAME_FILL.formerOwner ? 'former-owner'
+        // C13: every 403 ends quietly, whatever its code (the store sends `not_current_owner`).
+        : code === OWNER_NAME_FILL.formerOwner || code === 'http_403'
+          || (cause !== null && typeof cause === 'object' && httpStatusOf.get(cause) === 403) ? 'former-owner'
         : code === OWNER_NAME_FILL.badPasskeyId ? 'bad-passkey-id'
         : code === 'wrong_step' ? 'not-yet'
           : code === 'not_found' || code === 'http_404' || code === 'http_405' ? 'no-route'

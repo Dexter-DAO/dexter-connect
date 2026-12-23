@@ -1,5 +1,5 @@
 /**
- * @internal C4 (0.43.1): where connect's own flows tell the typed name's keeper (accountName.ts) that a moment to send it
+ * @internal C4 (0.44.0): where connect's own flows tell the typed name's keeper (accountName.ts) that a moment to send it
  * has come: each step of an Account's or a Tab's opening once it is prepared (and again at its confirmation), the end of
  * either, and each overview read (accountOperations.ts). Its own small module, with no imports of its own, so neither
  * side imports the other: the root entry stays free of React, and a page that mocks either module still loads.
