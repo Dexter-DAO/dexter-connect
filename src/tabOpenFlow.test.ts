@@ -22,6 +22,8 @@ import type { DexterDeviceKeyFunction } from './deviceKey';
 import { openerKeyFor } from './__tests__/deviceKeyStandIn';
 import { issuerTransaction, openingAlone, ownerList, tabWorld, termsJson, type TabWorld } from './__tests__/tabOpenFixtures';
 import { compileV1 } from './__tests__/v1Message';
+// C4: the typed name's keeper, loaded as a page using connect's React entry loads it.
+import { accountNameStatus, nameAtCreate, resetAccountNamesForTests } from './accountName';
 
 // The page's device key function: here the stand-in (the SDK entry's storage shape), in a store that
 // structured-clones like IndexedDB (none in happy-dom).
@@ -462,5 +464,35 @@ describe('openTab', () => {
       expect(entry.raw).not.toContain('"prf"');
       for (const form of forms) expect(entry.raw).not.toContain(form);
     }
+  });
+});
+
+// C4 (Builder's Brief 60), his road: an Account made at Create and set up by a Tab's opening, with no Account-opening
+// screen. Connect sends the typed name itself once the opening's first step is prepared (its owner's list carries the
+// set-up), and the store's answer clears the kept name.
+describe('C4: the typed name after a Tab opening that does its own set-up', () => {
+  it('sends ONE PATCH with the typed name after the opening\'s first prepared step, and clears what it kept', async () => {
+    localStorage.clear();
+    resetAccountNamesForTests();
+    nameAtCreate(CREDENTIAL, 'Branch');
+    const quote = await quoted();
+    const patched: Array<{ name: string; after: string[] }> = [];
+    const standIn = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'PATCH') {
+        patched.push({ name: JSON.parse(String(init.body)).ownerName, after: calls.map(entry => `${entry.method} ${path(entry.url)}`) });
+        return json({ owner: { name: 'Branch', kind: 'person' } });
+      }
+      return standIn(url, init);
+    }));
+    const opener = quote.opener;
+    const message = openingMessage(opener, { proof: false });
+    replies.push(me(), prompt(0, 1, ownerList(world(opener), { mode: 'permission' })), landedPrompt(0, 'open-tab-opening'),
+      openerStep(opener, {}, message), opened('op_open'));
+    expect(await openTab({ identity, deviceKey, quote, programs: PROGRAMS })).toMatchObject({ status: 'open' });
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    expect(patched.map(entry => entry.name)).toEqual(['Branch']);
+    expect(patched[0].after).toEqual(['GET /me', 'POST /tabs/open/prepare']);
+    expect(accountNameStatus(CREDENTIAL)).toEqual({ kept: false, problem: null });
   });
 });

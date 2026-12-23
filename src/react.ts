@@ -60,6 +60,7 @@ export type { DexterConnectSettings, DexterSessionTransport } from './storageNam
 export type { DexterAccountSessionState } from './accountSession';
 export {
   useDexterAccountName,
+  useDexterAccountNameStatus,
   saveAccountName,
   rememberAccountName,
   rememberOverviewName,
@@ -68,7 +69,7 @@ export {
   DEFAULT_ACCOUNT_NAME,
   ACCOUNT_NAME_MAX,
 } from './accountName';
-export type { AccountNameSave } from './accountName';
+export type { AccountNameSave, DexterAccountNameStatus } from './accountName';
 export { DexterAccountEntry, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
 export type { DexterAccountEntryProps } from './DexterAccountEntry';
 export { DexterAccountApproval, useDexterApprovalGate } from './DexterAccountApproval';

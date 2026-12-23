@@ -8,6 +8,7 @@
 
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import type { AccountIdentityResult } from './accountIdentity';
+import { accountNameOccasion, accountNameOccasionsHeard } from './accountNameOccasions';
 import { base64urlToBytes, bytesToBase64url } from './base64';
 import { sessionTransport } from './storageNamespace';
 import {
@@ -1053,7 +1054,29 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
   const unsettled = record(pending) && text(pending.operationId) && isFlowName(pending.flow) &&
     text(pending.step, 80)
     ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
-  return Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
+  const overview: AccountOverview = Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
+  // A later page load: the keeper sends a kept name when the store holds none (C4).
+  nameOccasionNow(config.identity, overview);
+  return overview;
+}
+
+/** C4: the typed name's keeper hears of each overview, each opening's end and its steps (accountNameOccasions.ts). */
+const nameOccasionNow = accountNameOccasion;
+/** The opening's config with the keeper's step occasions: the app's onStep sees every view first, exactly as before. */
+function withNameOccasions<T extends AccountOperationConfig>(config: T): T {
+  if (!accountNameOccasionsHeard()) return config;
+  const taken = new Set<string>();
+  return {
+    ...config,
+    onStep: (view: AccountStepView) => {
+      config.onStep?.(view);
+      if (view.phase === 'preparing') return;
+      // Once per step once it is prepared, and again at its confirmation.
+      if (view.phase !== 'confirmed' && taken.has(view.step)) return;
+      taken.add(view.step);
+      nameOccasionNow(config.identity);
+    },
+  };
 }
 
 function ownerFrom(value: unknown): AccountOwner | null {
@@ -1240,9 +1263,11 @@ export async function openAccount(config: AccountOperationConfig): Promise<Dexte
     step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
     stopAll: null, signature: null, phase: 'preparing',
   });
-  await runFlow(config, SETUP_ROUTE, {});
+  await runFlow(withNameOccasions(config), SETUP_ROUTE, {});
   const account = await getAccount(config);
   if (!account) malformed();
+  // The Account is open: the keeper's occasion (C4), in case no step's own was taken.
+  nameOccasionNow(config.identity);
   return account;
 }
 
@@ -2136,7 +2161,7 @@ export async function openTab(config: AccountOperationConfig & ({
   const seen: { early?: Extract<TabOpenEarly, { status: 'recorded' }> | OpenTabRaced; shown?: AccountStepMembers; approved?: AccountStepMembers } = {};
   const body = { ...quote.request, opener: { credential: key.address }, quoteId: quote.quoteId, ...(identityGrantId ? { identityGrantId } : {}) };
   try {
-    const result = await runFlow(config, TAB_OPEN_ROUTE, body,
+    const result = await runFlow(withNameOccasions(config), TAB_OPEN_ROUTE, body,
       (step, _prepared, answer) => checkTabPrompt(step, answer),
       {
         early: answer => {
@@ -2199,6 +2224,8 @@ export async function openTab(config: AccountOperationConfig & ({
     if (result.outcome.tabId !== quote.terms.tab || result.outcome.state !== 'open') malformed();
     const grant = result.outcome.identityGrantId ?? null;
     if (identityGrantId !== undefined && grant !== identityGrantId) malformed();
+    // The Tab is open, so the Account's set-up has been done: the keeper's occasion (C4).
+    nameOccasionNow(config.identity);
     return Object.freeze({
       status: 'open', signatures: result.signatures, tabId: quote.terms.tab, state: 'open', terms: quote.terms, identityGrantId: grant,
     });
