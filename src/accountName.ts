@@ -34,10 +34,12 @@ export function accountNameFrom(overview: Pick<AccountOverview, 'owner' | 'passk
 /**
  * `stored`: Dexter keeps the name. `passkey-only`: the API doesn't keep names
  * (404/405), so only the passkey carries it. `refused`: the API turned the
- * name down (invalid_name, or wrong_step before opening has started).
- * `failed`: no answer.
+ * name itself down (invalid_name, a bare 400 or 409). `not-yet` (0.43.1): the
+ * Account's set-up has not begun, or Dexter has not let this passkey in yet
+ * (wrong_step); not the name's fault, and a name kept from Create stays kept.
+ * `failed`: no answer, or any other error.
  */
-export type AccountNameSave = 'stored' | 'passkey-only' | 'refused' | 'failed';
+export type AccountNameSave = 'stored' | 'passkey-only' | 'refused' | 'not-yet' | 'failed';
 
 const codeOf = (cause: unknown) => (cause as { code?: string } | null)?.code ?? '';
 
@@ -54,7 +56,8 @@ export async function saveAccountName(identity: AccountIdentityResult, name: str
   } catch (cause) {
     const code = codeOf(cause);
     if (code === 'not_found' || code === 'http_404' || code === 'http_405') return 'passkey-only';
-    if (code === 'invalid_name' || code === 'wrong_step' || code === 'http_400' || code === 'http_409') return 'refused';
+    if (code === 'wrong_step') return 'not-yet';
+    if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') return 'refused';
     return 'failed';
   }
 }
@@ -341,7 +344,7 @@ listenForAccountNameOccasions((identity, overview, ended) => {
   if (ended) openingsEnded.add(id);
   if (overview) {
     if (!readKept(id)) return;
-    if (overview.owner?.name && isBearer(identity)) { dropKept(id); return; }
+    if (overview.owner?.name && isBearer(identity)) { rememberAccountName(id, overview.owner.name); dropKept(id); return; }
     if (!overview.owner?.name && !overview.account) return;
   }
   void sendKept(id, identity);
@@ -379,10 +382,15 @@ const sessionEnded = (code: string) =>
   code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required';
 
 /**
- * The signed-in Account's name, or null when none is known. Reads the
- * overview once per sign-in when nothing has told the page the name yet.
- * Pass an identity to name a sign-in the host keeps itself; pass null to
- * read nothing.
+ * The signed-in Account's name, or null when none is known. In this order: the
+ * owner name the store holds, once connect has read one for this passkey; else
+ * the name typed at Create while it is kept (a refused one too, and the page's
+ * own copy when storage is refused), after a reload as well; else the
+ * passkey's label; else null. An owner name read by cookie while a name is
+ * kept is not proof of whose it is, so the kept name shows until the store has
+ * answered connect's fill. Reads the overview once per sign-in when nothing
+ * has told the page the name yet. Pass an identity to name a sign-in the host
+ * keeps itself; pass null to read nothing.
  */
 export function useDexterAccountName(identity?: AccountIdentityResult | null): string | null {
   const own = useAccountSessionStore(identity === undefined);
@@ -400,12 +408,14 @@ export function useDexterAccountName(identity?: AccountIdentityResult | null): s
         if (sessionEnded(codeOf(cause)) && currentAccountSession() === subject) clearAccountSession();
       });
   }, [subject, id]);
-  return id ? names.get(id) ?? null : null;
+  // A kept entry exists only while the store has not answered that it holds a name (C9).
+  return id ? readKept(id)?.name ?? names.get(id) ?? null : null;
 }
 
 /** The Account's name with what connect knows of the name typed at Create: kept until the store has it, and why not yet. */
 export interface DexterAccountNameStatus {
-  /** As useDexterAccountName: the name to show, the typed one while it is kept. */
+  /** As useDexterAccountName, the same name: the store's owner name once read, else the typed one while it is kept
+   * (after a reload too), else the passkey's label. */
   readonly name: string | null;
   /** The name typed at Create is kept because the store does not hold it yet. */
   readonly kept: boolean;

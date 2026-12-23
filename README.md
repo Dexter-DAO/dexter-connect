@@ -280,6 +280,10 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.43.1
+
+- `AccountNameSave`, the answer of `saveAccountName`, has a fifth member, `'not-yet'`, for `wrong_step`, which 0.43.0 answered as `'refused'`. Code that switches over every answer needs a case for it.
+
 ## What changes in 0.43.0
 
 The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and off by default. For a page that does not set it, 0.43.0 behaves as 0.42.0 except in these ways:
@@ -503,7 +507,13 @@ or `null` to read nothing.
 
 - `rememberOverviewName(credentialId, overview)`: a page that read the overview for its own reasons hands the name over.
 - `rememberAccountName(credentialId, name)`: after a rename, every part of the page shows the new name.
-- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns `'stored'`, `'passkey-only'` (the API doesn't keep names), `'refused'` or `'failed'`.
+- `saveAccountName(identity, name)` saves it with `setOwnerName` and never throws. It returns one of five answers:
+  - `'stored'`: Dexter keeps the name.
+  - `'passkey-only'`: the API doesn't keep names (404, 405), so only the passkey carries it.
+  - `'refused'`: Dexter turned the name itself down (`invalid_name`, a bare 400 or 409).
+  - `'not-yet'` (new in 0.43.1): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault, and a name kept from Create stays kept.
+  - `'failed'`: no answer, or any other error.
+- The hooks' name, in order: the owner name Dexter holds, once connect has read one for this passkey; else the name typed at Create while it is kept, after a reload too, a refused one included; else the passkey's label. So a Rename field can open with the kept name.
 - `accountNameFrom(overview)`, `DEFAULT_ACCOUNT_NAME` ("Dexter Account") and `ACCOUNT_NAME_MAX` (80).
 
 Since 0.43.1 the name typed at Create reaches the Account by itself on any page that loads connect's React entry

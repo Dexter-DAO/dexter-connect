@@ -41,7 +41,7 @@ function signInOf(credentialId: string, token?: string): AccountIdentityResult {
   };
 }
 
-type Person = { account: unknown; owner: { name: string | null; kind: string } | null };
+type Person = { account: unknown; owner: { name: string | null; kind: string } | null; passkey?: { name: string; createdAt: null } };
 type Sent = { method: string; path: string; body: Record<string, unknown> | null; as: string | null };
 type FillReply = Response | Error | ((body: Record<string, unknown>, who: string) => Promise<Response>);
 let store: {
@@ -76,7 +76,9 @@ beforeEach(() => {
     store.sent.push({ method, path, body, as: who });
     if (!who) return json({ error: 'unauthorized' }, 401);
     const person = store.people[who];
-    if (method === 'GET' && path === '/me') return json({ account: person.account, owner: person.owner });
+    if (method === 'GET' && path === '/me') {
+      return json({ account: person.account, owner: person.owner, ...(person.passkey ? { passkey: person.passkey } : {}) });
+    }
     if (method === 'POST' && path === FILL) {
       if (store.oldStore) return json({ error: 'not_found' }, 404);
       const reply = store.fill.shift();
@@ -635,5 +637,110 @@ describe('C8: what was left after C6 and C7', () => {
     await settle();
     expect(store.people[A].owner?.name).toBe('Alice');
     expect(kept(A)).toBeNull();
+  });
+});
+
+// C9: the name both hooks return: the owner name connect has read for this passkey, else the kept name, else the
+// passkey's label, else null.
+describe('C9: after a reload connect still says which name is waiting', () => {
+  /** Renders both hooks for `identity` in this load's React; returns what each saw last. */
+  async function both(page: Awaited<ReturnType<typeof load>>, identity: AccountIdentityResult) {
+    const { render } = await import('./testRender');
+    const { act } = await import('react');
+    const seen = { name: [] as Array<string | null>, status: [] as Array<string | null> };
+    function Reader() {
+      seen.name.push(page.useDexterAccountName(identity));
+      seen.status.push(page.useDexterAccountNameStatus(identity).name);
+      return null;
+    }
+    const view = await render(<Reader/>);
+    await act(async () => { await settle(); });
+    return { last: () => [seen.name.at(-1), seen.status.at(-1)], view, act };
+  }
+
+  it('create, reload, an overview with no owner name: both hooks return the typed name', async () => {
+    (await load()).nameAtCreate(A, 'Alice');
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    const seen = await both(page, alice);
+    expect(store.sent.map(entry => `${entry.method} ${entry.path}`)).toContain('GET /me');
+    expect(seen.last()).toEqual(['Alice', 'Alice']);
+    await seen.view.unmount();
+  });
+
+  it('the same when the overview carries the passkey\'s own label', async () => {
+    (await load()).nameAtCreate(A, 'Alice');
+    store.people[A].passkey = { name: 'Phone', createdAt: null };
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    const seen = await both(page, alice);
+    expect(seen.last()).toEqual(['Alice', 'Alice']);
+    await seen.view.unmount();
+  });
+
+  it('a refused name is still the one returned', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    store.people[A].account = READY;
+    store.people[A].passkey = { name: 'Phone', createdAt: null };
+    page.nameAtCreate(A, 'Alice');
+    store.fill.push(json({ error: 'invalid_name' }, 400));
+    const later = await load();
+    later.signIn(alice);
+    const seen = await both(later, alice);
+    expect(later.accountNameStatus(A).problem).toBe('refused');
+    expect(seen.last()).toEqual(['Alice', 'Alice']);
+    await seen.view.unmount();
+  });
+
+  it('the store holds another name (owner_name_already_set, by cookie): the entry goes, and the store\'s name shows after the next overview', async () => {
+    (await load('cookie')).nameAtCreate(A, 'Alice');
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.people[A] = { account: READY, owner: { name: 'Bob', kind: 'person' } };
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    store.fill.push(async (body, who) => { await gate; return fillDefault(body, who); });
+    const seen = await both(page, alice);
+    // The hook's own read was by cookie: not proof. Until the store answers the fill, the kept name shows.
+    expect(fills().map(fill => fill.as)).toEqual([A]);
+    expect(seen.last()).toEqual(['Alice', 'Alice']);
+    await seen.act(async () => { release(); await settle(); });
+    expect(kept(A)).toBeNull();
+    await seen.act(async () => { await page.getAccountOverview({ identity: alice }); await settle(); });
+    expect(seen.last()).toEqual(['Bob', 'Bob']);
+    await seen.view.unmount();
+  });
+
+  it('storage refused: the page\'s own copy is returned, over a passkey label an overview handed over', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    const refuse = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse, clear: refuse, key: refuse, get length() { return refuse(); } });
+    page.nameAtCreate(A, 'Alice');
+    page.rememberOverviewName(A, { owner: null, passkey: { name: 'Phone', createdAt: null } });
+    const seen = await both(page, alice);
+    expect(page.accountNameStatus(A).keptIn).toBe('page');
+    expect(seen.last()).toEqual(['Alice', 'Alice']);
+    await seen.view.unmount();
+  });
+
+  it('saveAccountName answers not-yet for wrong_step, and the kept entry stays; invalid_name is still refused', async () => {
+    const page = await load();
+    const alice = signInOf(A, 'token-alice');
+    page.signIn(alice);
+    page.nameAtCreate(A, 'Alice');
+    // No Account yet: the store answers the plain PATCH with wrong_step.
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'wrong_step' }, 409));
+    expect(await page.saveAccountName(alice, 'Alice M')).toBe('not-yet');
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
+    vi.mocked(fetch).mockImplementationOnce(async () => json({ error: 'invalid_name' }, 400));
+    expect(await page.saveAccountName(alice, 'Alice M')).toBe('refused');
+    expect(kept(A)).toMatchObject({ name: 'Alice' });
   });
 });
