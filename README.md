@@ -298,9 +298,10 @@ write is judged under whoever the cookie is, and a dropped answer stays "not kno
 - **Sign out on a tab whose person is gone** is done for them: it resolves, nobody else is signed out, and the tab follows
   to whoever is signed in now; `onSessionForgotten` says the passkey before was `'replaced'`. **Sign out everywhere** could
   not be done for them: it throws `not_this_passkey`, and the tab follows.
-- **A flow** refused this way at its `prepare` ends with `not_this_passkey` before any prompt; an approval already
-  prompted whose `complete` is refused this way is a definite failure, not `AccountOperationUnsettledError`: nothing was
-  sent.
+- **A flow** refused this way at its `prepare` ends with `not_this_passkey` before any prompt. An approval already
+  prompted whose `complete` is refused this way the first time it is sent is a definite failure: nothing was sent. When the
+  first answer was lost and only the repeat is refused, the first may have gone through: that ends as
+  `AccountOperationUnsettledError`, as any lost reply does.
 - **New exports**, for a page that calls Dexter itself (its own grants or identity client), so no page copies the
   comparison: `ensureAnswerIsForSignIn(response, signIn, { write })` compares Dexter's answer with the sign-in it was
   asked for, has connect ask whose session it is, and throws `not_this_passkey` (with `written: 'unknown'` for a write
