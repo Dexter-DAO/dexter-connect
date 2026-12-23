@@ -280,6 +280,33 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.45.0
+
+**A page must not believe itself protected on an older store.** Every write of connect's now names the passkey it is made
+for (the request header `x-dexter-for-passkey`), and a store that knows it refuses another person's write before it does
+anything. Today's live store already lets the header through and does not look at it, so no write fails against it and
+no order is needed between the page and the store. An answer without `x-dexter-session-passkey` is an older store's: there a
+write is judged under whoever the cookie is, and a dropped answer stays "not known".
+
+- **Every write says whom it is for.** Every request to the Account API that is not a GET, and the session's sign-out (both
+  scopes), carries `x-dexter-for-passkey`, by cookie and by token, once, in the browser's own form (base64url without
+  padding). An app changes nothing.
+- **The store's own refusal means nothing was done.** When Dexter answers `409 not_this_passkey` from another person's
+  session, the error carries no `details`: nothing was done under this sign-in; the browser is now signed in as someone
+  else. The tab follows. When the session is still this person's after connect asks, whether the write went through is
+  not known (`details.written === 'unknown'`), as before.
+- **Sign out on a tab whose person is gone** is done for them: it resolves, nobody else is signed out, and the tab follows
+  to whoever is signed in now; `onSessionForgotten` says the passkey before was `'replaced'`. **Sign out everywhere** could
+  not be done for them: it throws `not_this_passkey`, and the tab follows.
+- **A flow** refused this way at its `prepare` ends with `not_this_passkey` before any prompt; an approval already
+  prompted whose `complete` is refused this way is a definite failure, not `AccountOperationUnsettledError`: nothing was
+  sent.
+- **New exports**, for a page that calls Dexter itself (its own grants or identity client), so no page copies the
+  comparison: `ensureAnswerIsForSignIn(response, signIn, { write })` compares Dexter's answer with the sign-in it was
+  asked for, has connect ask whose session it is, and throws `not_this_passkey` (with `written: 'unknown'` for a write
+  that is not the store's own refusal); `writeHeadersForSignIn(signIn)` gives the header a write carries. Type:
+  `DexterSignInPasskey`.
+
 ## What changes in 0.44.1
 
 An app changes nothing. With the session cookie a browser can change person while a tab still shows the one before. Dexter
@@ -296,6 +323,8 @@ What an app does with `not_this_passkey`:
 - **From a call that changes something by itself** (`denyConnectionRequest`, `declineConnectionPayment`, `createGrant`,
   `approveGrant`, `revokeGrant`), the error carries `details.written === 'unknown'`: the answer was dropped, so whether it
   went through is not known. **Never offer the same press again at once.** Read the state again first and show that.
+  Since 0.45.0, when it carries no `details` it is the store's own refusal: nothing was done under this sign-in; the
+  browser is now signed in as someone else.
 - **Inside a flow** (opening, sending, a Tab, an agent's permission) an approval already sent ends as
   `AccountOperationUnsettledError`, as any lost reply does: check the operation, never approve again blindly.
 
