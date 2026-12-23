@@ -100,8 +100,10 @@ describe('useDexterAccountSession', () => {
     const withProof = { ...identity(), refusalProof: { accessToken: 'private-request-proof' } };
     await act(async () => latest.accept(withProof as AccountIdentityResult));
     expect(latest.identity && 'refusalProof' in latest.identity).toBe(false);
-    expect(sessionStorage.length).toBe(1);
+    // C12: the token, and its sign-in's passkey id beside it; never the proof.
+    expect(sessionStorage.length).toBe(2);
     expect(sessionStorage.getItem(KEY)).toBe('only-for-dexter');
+    expect(sessionStorage.getItem('dexter.account.credential-session-passkey.v1')).toBe(latest.identity!.credential.credentialId);
     expect(localStorage.length).toBe(0);
   });
 

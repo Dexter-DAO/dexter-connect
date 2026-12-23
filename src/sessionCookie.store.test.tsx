@@ -24,6 +24,7 @@ import { configureDexterConnect, resetConnectSettingsForTests } from './storageN
 import { flush, render, type RenderHandle } from './testRender';
 
 const KEY = 'dexter.account.credential-session.v1';
+const PASSKEY_KEY = 'dexter.account.credential-session-passkey.v1';
 const CHANNEL = 'dexter.account.session-changed.v1';
 const SESSION_URL = 'https://api.dexter.cash/api/connect/account-identity/session';
 const A = 'AAAAAAAAAAAAAAAAAAAAAA', B = 'AQEBAQEBAQEBAQEBAQEBAQ';
@@ -672,6 +673,8 @@ describe('C2. a stored token under the cookie transport', () => {
   ])('5. %s: only this page\'s session key is deleted, when the store starts; another namespace\'s token and connect\'s other keys stay', async (_label, ns) => {
     configureDexterConnect(ns === null ? { sessionTransport: 'cookie' } : { storageNamespace: ns, sessionTransport: 'cookie' });
     const mine = ns === null ? KEY : `dexter-ns:${ns}:${KEY}`;
+    // C12: the passkey id beside the token goes with it, unread.
+    const minePasskey = ns === null ? PASSKEY_KEY : `dexter-ns:${ns}:${PASSKEY_KEY}`;
     const others: Record<string, string> = {
       [ns === null ? `dexter-ns:run:${KEY}` : KEY]: 'token-other',
       [`dexter-ns:other:${KEY}`]: 'token-other-namespace',
@@ -687,14 +690,15 @@ describe('C2. a stored token under the cookie transport', () => {
     await settle();
     // The first ask is still unanswered: the key went when the store started.
     expect(sent).toHaveLength(1);
-    expect(storage.calls).toEqual([['removeItem', mine, 0]]);
+    expect(storage.calls).toEqual([['removeItem', mine, 0], ['removeItem', minePasskey, 0]]);
     expect(Object.fromEntries(storage.values)).toEqual(others);
     await act(async () => { first.release(reply(401)); });
     await settle();
     expect(latest).toMatchObject({ identity: null, loading: false });
     expect(withAuthorization()).toEqual([]);
-    expect(storage.calls.filter(([, name]) => name !== mine)).toEqual([]);
+    expect(storage.calls.filter(([, name]) => name !== mine && name !== minePasskey)).toEqual([]);
     expect(readsOf(storage.calls, mine)).toEqual([]);
+    expect(readsOf(storage.calls, minePasskey)).toEqual([]);
     expect(Object.fromEntries(storage.values)).toEqual(others);
     expect(localStorage.length).toBe(local.length);
     for (const name of local) expect(localStorage.getItem(name)).toBe('kept');
@@ -712,7 +716,9 @@ describe('C2. a stored token under the cookie transport', () => {
     });
     expect(latest.identity?.session).toEqual({ tokenType: 'Bearer', accessToken: 'token-a', expiresAt: LATER, expiresIn: expect.any(Number) });
     expect(storage.values.get(KEY)).toBe('token-a');
-    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 1]]);
+    // C12: the passkey id is written beside the token.
+    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 1], ['setItem', PASSKEY_KEY, 1]]);
+    expect(storage.values.get(PASSKEY_KEY)).toBe(latest.identity!.credential.credentialId);
   });
 
   it.each<[string, { read?: boolean; remove?: boolean }]>([
@@ -767,7 +773,8 @@ describe('C2. a stored token under the cookie transport', () => {
     await load();
     await act(async () => latest.accept(bearerIdentity('token-b', B)));
     expect(storage.values.get(KEY)).toBe('token-b');
-    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 0]]);
+    // C12: the passkey id is written beside the token.
+    expect(storage.calls).toEqual([['getItem', KEY, 0], ['setItem', KEY, 0], ['setItem', PASSKEY_KEY, 0]]);
   });
 });
 

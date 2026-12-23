@@ -15,6 +15,8 @@ import { getActiveHandle, setActiveHandle } from './walletStore';
 // Today's names, written out: the test that unset means unchanged.
 const TODAY = {
   session: 'dexter.account.credential-session.v1',
+  // C12: the passkey id of the stored token's sign-in, beside it.
+  sessionPasskey: 'dexter.account.credential-session-passkey.v1',
   active: 'dexter:passkey:userHandle',
   roster: 'dexter:passkey:wallets',
   pending: 'dexter:pending-wallet-creation:v1',
@@ -58,8 +60,9 @@ describe('storage namespace unset', () => {
     savePendingCreation(pending('cred-live'));
     const proofs = new MemoryStorage();
     proofStore(proofs).save(HANDLE, proof('proof-live'));
-    expect(keysOf(sessionStorage)).toEqual([TODAY.session]);
+    expect(keysOf(sessionStorage)).toEqual([TODAY.sessionPasskey, TODAY.session]);
     expect(sessionStorage.getItem(TODAY.session)).toBe('token-live');
+    expect(sessionStorage.getItem(TODAY.sessionPasskey)).toBe('Y3JlZGVudGlhbC1pZA');
     expect(keysOf(localStorage)).toEqual([TODAY.active, TODAY.pending, TODAY.roster].sort());
     expect(localStorage.getItem(TODAY.active)).toBe(HANDLE);
     expect([...proofs.values.keys()]).toEqual([`${TODAY.proofPrefix}${HANDLE}`]);
@@ -88,6 +91,8 @@ describe('storage namespace set', () => {
     const proofs = new MemoryStorage();
     proofStore(proofs).save(HANDLE, proof('proof-run'));
     expect(sessionStorage.getItem('dexter-ns:purchase-run:dexter.account.credential-session.v1')).toBe('token-run');
+    expect(sessionStorage.getItem('dexter-ns:purchase-run:dexter.account.credential-session-passkey.v1')).toBe('Y3JlZGVudGlhbC1pZA');
+    expect(sessionStorage.getItem(TODAY.sessionPasskey)).toBeNull();
     expect(localStorage.getItem('dexter-ns:purchase-run:dexter:passkey:userHandle')).toBe(HANDLE);
     expect(localStorage.getItem('dexter-ns:purchase-run:dexter:passkey:wallets')).toContain(HANDLE);
     expect(localStorage.getItem('dexter-ns:purchase-run:dexter:pending-wallet-creation:v1')).toContain('cred-run');

@@ -123,6 +123,37 @@ describe('C7: onBeforeSignOut runs first on every ending the control starts', ()
     expect(session.signOut).not.toHaveBeenCalled();
   });
 
+  // C12: the hook is told whose session and why.
+  it('is told { credentialId, reason: \'pressed\' } for Sign out', async () => {
+    const onBeforeSignOut = vi.fn(async (_ending: unknown) => undefined);
+    await signedIn({ onBeforeSignOut });
+    await click(button('Sign out'));
+    await flush();
+    expect(onBeforeSignOut).toHaveBeenCalledWith({ credentialId: identity.credential.credentialId, reason: 'pressed' });
+  });
+
+  it('is told { credentialId, reason: \'ended\' } for a session the Account API stopped accepting', async () => {
+    const onBeforeSignOut = vi.fn(async (_ending: unknown) => undefined);
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut, onSignOut });
+    portfolio.error = 'unauthorized';
+    await view!.rerender(<><Page/><DexterAccountControl onBeforeSignOut={onBeforeSignOut} onSignOut={onSignOut}/></>);
+    await flush(); await flush();
+    expect(onBeforeSignOut).toHaveBeenCalledWith({ credentialId: identity.credential.credentialId, reason: 'ended' });
+    expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
+  it('a hook that takes no argument still works', async () => {
+    let ran = 0;
+    const onSignOut = vi.fn();
+    await signedIn({ onBeforeSignOut: () => { ran += 1; }, onSignOut });
+    await click(button('Sign out'));
+    await flush();
+    expect(ran).toBe(1);
+    expect(isSignedIn()).toBe(false);
+    expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
   // C8: a sign-out cannot be held, and after the wait only the session that ended is forgotten.
   it('a hook that never settles: the sign-out goes on after 3 seconds', async () => {
     const onBeforeSignOut = vi.fn(() => new Promise<void>(() => undefined));

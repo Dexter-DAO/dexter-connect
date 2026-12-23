@@ -6,6 +6,7 @@ import { ConnectError } from './types';
 import { signInAccountIdentity, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
 import { useDexterAccountName } from './accountName';
 import { currentAccountSession, useAccountSessionStore } from './accountSession';
+import type { DexterSignOutStarting } from './storageNamespace';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
@@ -52,10 +53,12 @@ export interface DexterAccountControlProps {
    * Dexter's sign-out then fails. A hook that throws or rejects never stops the sign-out, and the control waits for it
    * at most 3 seconds, then goes on. After the wait, Sign out leaves alone only another passkey's sign-in that arrived
    * meanwhile (the same passkey's, renewed, is still signed out); a session the API stopped accepting is forgotten
-   * only if it is still the one held. onSignOut is not called for one left alone. For endings the session store starts itself (a 401, expiry,
-   * another tab), see `configureDexterConnect({ onSessionForgotten })`.
+   * only if it is still the one held. onSignOut is not called for one left alone. It is told whose session and why:
+   * `{ credentialId, reason: 'pressed' }` when the person pressed Sign out, `{ credentialId, reason: 'ended' }` when
+   * the Account API stopped accepting the session; a hook that takes no argument works as before. For endings the
+   * session store starts itself (a 401, expiry, another tab), see `configureDexterConnect({ onSessionForgotten })`.
    */
-  onBeforeSignOut?: () => void | Promise<void>;
+  onBeforeSignOut?: (ending: DexterSignOutStarting) => void | Promise<void>;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Shown only after the connection verifies account access. */
@@ -393,19 +396,21 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   // C7: the app's own step before any ending the control starts. Never stops the ending, nor holds it past 3 seconds.
   const beforeEnd = useRef(onBeforeSignOut);
   beforeEnd.current = onBeforeSignOut;
-  const runBeforeEnd = async () => {
+  // C12: the hook is told whose session and why: `'pressed'` (Sign out) or `'ended'` (the API stopped accepting it).
+  const runBeforeEnd = async (ending: AccountIdentityResult, reason: DexterSignOutStarting['reason']) => {
     const hook = beforeEnd.current;
     if (!hook) return;
+    const told: DexterSignOutStarting = Object.freeze({ credentialId: ending.credential.credentialId, reason });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, BEFORE_SIGN_OUT_WAIT_MS); });
-    try { await Promise.race([Promise.resolve().then(hook), waited]); } catch { /* The app's own; the sign-out goes on. */ }
+    try { await Promise.race([Promise.resolve().then(() => hook(told)), waited]); } catch { /* The app's own; the sign-out goes on. */ }
     finally { clearTimeout(timer); }
   };
   // The Account API no longer accepts the session: the app's step first, then forget it here as before.
   const sessionGone = useRef((_ended: AccountIdentityResult) => undefined as void);
   sessionGone.current = (ended: AccountIdentityResult) => {
     if (!beforeEnd.current) { signedOut.current?.(ended, 'session'); return; }
-    void runBeforeEnd().then(() => signedOut.current?.(ended, 'session'));
+    void runBeforeEnd(ended, 'ended').then(() => signedOut.current?.(ended, 'session'));
   };
   const reduced = useReducedMotion();
   const id = useId();
@@ -435,7 +440,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
     // it, so when that fails the control stays signed in and Sign out can be pressed again.
     let ended = true;
     // C7: before the request to Dexter and before this device forgets anything.
-    await runBeforeEnd();
+    await runBeforeEnd(identity, 'pressed');
     try { await signOutAccountIdentity({ identity }); }
     catch (cause) {
       if ('transport' in identity.session && (cause as { code?: string } | null)?.code !== 'account_session_required') ended = false;

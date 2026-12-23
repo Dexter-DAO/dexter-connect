@@ -2,7 +2,9 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type AccountIdentityResult } from './accountIdentity';
-import { sessionForgottenHook, sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored } from './storageNamespace';
+import {
+  sessionForgottenHook, sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored, type DexterSessionForgotten,
+} from './storageNamespace';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -20,6 +22,8 @@ import { DEXTER_API_BASE } from './trust';
 /** The session token's sessionStorage key when no storage namespace is set (storageNamespace.ts). */
 export const ACCOUNT_SESSION_STORAGE_KEY = 'dexter.account.credential-session.v1';
 const SESSION_KEY = ACCOUNT_SESSION_STORAGE_KEY;
+/** The passkey id of the stored token's sign-in, beside it in the same tab's sessionStorage (C12). */
+const SESSION_PASSKEY_KEY = 'dexter.account.credential-session-passkey.v1';
 /** The other tabs' channel when no storage namespace is set (storageNamespace.ts). */
 const CHANNEL_NAME = 'dexter.account.session-changed.v1';
 /** Becoming visible asks Dexter again at most this often. */
@@ -72,43 +76,53 @@ function setState(next: Snapshot) {
   state = next;
   for (const listener of listeners) listener();
 }
-function save(token: string | null) {
+/**
+ * Keep the session token, and beside it its sign-in's passkey id (C12: a token refused at load can then say whose it
+ * was; a passkey id is public, every overview carries it). Both are written and removed together.
+ */
+function save(token: string | null, credentialId?: string) {
   try {
-    if (token) sessionStorage.setItem(storageName(SESSION_KEY), token);
-    else sessionStorage.removeItem(storageName(SESSION_KEY));
+    if (token) {
+      sessionStorage.setItem(storageName(SESSION_KEY), token);
+      if (credentialId) sessionStorage.setItem(storageName(SESSION_PASSKEY_KEY), credentialId);
+      else sessionStorage.removeItem(storageName(SESSION_PASSKEY_KEY));
+    } else {
+      sessionStorage.removeItem(storageName(SESSION_KEY));
+      sessionStorage.removeItem(storageName(SESSION_PASSKEY_KEY));
+    }
   } catch { /* In private browsing the current page still works. */ }
 }
 
 /** Inside the app's onSessionForgotten: a hook that clears the session itself is not called again (C8). */
 let tellingForgotten = false;
-/** C8: tell the app, before anything changes, that a sign-in is being forgotten. Never stops the ending. */
-function tellForgotten(credentialId: string | null) {
+/** Tell the app, before anything changes, whose session is being forgotten and how. Never stops the ending. */
+function tellForgotten(credentialId: string, reason: DexterSessionForgotten['reason']) {
   const hook = sessionForgottenHook();
   if (!hook || tellingForgotten) return;
   tellingForgotten = true;
-  try { hook(credentialId); } catch { /* The app's own; the ending goes on. */ }
+  try { hook(Object.freeze({ credentialId, reason })); } catch { /* The app's own; the ending goes on. */ }
   finally { tellingForgotten = false; }
 }
 
-/** This tab's stored token, read before anything removes it. */
-function storedToken(): string | null {
-  try { return sessionStorage.getItem(storageName(SESSION_KEY)); } catch { return null; }
-}
 /**
- * With no sign-in held, whether a session could really have ended: while loading, in cookie mode (the cookie is the
- * browser's), or in token mode only when this tab has a stored token. A token-mode tab with nothing stored has nothing
- * to forget, whoever calls (an app's clear() on another read's 401, or an expired sign-in handed to accept).
+ * With no sign-in held: the passkey id of a token this tab stored, when a token is stored and its id beside it. Only a
+ * token tab still loading can have one (a cookie tab removes a stored token unread at its start). A token with no id
+ * beside it (written by an older connect) says nobody's: null.
  */
-function sessionCouldHaveEnded(): boolean {
-  return state.loading && (sessionTransport() === 'cookie' || storedToken() !== null);
+function storedSessionPasskey(): string | null {
+  try {
+    if (!state.loading || sessionTransport() === 'cookie' || !sessionStorage.getItem(storageName(SESSION_KEY))) return null;
+    return sessionStorage.getItem(storageName(SESSION_PASSKEY_KEY)) || null;
+  } catch { return null; }
 }
 
 /**
- * Forget the sign-in here, telling no one but the app's onSessionForgotten, first: with the passkey's id, or null at
- * load when connect never knew whose session it was. Nothing ended when nothing was held and no session could have.
+ * Forget the sign-in here, telling no one but the app's onSessionForgotten, first, with whose session it was (C12):
+ * the one held, else the passkey of a stored token. Nothing ended for a tab that never had a session it knew of.
  */
 function forget() {
-  if (state.identity || sessionCouldHaveEnded()) tellForgotten(state.identity?.credential.credentialId ?? null);
+  const ended = state.identity?.credential.credentialId ?? storedSessionPasskey();
+  if (ended) tellForgotten(ended, 'ended');
   generation++;
   clearTimeout(expiryTimer);
   stopRetrying();
@@ -127,7 +141,7 @@ function keep(result: AccountIdentityResult): boolean {
   if (!Number.isFinite(remaining) || remaining <= 0) { forget(); return false; }
   // A sign-in that replaces another passkey's ends that one (C8).
   const held = state.identity;
-  if (held && held.credential.credentialId !== identity.credential.credentialId) tellForgotten(held.credential.credentialId);
+  if (held && held.credential.credentialId !== identity.credential.credentialId) tellForgotten(held.credential.credentialId, 'replaced');
   generation++;
   clearTimeout(expiryTimer);
   stopRetrying();
@@ -135,7 +149,8 @@ function keep(result: AccountIdentityResult): boolean {
   // A cookie session is never stored; a token this tab kept from an earlier sign-in is stale and goes. With the session
   // cookie setting nothing is written at all: a stored token is never read back there (`restore`), so a Bearer session
   // the page accepted is held in memory only, for this page.
-  save('accessToken' in identity.session && sessionTransport() !== 'cookie' ? identity.session.accessToken : null);
+  save('accessToken' in identity.session && sessionTransport() !== 'cookie' ? identity.session.accessToken : null,
+    identity.credential.credentialId);
   setState({ identity, loading: false, unreachable: false });
   const scheduleExpiry = () => {
     const left = identity.session.expiresAt * 1000 - Date.now();

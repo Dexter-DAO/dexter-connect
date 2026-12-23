@@ -56,7 +56,9 @@ export type { DexterAccountControlProps } from './DexterAccountControl';
 export { useDexterAccountSession } from './accountSession';
 // The same one setting as the root entry's: call it before the first component reads a store.
 export { configureDexterConnect, storageNamespace } from './storageNamespace';
-export type { DexterConnectSettings, DexterSessionTransport } from './storageNamespace';
+export type {
+  DexterConnectSettings, DexterSessionEnding, DexterSessionForgotten, DexterSessionTransport, DexterSignOutStarting,
+} from './storageNamespace';
 export type { DexterAccountSessionState } from './accountSession';
 export {
   useDexterAccountName,

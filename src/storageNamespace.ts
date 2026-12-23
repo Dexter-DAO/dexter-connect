@@ -7,6 +7,9 @@
 //
 // The stores connect writes, all named through `storageName` below:
 //   sessionStorage  dexter.account.credential-session.v1     the Account sign-in's session token (accountSession.ts)
+//   sessionStorage  dexter.account.credential-session-passkey.v1
+//                                                            the passkey id of that token's sign-in, written and removed
+//                                                            with it, so a refused token says whose it was (accountSession.ts)
 //   localStorage    dexter:passkey:userHandle                 the active Wallet's handle (walletStore.ts)
 //   localStorage    dexter:passkey:wallets                    the Wallet roster (walletStore.ts)
 //   localStorage    dexter:wallet-identity-proof-session:<h>  one Wallet's proof session (walletProofSession.ts)
@@ -46,24 +49,37 @@ export interface DexterConnectSettings {
    */
   readonly sessionTransport?: DexterSessionTransport;
   /**
-   * Called, synchronously, every time connect's session store forgets a sign-in, BEFORE anything is changed: with the
-   * passkey id being forgotten, or `null` when connect never knew whose it was. The endings that reach it, all through
-   * the store's one `forget()` or `keep()`:
-   * - a 401 at load: the stored token's restore (token mode, `null`), or the cookie ask (cookie mode, `null`: the cookie
-   *   is the browser's, so no tab of it is signed in);
-   * - a later 401 for a cookie session, when the page becomes visible or another tab pings;
-   * - the session's expiry (its timer, or a sign-in handed over already expired);
+   * Called, synchronously, when a session connect KNEW ends, BEFORE anything is changed, always with whose it was:
+   * `{ credentialId, reason }`. Never for a tab that never had one, in either mode, and never with an unknown passkey.
+   * `reason: 'ended'`, for the sign-in connect held (all through the session store's one `forget()`):
+   * - a 401 for a cookie session this tab held, when the page becomes visible or another tab pings;
+   * - the session's expiry, by its timer;
    * - `clear()`, `signOut()` and `signOutEverywhere()` of `useDexterAccountSession`, the account control's own sign-out
    *   and its forgetting of a session the Account API no longer accepts, and connect's own clears (accountName.ts);
-   * - a sign-in that replaces another passkey's (`keep()`, with the replaced passkey's id).
-   * Not called when nothing ended: a token-mode tab with no sign-in and no stored token has nothing to forget, whoever
-   * calls (its start, an app's `clear()`, an expired sign-in handed to `accept`), and the same session confirmed again
-   * changes nothing. It runs after a sign-out's request to Dexter, never before it: an app that
-   * must act before that request uses its own step, or the account control's `onBeforeSignOut`. A hook that throws
-   * never stops the ending; one that itself clears the session is not called again from inside itself.
+   * - a token this tab stored that Dexter refuses (401) at load, with the passkey id connect stored beside it.
+   * `reason: 'replaced'`: another passkey's sign-in took the place of the one held (`keep()`).
+   * NOT called: a cookie tab whose first ask finds no session (a 401 at load is "no session found", not an ending); a
+   * token tab with no sign-in and no stored token, whoever calls (its start, an app's `clear()`, an expired sign-in
+   * handed to `accept`); a stored token with no passkey id beside it (an older connect wrote it) that is refused; the
+   * same passkey's session confirmed or renewed. It runs after a sign-out's request to Dexter, never before it: an app
+   * that must act before that request uses its own step, or the account control's `onBeforeSignOut`. A hook that
+   * throws never stops the ending; one that itself clears the session is not called again from inside itself.
    */
-  readonly onSessionForgotten?: (credentialId: string | null) => void;
+  readonly onSessionForgotten?: (ended: DexterSessionForgotten) => void;
 }
+
+/** The one form every session-ending hook is told: whose session (its passkey id) and why. */
+export interface DexterSessionEnding<Reason extends string> {
+  readonly credentialId: string;
+  readonly reason: Reason;
+}
+/** What `onSessionForgotten` is told: `'ended'` (the sign-in connect held ended) or `'replaced'` (another passkey's took its place). */
+export type DexterSessionForgotten = DexterSessionEnding<'ended' | 'replaced'>;
+/**
+ * What the account control's `onBeforeSignOut` is told: `'pressed'` (the person pressed Sign out) or `'ended'` (the
+ * Account API stopped accepting the session).
+ */
+export type DexterSignOutStarting = DexterSessionEnding<'pressed' | 'ended'>;
 
 const NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 let namespace: string | null = null;
@@ -74,7 +90,7 @@ let transport: DexterSessionTransport = 'token';
 let transportRead = false;
 /** Above 0 while the hosted ceremony runs: its result goes to another origin, so it always asks for a token. */
 let tokenOnly = 0;
-let sessionForgotten: ((credentialId: string | null) => void) | null = null;
+let sessionForgotten: ((ended: DexterSessionForgotten) => void) | null = null;
 
 /**
  * Configure connect for this page. Call it once, before any connect surface reads or writes a store or calls Dexter;
@@ -118,7 +134,7 @@ export function configureDexterConnect(settings: DexterConnectSettings): void {
 }
 
 /** @internal The app's `onSessionForgotten`, or null (accountSession.ts calls it). */
-export function sessionForgottenHook(): ((credentialId: string | null) => void) | null {
+export function sessionForgottenHook(): ((ended: DexterSessionForgotten) => void) | null {
   return sessionForgotten;
 }
 

@@ -9,9 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('framer-motion', async (original) => ({ ...await original<typeof import('framer-motion')>(), useReducedMotion: () => true }));
 
 import type { AccountIdentityResult } from './accountIdentity';
+import type { DexterSessionForgotten } from './storageNamespace';
 
 const KEY = 'dexter.account.credential-session.v1';
+const PASSKEY_KEY = 'dexter.account.credential-session-passkey.v1';
 const SCAN = 'site.passport-scan';
+/** The site's kind of hook: it removes the saved scan only when the session that ended is the scan's owner's. */
+const removeOwnScan = (ended: DexterSessionForgotten) => {
+  const scan = localStorage.getItem(SCAN);
+  if (scan && (JSON.parse(scan) as { owner: string }).owner === ended.credentialId) localStorage.removeItem(SCAN);
+};
+const saveScanOf = (owner: string) => localStorage.setItem(SCAN, JSON.stringify({ owner }));
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const answer = (credentialId: string, expiresIn = 3600) => ({
   profile: 'account-identity-v1', expiresAt: nowSeconds() + expiresIn,
@@ -60,18 +68,22 @@ afterEach(async () => {
  * One tab: fresh connect, configured with `hook` as onSessionForgotten, its store read by a mounted component. Every
  * call is recorded with what the store held at that instant (so "before anything changes" can be checked).
  */
-async function tab(transport: 'token' | 'cookie', hook?: (credentialId: string | null) => void) {
+async function tab(transport: 'token' | 'cookie', hook?: (ended: DexterSessionForgotten) => void) {
   vi.resetModules();
   const session = await import('./accountSession');
   const settings = await import('./storageNamespace');
   const { render, flush } = await import('./testRender');
   const { act } = await import('react');
-  const calls: Array<{ id: string | null; held: string | null; stored: string | null }> = [];
+  const calls: Array<{ id: string; reason: string; held: string | null; stored: string | null }> = [];
   settings.configureDexterConnect({
     sessionTransport: transport,
-    onSessionForgotten: (id) => {
-      calls.push({ id, held: session.currentAccountSession()?.credential.credentialId ?? null, stored: sessionStorage.getItem(KEY) });
-      hook?.(id);
+    onSessionForgotten: (ended) => {
+      // Read so that an older connect's bare id or null is recorded too, not lost to a throw in the recorder.
+      const told = ended as unknown;
+      const shaped = told !== null && typeof told === 'object';
+      calls.push({ id: shaped ? ended.credentialId : told as string, reason: shaped ? ended.reason : '(none)',
+        held: session.currentAccountSession()?.credential.credentialId ?? null, stored: sessionStorage.getItem(KEY) });
+      if (shaped) hook?.(ended);
     },
   });
   let latest!: ReturnType<typeof session.useDexterAccountSession>;
@@ -86,55 +98,94 @@ async function tab(transport: 'token' | 'cookie', hook?: (credentialId: string |
 }
 
 describe('C8: onSessionForgotten hears of every ending, first', () => {
-  it('THE PASSPORT ROAD (token mode): a new tab with no session of its own does not call it; tab 1\'s own 401 does, and the scan goes', async () => {
-    const removeScan = () => localStorage.removeItem(SCAN);
-    // Tab 1: signed in, with a saved scan.
+  it('THE PASSPORT ROAD (token mode): a new tab with no session of its own does not call it; tab 1\'s own 401 does, with its passkey, and the scan goes', async () => {
+    // Tab 1: signed in by its stored token, with a saved scan.
     sessionStorage.setItem(KEY, 'token-a');
     tokenAnswers.push(reply(200, answer('cred-A')));
-    const first = await tab('token', removeScan);
+    const first = await tab('token', removeOwnScan);
     expect(first.state().identity?.credential.credentialId).toBe('cred-A');
-    localStorage.setItem(SCAN, 'scan-of-A');
+    // Connect keeps the passkey id beside the token (C12).
+    expect(sessionStorage.getItem(PASSKEY_KEY)).toBe('cred-A');
+    saveScanOf('cred-A');
     // Tab 2, opened by the passport app: no session and no stored token of its own (its own sessionStorage).
-    const tab1Storage = sessionStorage.getItem(KEY);
+    const tab1Storage = { token: sessionStorage.getItem(KEY)!, passkey: sessionStorage.getItem(PASSKEY_KEY)! };
     sessionStorage.clear();
-    const second = await tab('token', removeScan);
+    const second = await tab('token', removeOwnScan);
     expect(second.state()).toMatchObject({ identity: null, loading: false });
     expect(second.calls).toEqual([]);
-    expect(localStorage.getItem(SCAN)).toBe('scan-of-A');
-    // Tab 1's own session ends: its next load's restore answers 401. The hook IS called and the scan goes.
-    sessionStorage.setItem(KEY, tab1Storage!);
+    expect(localStorage.getItem(SCAN)).not.toBeNull();
+    // Tab 1's own session ends: its next load's restore answers 401. The hook IS called, with A, and the scan goes.
+    sessionStorage.setItem(KEY, tab1Storage.token);
+    sessionStorage.setItem(PASSKEY_KEY, tab1Storage.passkey);
     tokenAnswers.push(reply(401));
-    const again = await tab('token', removeScan);
-    expect(again.calls).toEqual([{ id: null, held: null, stored: 'token-a' }]);
+    const again = await tab('token', removeOwnScan);
+    expect(again.calls).toEqual([{ id: 'cred-A', reason: 'ended', held: null, stored: 'token-a' }]);
     expect(localStorage.getItem(SCAN)).toBeNull();
     expect(again.state()).toMatchObject({ identity: null, loading: false });
+    expect(sessionStorage.getItem(PASSKEY_KEY)).toBeNull();
+  });
+
+  it('H1: a cookie page loaded signed out beside a token tab finishing a scan: no call, the scan stays', async () => {
+    sessionStorage.setItem(KEY, 'token-a');
+    tokenAnswers.push(reply(200, answer('cred-A')));
+    await tab('token', removeOwnScan);
+    saveScanOf('cred-A');
+    // A dexter.cash page in cookie mode, loaded while the browser has no cookie session: its first ask is a 401.
+    sessionStorage.clear();
+    cookieAnswers.push(reply(401));
+    const page = await tab('cookie', removeOwnScan);
+    expect(page.state()).toMatchObject({ identity: null, loading: false });
+    expect(page.calls).toEqual([]);
+    expect(localStorage.getItem(SCAN)).not.toBeNull();
+  });
+
+  it('H1: both tabs in cookie mode, the second loaded signed out: no call, the scan stays', async () => {
+    cookieAnswers.push(reply(200, answer('cred-A')));
+    const first = await tab('cookie', removeOwnScan);
+    expect(first.state().identity?.credential.credentialId).toBe('cred-A');
+    saveScanOf('cred-A');
+    cookieAnswers.push(reply(401));
+    const second = await tab('cookie', removeOwnScan);
+    expect(second.calls).toEqual([]);
+    expect(localStorage.getItem(SCAN)).not.toBeNull();
+  });
+
+  it('an older stored token with no passkey id beside it, refused at load: no call', async () => {
+    sessionStorage.setItem(KEY, 'token-old');
+    tokenAnswers.push(reply(401));
+    const page = await tab('token', removeOwnScan);
+    expect(page.calls).toEqual([]);
+    expect(page.state()).toMatchObject({ identity: null, loading: false });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
   it('token mode, nothing stored, still loading (no reader yet): an app\'s clear() and an expired sign-in handed to accept do not call it; the scan stays', async () => {
     vi.resetModules();
     const session = await import('./accountSession');
     const settings = await import('./storageNamespace');
-    const calls: Array<string | null> = [];
-    settings.configureDexterConnect({ onSessionForgotten: id => { calls.push(id); localStorage.removeItem(SCAN); } });
-    localStorage.setItem(SCAN, 'scan-of-A');
+    const calls: DexterSessionForgotten[] = [];
+    settings.configureDexterConnect({ onSessionForgotten: ended => { calls.push(ended); localStorage.removeItem(SCAN); } });
+    saveScanOf('cred-A');
     session.clearAccountSession();
     session.acceptAccountSession(identityOf('cred-A', 'token-a', -10));
     expect(calls).toEqual([]);
-    expect(localStorage.getItem(SCAN)).toBe('scan-of-A');
+    expect(localStorage.getItem(SCAN)).not.toBeNull();
   });
 
-  it('token mode with a stored token, its restore answered 401: one call, with null', async () => {
+  it('token mode with a stored token and its passkey id, its restore answered 401: one call, with that passkey', async () => {
     sessionStorage.setItem(KEY, 'token-a');
+    sessionStorage.setItem(PASSKEY_KEY, 'cred-A');
     tokenAnswers.push(reply(401));
     const page = await tab('token');
-    expect(page.calls).toEqual([{ id: null, held: null, stored: 'token-a' }]);
+    expect(page.calls).toEqual([{ id: 'cred-A', reason: 'ended', held: null, stored: 'token-a' }]);
     expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it('a 401 at load with the cookie: called with null (the cookie is the browser\'s)', async () => {
+  // C12 changes C8's pin here: a cookie tab's first 401 is "no session found", not an ending (it was a call with null).
+  it('a 401 at load with the cookie: not called', async () => {
     cookieAnswers.push(reply(401));
     const page = await tab('cookie');
-    expect(page.calls).toEqual([{ id: null, held: null, stored: null }]);
+    expect(page.calls).toEqual([]);
   });
 
   it('a cookie session that a later ask answers 401 (the page becomes visible): called with its passkey, before it is forgotten', async () => {
@@ -145,7 +196,7 @@ describe('C8: onSessionForgotten hears of every ending, first', () => {
     await page.advance(31_000);
     await page.act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     await page.settle();
-    expect(page.calls).toEqual([{ id: 'cred-A', held: 'cred-A', stored: null }]);
+    expect(page.calls).toEqual([{ id: 'cred-A', reason: 'ended', held: 'cred-A', stored: null }]);
     expect(page.state().identity).toBeNull();
   });
 
@@ -168,7 +219,7 @@ describe('C8: onSessionForgotten hears of every ending, first', () => {
     const page = await tab('token');
     await page.act(async () => page.session.acceptAccountSession(identityOf('cred-A', 'token-a', 10)));
     await page.advance(11_000);
-    expect(page.calls).toEqual([{ id: 'cred-A', held: 'cred-A', stored: 'token-a' }]);
+    expect(page.calls).toEqual([{ id: 'cred-A', reason: 'ended', held: 'cred-A', stored: 'token-a' }]);
     expect(page.state().identity).toBeNull();
   });
 
@@ -176,7 +227,7 @@ describe('C8: onSessionForgotten hears of every ending, first', () => {
     const page = await tab('token');
     await page.act(async () => page.session.acceptAccountSession(identityOf('cred-A', 'token-a')));
     await page.act(async () => page.session.clearAccountSession());
-    expect(page.calls).toEqual([{ id: 'cred-A', held: 'cred-A', stored: 'token-a' }]);
+    expect(page.calls).toEqual([{ id: 'cred-A', reason: 'ended', held: 'cred-A', stored: 'token-a' }]);
     // Clearing again: nothing ended, not called.
     await page.act(async () => page.session.clearAccountSession());
     expect(page.calls).toHaveLength(1);
@@ -188,7 +239,7 @@ describe('C8: onSessionForgotten hears of every ending, first', () => {
     await page.act(async () => page.session.acceptAccountSession(identityOf('cred-A', 'token-a2')));
     expect(page.calls).toEqual([]);
     await page.act(async () => page.session.acceptAccountSession(identityOf('cred-B', 'token-b')));
-    expect(page.calls).toEqual([{ id: 'cred-A', held: 'cred-A', stored: 'token-a2' }]);
+    expect(page.calls).toEqual([{ id: 'cred-A', reason: 'replaced', held: 'cred-A', stored: 'token-a2' }]);
     expect(page.state().identity?.credential.credentialId).toBe('cred-B');
   });
 
