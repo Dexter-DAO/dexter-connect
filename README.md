@@ -316,6 +316,9 @@ is dropped whole, so one person's Account, balance or Tabs are never handed over
 `not_this_passkey`, and the session store asks whose session it is, so the tab follows. A read is made once more when the
 session is still this passkey's; a write is never repeated. An older Dexter API names nobody, and its answers are taken as
 before. The two ids are compared by their bytes, so the same passkey in another base64 form is the same passkey.
+A value that is not base64 of whole bytes is no id (since 0.45.0, also one whose last character carries stray bits, so
+"cred-A" and "cred-B" are never taken for one passkey); two such values the page itself holds are compared as text, and
+the store's word on an answer that is no id says nothing. Test ids like "cred-1" meet this rule.
 
 What an app does with `not_this_passkey`:
 

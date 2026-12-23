@@ -28,12 +28,15 @@ const prepared = (step: string) => ({
 type Sent = { method: string; path: string; forPasskey: string | null; as: string | null };
 /** `cookie`: whose session the browser has. `knows`: the store compares the request's passkey before it does anything.
  * `beforeWrite`: run as a write arrives, before the store looks at the cookie. `signedOut`: whose sessions it ended. */
-let store: { cookie: string | null; knows: boolean; sent: Sent[]; beforeWrite: Array<() => void>; signedOut: string[]; done: string[] };
+let store: { cookie: string | null; knows: boolean; sent: Sent[]; beforeWrite: Array<() => void>; signedOut: string[]; done: string[];
+  /** C21: each true loses the answer of one send's complete, after the store applied it. */
+  loseSendAnswer: boolean[] };
+const MINT = 'GUaY2Z2aBRfyJd5hjBsyziGNq6BPaSq5fb1zJSMZNpt2', WALLET = '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch';
 
 beforeEach(() => {
   vi.resetModules();
   localStorage.clear(); sessionStorage.clear();
-  store = { cookie: A, knows: true, sent: [], beforeWrite: [], signedOut: [], done: [] };
+  store = { cookie: A, knows: true, sent: [], beforeWrite: [], signedOut: [], done: [], loseSendAnswer: [] };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const { pathname, search } = new URL(url);
     const method = init.method ?? 'GET';
@@ -60,6 +63,14 @@ beforeEach(() => {
       status: 'setting-up', nextStep: 'create-account' }, owner: null, passkey: { name: null, createdAt: null, credentialId: who } }, 200, named);
     if (path === '/setup/prepare') return json(prepared('create-account'), 200, named);
     if (path === '/setup/complete') { store.done.push(`setup for ${who}`); return json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }, 200, named); }
+    if (path === '/send/prepare') return json({ ...prepared('approve-send'), operationId: 'op_send',
+      details: { mint: MINT, amount: '2500000', to: WALLET, symbol: 'USDC', decimals: 6 } }, 200, named);
+    if (path === '/send/complete') {
+      // The store applies the send once, whatever is asked after (it answers a repeat with the first result).
+      if (!store.done.includes(`send for ${who}`)) store.done.push(`send for ${who}`);
+      if (store.loseSendAnswer.shift()) throw new TypeError('Failed to fetch');
+      return json({ operationId: 'op_send', status: 'confirmed', signature: 'sigSend', next: null }, 200, named);
+    }
     if (path.startsWith('/operations/')) return json({ operationId: 'op_create-account', flow: 'setup', step: 'create-account', status: 'prepared', signature: null, next: null }, 200, named);
     if (path.endsWith('/deny')) { store.done.push(`deny for ${who}`); return json({ state: 'denied' }, 200, named); }
     return json({ error: 'not_found' }, 404, named);
@@ -181,5 +192,44 @@ describe('C18: every write says whom it is for', () => {
     expect(failure).not.toBeInstanceOf(p.AccountOperationUnsettledError);
     expect(store.done).toEqual([]);
     expect(store.sent.filter(entry => entry.path.startsWith('/operations/'))).toEqual([]);
+  });
+});
+
+// C21: only a refusal of the FIRST complete is a definite failure. When the first one's answer was lost, it may have been
+// applied; a refusal of the repeat says nothing about it, so the step ends unsettled.
+describe('C21: a send whose complete is refused for another passkey\'s session', () => {
+  const send = { mint: MINT, amount: '2500000', to: WALLET };
+  const completes = () => store.sent.filter(entry => entry.path === '/send/complete');
+
+  it('the first complete refused: a definite failure, one complete, nothing sent', async () => {
+    const p = await page();
+    webauthn.startAuthentication.mockImplementationOnce(async () => {
+      bSignsInElsewhere();
+      return { id: A, rawId: A, type: 'public-key', response: { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln', userHandle: null } };
+    });
+    const failure = await p.sendFromAccount({ identity: p.alice, send }).catch((cause: unknown) => cause);
+    expect(failure).toMatchObject({ code: 'not_this_passkey' });
+    expect(failure).not.toBeInstanceOf(p.AccountOperationUnsettledError);
+    expect(completes()).toHaveLength(1);
+    expect(store.done).toEqual([]);
+  });
+
+  it('the first answer lost (it was applied), the repeat refused: unsettled with the operation\'s id, two completes, never a third', async () => {
+    const p = await page();
+    store.loseSendAnswer = [true];
+    // The browser changes person between the lost answer and the repeat.
+    store.beforeWrite = [() => undefined, () => undefined, bSignsInElsewhere];
+    const failure = await p.sendFromAccount({ identity: p.alice, send }).catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(p.AccountOperationUnsettledError);
+    expect(failure).toMatchObject({ operationId: 'op_send' });
+    expect(completes()).toHaveLength(2);
+    expect(store.done).toEqual([`send for ${A}`]);
+  });
+
+  it('the first answer lost, the repeat answered: as today', async () => {
+    const p = await page();
+    store.loseSendAnswer = [true];
+    expect(await p.sendFromAccount({ identity: p.alice, send })).toEqual({ signatures: ['sigSend'], outcome: {} });
+    expect(completes()).toHaveLength(2);
   });
 });

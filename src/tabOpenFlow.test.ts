@@ -14,7 +14,7 @@ vi.mock('@simplewebauthn/browser', () => webauthn);
 
 import type { AccountIdentityResult } from './accountIdentity';
 import type { AccountStepView } from './accountOperations';
-import { openTab, quoteTab, type TabOpenQuote } from './accountOperations';
+import { AccountOperationUnsettledError, openTab, quoteTab, type TabOpenQuote } from './accountOperations';
 import { base58Decode } from './base58';
 import { bytesToBase64, bytesToBase64url } from './base64';
 import { SECP256R1_PROGRAM_ADDRESS } from './openerMessage';
@@ -63,7 +63,8 @@ const terms = termsJson(world(FEE_PAYER));
 const OUT = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 255);
 
 let calls: Array<{ url: string; method: string; body: unknown; raw: string }>;
-let replies: Response[];
+/** An Error in the queue is a lost answer (C21). */
+let replies: Array<Response | Error>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const path = (url: string) => url.split('/v1')[1];
 
@@ -75,6 +76,7 @@ beforeEach(() => {
     calls.push({ url, method: init.method ?? 'GET', body: raw ? JSON.parse(raw) : undefined, raw });
     const reply = replies.shift();
     if (!reply) throw new Error(`unexpected request ${url}`);
+    if (reply instanceof Error) throw reply;
     return reply;
   }));
   // Every prompt's passkey also hands back PRF output nobody asked for, as text: it must reach no body.
@@ -499,5 +501,42 @@ describe('C4: the typed name after a Tab opening that does its own set-up', () =
     expect(patched[0].after).toEqual(['GET /me', 'POST /tabs/open/prepare']);
     expect(accountNameStatus(CREDENTIAL)).toEqual({ kept: false, keptIn: null, problem: null });
     expect(plainPatches).toEqual([]);
+  });
+});
+
+// C21: the step this device's key signs (the opening alone). Only a refusal of the FIRST complete is a definite failure;
+// a refusal of the repeat after a lost answer ends unsettled, since the first one may have been applied.
+describe('C21: the opening this device signs, refused for another passkey\'s session', () => {
+  const refused = () => new Response(JSON.stringify({ error: 'not_this_passkey' }), { status: 409,
+    headers: { 'Content-Type': 'application/json', 'x-dexter-session-passkey': 'QmVuLXBhc3NrZXk' } });
+  async function opening(...answers: Array<Response | Error>) {
+    const quote = await quoted();
+    const opener = quote.opener;
+    replies.push(me(), prompt(0, 1, ownerList(world(opener), { mode: 'permission' })), landedPrompt(0, 'open-tab-opening'),
+      openerStep(opener, {}, openingMessage(opener, { proof: false })), ...answers);
+    const result = await openTab({ identity, deviceKey, quote, programs: PROGRAMS }).catch((cause: unknown) => cause);
+    const openerCompletes = calls.filter(entry => path(entry.url) === '/tabs/open/complete' && (entry.body as { signature?: unknown }).signature !== undefined
+      && (entry.body as { assertion?: unknown }).assertion === undefined);
+    return { result, openerCompletes };
+  }
+
+  it('the first complete refused: a definite failure, one complete', async () => {
+    const { result, openerCompletes } = await opening(refused());
+    expect(result).toMatchObject({ code: 'not_this_passkey' });
+    expect(result).not.toBeInstanceOf(AccountOperationUnsettledError);
+    expect(openerCompletes).toHaveLength(1);
+  });
+
+  it('the first answer lost, the repeat refused: unsettled with the operation\'s id, two completes, never a third', async () => {
+    const { result, openerCompletes } = await opening(new TypeError('Failed to fetch'), refused());
+    expect(result).toBeInstanceOf(AccountOperationUnsettledError);
+    expect(result).toMatchObject({ operationId: 'op_open' });
+    expect(openerCompletes).toHaveLength(2);
+  });
+
+  it('the first answer lost, the repeat answered: open, as today', async () => {
+    const { result, openerCompletes } = await opening(new TypeError('Failed to fetch'), opened('op_open'));
+    expect(result).toMatchObject({ status: 'open' });
+    expect(openerCompletes).toHaveLength(2);
   });
 });

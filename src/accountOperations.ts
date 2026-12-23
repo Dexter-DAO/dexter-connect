@@ -811,7 +811,15 @@ async function complete(config: AccountOperationConfig, route: FlowRoute, body: 
     if (!(cause instanceof ConnectError) || cause.code !== 'account_operation_uncertain') throw cause;
     // The API stores each operation's result and answers a repeat with the
     // first result, so asking once more cannot send the transaction twice.
-    return call(config.identity, 'POST', route.complete, body, true);
+    try {
+      return await call(config.identity, 'POST', route.complete, body, true);
+    } catch (again) {
+      // C21: the store refused the REPEAT for another passkey's session. That says nothing of the first, whose answer was
+      // lost and which may have been applied: not a definite failure. The flow settles it, and since the operation's
+      // record cannot be read under the other session either, it ends unsettled.
+      if (again !== null && typeof again === 'object') refusedByStore.delete(again);
+      throw again;
+    }
   }
 }
 
