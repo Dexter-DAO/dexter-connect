@@ -21,7 +21,7 @@ import {
   type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
   type OpenTabTermsJson,
 } from './accountTabOpen';
-import { stillThisPasskey } from './otherPasskey';
+import { namesAnotherPasskey, namesThisPasskey, stillThisPasskey } from './otherPasskey';
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
@@ -491,16 +491,21 @@ class OtherPasskey extends Error {}
  * `passkey.credentialId`. When it names another passkey the whole answer is dropped, whatever it was; Dexter is asked
  * whose session it is, so the tab follows or signs out; and `not_this_passkey` is thrown. Only a READ is made once more,
  * when the session is still, or again, this passkey's. A write is never repeated by itself.
+ *
+ * `plainWrite`: the request changes something by itself, outside a flow whose record says what became of it (C17). When
+ * its answer is dropped nobody here knows whether it went through, so the error carries `details: { written: 'unknown' }`.
  */
 async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
-  body: unknown, uncertain: boolean, signal?: AbortSignal): Promise<unknown> {
+  body: unknown, uncertain: boolean, signal?: AbortSignal, plainWrite = false): Promise<unknown> {
   for (let again = false; ; again = true) {
     try { return await callOnce(identity, method, path, body, uncertain, signal); }
     catch (cause) {
       if (!(cause instanceof OtherPasskey)) throw cause;
       const still = await stillThisPasskey(identity.credential.credentialId);
       cancelled(signal);
-      if (method !== 'GET' || again || !still) throw new ConnectError('not_this_passkey');
+      if (method !== 'GET' || again || !still) {
+        throw new ConnectError('not_this_passkey', undefined, plainWrite ? Object.freeze({ written: 'unknown' }) : undefined);
+      }
     }
   }
 }
@@ -530,7 +535,7 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
   }
   // Before anything of the answer is used, whatever its status.
   const named = response.headers.get(SESSION_PASSKEY_HEADER);
-  if (named && named !== identity.credential.credentialId) throw new OtherPasskey();
+  if (named && namesAnotherPasskey(named, identity.credential.credentialId)) throw new OtherPasskey();
   if (response.status === 204) return null;
   let parsed: unknown;
   try { parsed = await response.json(); }
@@ -549,7 +554,7 @@ async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' 
     throw refusal;
   }
   const passkey = method === 'GET' && path === '/me' && record(parsed) ? parsed.passkey : null;
-  if (record(passkey) && text(passkey.credentialId, 1400) && passkey.credentialId !== identity.credential.credentialId) throw new OtherPasskey();
+  if (record(passkey) && text(passkey.credentialId, 1400) && namesAnotherPasskey(passkey.credentialId, identity.credential.credentialId)) throw new OtherPasskey();
   return parsed;
 }
 
@@ -1097,7 +1102,10 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
   const overview: AccountOverview = Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
   // C14: the passkey the store says this session is, `passkey.credentialId` (C15: the store's owner names it so and sends
   // it with the fill route; an older store does not). Noted beside the overview (accountNameOccasions.ts), not on it.
-  if (record(raw) && text(raw.credentialId, 1400)) noteOverviewSessionPasskey(overview, raw.credentialId);
+  // C17: noted as the page writes it, so a store that writes it in another form still names the same passkey.
+  if (record(raw) && text(raw.credentialId, 1400) && namesThisPasskey(raw.credentialId, config.identity.credential.credentialId)) {
+    noteOverviewSessionPasskey(overview, config.identity.credential.credentialId);
+  }
   // A later page load: the keeper sends a kept name when the store holds none (C4).
   nameOccasionNow(config.identity, overview);
   return overview;
@@ -1546,7 +1554,7 @@ export async function denyConnectionRequest(config: Pick<AccountOperationConfig,
   readonly requestId: string;
 }): Promise<{ readonly state: 'denied'; readonly redirectUrl: string | null }> {
   if (!connectionKey(config.requestId)) throw new ConnectError('invalid_connection_request');
-  const value = await call(config.identity, 'POST', `/connections/requests/${config.requestId}/deny`, {}, false, config.signal);
+  const value = await call(config.identity, 'POST', `/connections/requests/${config.requestId}/deny`, {}, false, config.signal, true);
   if (!record(value) || value.state !== 'denied') malformed();
   const redirectUrl = value.redirectUrl === undefined || value.redirectUrl === null ? null : codeDoorDone(value.redirectUrl, 'denied');
   return Object.freeze({ state: 'denied' as const, redirectUrl });
@@ -1868,7 +1876,7 @@ export async function declineConnectionPayment(config: Pick<AccountOperationConf
   const { connectionId, approvalId } = config;
   if (!connectionKey(connectionId) || !connectionKey(approvalId)) throw new ConnectError('invalid_connection_approval');
   const value = await call(config.identity, 'POST', `/connections/${connectionId}/approvals/${approvalId}/decline`,
-    {}, false, config.signal);
+    {}, false, config.signal, true);
   if (!record(value) || value.state !== 'declined') malformed();
   return Object.freeze({ state: 'declined' as const });
 }
@@ -2436,7 +2444,7 @@ export async function createGrant(config: Pick<AccountOperationConfig, 'identity
   }
   let value: unknown;
   try {
-    value = await call(config.identity, 'POST', '/grants', { ...request, ...(offer === undefined ? {} : { offer }) }, false, config.signal);
+    value = await call(config.identity, 'POST', '/grants', { ...request, ...(offer === undefined ? {} : { offer }) }, false, config.signal, true);
   } catch (cause) {
     const refusal = grantRefusalFrom(cause);
     if (refusal) return refusal;
@@ -2501,12 +2509,12 @@ export async function approveGrant(config: Pick<AccountOperationConfig, 'identit
             clientDataJSON: credential.response.clientDataJSON, signature: credential.response.signature,
           },
           envelope: config.envelope, secret: bytesToBase64url(secret),
-        }, true);
+        }, true, undefined, true);
       } catch (cause) {
         const refusal = grantRefusalFrom(cause);
         if (refusal) return refusal;
-        // Never the secret, in a message or in details: the API's own code and nothing else.
-        throw cause instanceof ConnectError ? new ConnectError(cause.code) : new ConnectError('account_unavailable');
+        // Never the secret, in a message or in details: the API's own code, and whether the outcome is unknown (C17).
+        throw cause instanceof ConnectError ? new ConnectError(cause.code, undefined, cause.details?.written === 'unknown' ? Object.freeze({ written: 'unknown' }) : undefined) : new ConnectError('account_unavailable');
       }
       if (!record(value) || value.state !== 'approved' || value.grantId !== grant.binding.id || time(value.approvedAt) === null) malformed();
       config.onStep?.({ ...view, phase: 'confirmed' });
@@ -2526,7 +2534,7 @@ export async function revokeGrant(config: Pick<AccountOperationConfig, 'identity
   if (!GRANT_KEY.test(String(config.grantId))) throw new ConnectError('invalid_grant_request');
   let value: unknown;
   try {
-    value = await call(config.identity, 'POST', `/grants/${config.grantId}/revoke`, {}, false, config.signal);
+    value = await call(config.identity, 'POST', `/grants/${config.grantId}/revoke`, {}, false, config.signal, true);
   } catch (cause) {
     if (cause instanceof ConnectError && cause.code === 'grant_already_revoked') return Object.freeze({ status: 'already', state: 'revoked' });
     const refusal = grantRefusalFrom(cause);

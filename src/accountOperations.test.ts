@@ -341,6 +341,15 @@ describe('sending', () => {
     expect(error).toMatchObject({ code: 'account_operation_unsettled', operationId: 'op_approve-send', flow: 'send', step: 'approve-send' });
   });
 
+  // C17: the approval's answer named another passkey, so it was dropped whole: never sent again, never called a failure.
+  it('leaves a send unsettled when the answer to its approval was another passkey\'s, and never sends it twice', async () => {
+    const anothers = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json', 'x-dexter-session-passkey': 'QmVuLXBhc3NrZXk' } });
+    replies.push(json(prepared('approve-send', { details })), anothers(), anothers());
+    await expect(sendFromAccount({ identity, send })).rejects.toMatchObject({ code: 'account_operation_unsettled', operationId: 'op_approve-send' });
+    expect(calls.filter(call => call.url.endsWith('/complete'))).toHaveLength(1);
+    expect(replies).toHaveLength(0);
+  });
+
   it('leaves a send unsettled when complete answers that it is still sending', async () => {
     replies.push(json(prepared('approve-send', { details })),
       json({ operationId: 'op_approve-send', status: 'sending', signature: null, next: null }, 202), sendState('sending'));

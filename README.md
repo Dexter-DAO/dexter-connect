@@ -288,7 +288,16 @@ names the session's own passkey on its answers (`passkey.credentialId` in `GET /
 is dropped whole, so one person's Account, balance or Tabs are never handed over as another's: the call throws
 `not_this_passkey`, and the session store asks whose session it is, so the tab follows. A read is made once more when the
 session is still this passkey's; a write is never repeated. An older Dexter API names nobody, and its answers are taken as
-before.
+before. The two ids are compared by their bytes, so the same passkey in another base64 form is the same passkey.
+
+What an app does with `not_this_passkey`:
+
+- **From a read, a rename or a quote:** nothing was changed. The tab follows by itself; draw nothing of the person before.
+- **From a call that changes something by itself** (`denyConnectionRequest`, `declineConnectionPayment`, `createGrant`,
+  `approveGrant`, `revokeGrant`), the error carries `details.written === 'unknown'`: the answer was dropped, so whether it
+  went through is not known. **Never offer the same press again at once.** Read the state again first and show that.
+- **Inside a flow** (opening, sending, a Tab, an agent's permission) an approval already sent ends as
+  `AccountOperationUnsettledError`, as any lost reply does: check the operation, never approve again blindly.
 
 ## What changes in 0.44.0
 

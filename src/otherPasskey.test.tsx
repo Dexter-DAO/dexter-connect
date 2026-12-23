@@ -10,8 +10,9 @@ import type { AccountIdentityResult } from './accountIdentity';
 const A = 'Y3JlZGVudGlhbC1pZA', B = 'QmVuLXBhc3NrZXk';
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 /** `cookie`: whose session the browser has now. `says`: how the store names it: in GET /me, in the header, or not at all.
+ * `writes`: the form it writes the id in.
  * `onRead`: run as a read of the Account arrives, before the store looks at the cookie. */
-let store: { cookie: string | null; says: 'me' | 'header' | 'none'; asks: string[]; onRead: Array<() => void> };
+let store: { cookie: string | null; says: 'me' | 'header' | 'none'; writes: (who: string) => string; asks: string[]; onRead: Array<() => void> };
 const PRINCIPAL = { [A]: 'FBvVSwMsrWkU66HBzgBxJVW1uPmUQVr99fWsBLgkMyXm', [B]: '9wuBuHJrHiBtUPyfJEFgJDRVvWmfRtMTY4uG4msotLch' };
 const session = (credentialId: string) => ({ profile: 'account-identity-v1', expiresAt: Math.floor(Date.now() / 1000) + 3_600,
   credential: { userHandle: 'AAAAAAAAAAAAAAAAAAAAAA', credentialId, publicKey: 'A'.repeat(44) } });
@@ -19,7 +20,7 @@ const session = (credentialId: string) => ({ profile: 'account-identity-v1', exp
 beforeEach(() => {
   vi.resetModules();
   localStorage.clear(); sessionStorage.clear();
-  store = { cookie: A, says: 'me', asks: [], onRead: [] };
+  store = { cookie: A, says: 'me', writes: who => who, asks: [], onRead: [] };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
     if (path.endsWith('/account-identity/session')) { store.asks.push('whose session'); return store.cookie ? json(session(store.cookie)) : json({ error: 'account_session_required' }, 401); }
@@ -28,13 +29,14 @@ beforeEach(() => {
     const bearer = (init.headers as Record<string, string>).Authorization;
     const who = bearer ? bearer.slice('Bearer token-'.length) : store.cookie;
     if (!who) return json({ error: 'unauthorized' }, 401);
-    const headers: Record<string, string> = store.says === 'header' ? { 'x-dexter-session-passkey': who } : {};
+    const headers: Record<string, string> = store.says === 'header' ? { 'x-dexter-session-passkey': store.writes(who) } : {};
     if (path.endsWith('/me')) return json({ account: { principal: PRINCIPAL[who as never], wallet: PRINCIPAL[who as never], status: 'ready', nextStep: null }, network: 'devnet',
-      owner: { name: who === A ? 'Alice' : 'Ben', kind: 'person' }, passkey: { name: null, createdAt: null, ...(store.says === 'me' ? { credentialId: who } : {}) } }, 200, headers);
+      owner: { name: who === A ? 'Alice' : 'Ben', kind: 'person' }, passkey: { name: null, createdAt: null, ...(store.says === 'me' ? { credentialId: store.writes(who) } : {}) } }, 200, headers);
     if (path.endsWith('/tabs')) return json([], 200, headers);
     if (path.endsWith('/balances')) return json({ wallet: PRINCIPAL[who as never], sol: { lamports: '0' }, slot: 1, commitment: 'finalized',
       tokens: [{ mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', symbol: 'USDC', amount: who === A ? '1000001' : '2000002', decimals: 6 }] }, 200, headers);
-    if (path.endsWith('/deny')) return new Response(null, { status: 204, headers });
+    if (path.endsWith('/deny')) return json({ state: 'denied' }, 200, headers);
+    if (path.endsWith('/revoke')) return json({ state: 'revoked', grantId: path.split('/').at(-2), revokedAt: '2026-12-23T06:50:00Z' }, 200, headers);
     return json({ error: 'not_found' }, 404, headers);
   }));
   Object.defineProperty(window, 'location', { configurable: true, value: new URL('https://dexter.cash/account') });
@@ -116,7 +118,8 @@ describe('the header names it on every answer', () => {
   it('A WRITE IS NEVER REPEATED by itself, also when the browser is A\'s again by then; its answer is dropped whole', async () => {
     const p = await page();
     store.onRead = [() => { store.cookie = B; queueMicrotask(() => { store.cookie = A; }); }];
-    await expect(p.denyConnectionRequest({ identity: p.alice, requestId: 'req_1' })).rejects.toMatchObject({ code: 'not_this_passkey' });
+    // Whether it went through is not known, and the error says so: a page reads the state again before it offers it again.
+    await expect(p.denyConnectionRequest({ identity: p.alice, requestId: 'req_1' })).rejects.toMatchObject({ code: 'not_this_passkey', details: { written: 'unknown' } });
     expect(store.asks).toEqual(['POST /connections/requests/req_1/deny', 'whose session']);
     expect(p.held()).toBe(A);
   });
@@ -145,4 +148,71 @@ it('a page that keeps its own sign-in (connect\'s store holds none): refused, an
   store.asks.length = 0; store.cookie = B;
   await expect(p.getAccountOverview({ identity: p.alice })).rejects.toMatchObject({ code: 'not_this_passkey' });
   expect(store.asks).toEqual(['GET /me']);
+});
+
+// C17 (W1, the reader's condition): the same passkey in another form, or named twice by a proxy, is still hers. An exact
+// comparison would drop EVERY answer and shut a person out of their own Account. IDs whose bytes write `-` and `_`.
+describe('the same passkey in another form is the same passkey', () => {
+  const HERS = '-_-_AAECAwQFBgcICQ', HIS = '-_-_AAECAwQFBgcICg';
+  const plain = (id: string) => id.replace(/-/g, '+').replace(/_/g, '/');
+  const FORMS: Array<[string, (who: string) => string]> = [
+    ['padding', id => `${id}==`],
+    ['the plain base64 alphabet, padded', id => `${plain(id)}==`],
+    ['the plain base64 alphabet', plain],
+    ['the header doubled by a proxy', id => `${id}, ${id}`],
+    ['doubled in two forms', id => `${id},${plain(id)}==`],
+    ['beside a value that is no id', id => `${id}, ???`],
+  ];
+  const signIn = (p: Awaited<ReturnType<typeof page>>, how: 'cookie' | 'Bearer') => ({ ...session(HERS),
+    session: how === 'cookie' ? p.alice.session : { accessToken: `token-${HERS}`, tokenType: 'Bearer', expiresAt: 4_102_444_800, expiresIn: 600 } }) as unknown as AccountIdentityResult;
+  beforeEach(() => { (PRINCIPAL as Record<string, string>)[HERS] = PRINCIPAL[A]; (PRINCIPAL as Record<string, string>)[HIS] = PRINCIPAL[B]; });
+
+  describe.each(['cookie', 'Bearer'] as const)('%s', how => {
+    describe.each(FORMS)('%s', (_name, writes) => {
+      it.each(['header', 'me'] as const)('her own answers are taken, and nobody is asked whose session it is (%s)', async says => {
+        store.says = says; store.writes = writes; store.cookie = HERS;
+        const p = await page();
+        const me = signIn(p, how);
+        expect(await p.getAccountOverview({ identity: me })).toMatchObject({ account: { principal: PRINCIPAL[A] } });
+        expect(await p.listTabs({ identity: me })).toEqual([]);
+        expect(await p.denyConnectionRequest({ identity: me, requestId: 'req_1' })).toMatchObject({ state: 'denied' });
+        expect(store.asks).toEqual(['GET /me', 'GET /tabs', 'POST /connections/requests/req_1/deny']);
+      });
+
+      it.each(['header', 'me'] as const)('another person\'s, in that form, is still refused (%s)', async says => {
+        store.says = says; store.writes = () => writes(HIS); store.cookie = HERS;
+        const p = await page();
+        await expect(p.getAccountOverview({ identity: signIn(p, how) })).rejects.toMatchObject({ code: 'not_this_passkey' });
+      });
+    });
+
+    it('two values that differ are another person\'s', async () => {
+      store.says = 'header'; store.writes = () => `${HERS}, ${HIS}`; store.cookie = HERS;
+      const p = await page();
+      await expect(p.listTabs({ identity: signIn(p, how) })).rejects.toMatchObject({ code: 'not_this_passkey' });
+    });
+
+    it.each([['not base64', '???'], ['a length no bytes have', 'AAAAA'], ['empty', ' , ']])('a value that is no id is an older store\'s, never a mismatch: %s', async (_name, value) => {
+      const p = await page();
+      const me = signIn(p, how);
+      store.cookie = HERS;
+      for (const says of ['header', 'me'] as const) {
+        store.says = says; store.writes = () => value;
+        expect(await p.getAccountOverview({ identity: me })).toMatchObject({ account: { principal: PRINCIPAL[A] } });
+      }
+      expect(store.asks).toEqual(['GET /me', 'GET /me']);
+    });
+  });
+});
+
+it('a withdrawal whose answer is dropped says it is not known whether it went through; a rename that was refused does not', async () => {
+  store.says = 'header';
+  const p = await page();
+  store.onRead = [() => { store.cookie = B; }];
+  await expect(p.revokeGrant({ identity: p.alice, grantId: '3f0c2f0e-6c1e-4a53-9a55-0d6f6f0f9a11' })).rejects.toMatchObject({ code: 'not_this_passkey', details: { written: 'unknown' } });
+  // A rename reads whose session it is first: the read is refused, so nothing was sent and nothing is unknown.
+  const renamed = await p.setOwnerName({ identity: p.alice, name: 'Alice' }).catch((cause: { code: string; details?: unknown }) => cause);
+  expect(renamed).toMatchObject({ code: 'not_this_passkey' });
+  expect((renamed as { details?: unknown }).details).toBeUndefined();
+  expect(store.asks.filter(ask => ask.startsWith('PATCH'))).toEqual([]);
 });
