@@ -45,6 +45,13 @@ export interface DexterAccountControlProps {
    * sign-in the control has already forgotten it.
    */
   onSignOut?: () => void;
+  /**
+   * Account mode: called, and awaited, FIRST on every ending the control starts itself: before Sign out's request to
+   * Dexter and before the control forgets the session, and before it forgets a session the Account API no longer
+   * accepts. For what must go before the session ends (removing a person's saved documents, say). It runs also when
+   * Dexter's sign-out then fails. A hook that throws or rejects never stops the sign-out.
+   */
+  onBeforeSignOut?: () => void | Promise<void>;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Shown only after the connection verifies account access. */
@@ -337,7 +344,7 @@ const ACCOUNT_HOME = 'https://dexter.cash/account';
 const sessionEnded = (code: string | null | undefined) =>
   code === 'unauthorized' || code === 'account_session_expired' || code === 'account_session_required';
 
-function AccountModeControl({ accountIdentity, accountLoading = false, accountName, onSignOut, open: controlledOpen,
+function AccountModeControl({ accountIdentity, accountLoading = false, accountName, onSignOut, onBeforeSignOut, open: controlledOpen,
   onOpenChange, navigation, items = [], LinkComponent = AccountLink, renderSummary, className = '', triggerClassName = '', styleNonce,
 }: DexterAccountControlProps) {
   const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
@@ -356,6 +363,20 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
   changeOpen.current = setOpen;
   const signedOut = useRef(() => { if (!hostSession) browser.clear(); onSignOut?.(); });
   signedOut.current = () => { if (!hostSession) browser.clear(); onSignOut?.(); };
+  // C7: the app's own step before any ending the control starts. Never stops the ending.
+  const beforeEnd = useRef(onBeforeSignOut);
+  beforeEnd.current = onBeforeSignOut;
+  const runBeforeEnd = async () => {
+    const hook = beforeEnd.current;
+    if (!hook) return;
+    try { await hook(); } catch { /* The app's own; the sign-out goes on. */ }
+  };
+  // The Account API no longer accepts the session: the app's step first, then forget it here as before.
+  const sessionGone = useRef(() => undefined as void);
+  sessionGone.current = () => {
+    if (!beforeEnd.current) { signedOut.current?.(); return; }
+    void runBeforeEnd().then(() => signedOut.current?.());
+  };
   const reduced = useReducedMotion();
   const id = useId();
   const loading = hostSession ? accountLoading : browser.loading;
@@ -385,6 +406,8 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
     // Whatever Dexter's servers answer, this device forgets the session. Not a cookie session: only Dexter can end
     // it, so when that fails the control stays signed in and Sign out can be pressed again.
     let ended = true;
+    // C7: before the request to Dexter and before this device forgets anything.
+    await runBeforeEnd();
     try { await signOutAccountIdentity({ identity }); }
     catch (cause) {
       if ('transport' in identity.session && (cause as { code?: string } | null)?.code !== 'account_session_required') ended = false;
@@ -422,7 +445,7 @@ function AccountModeControl({ accountIdentity, accountLoading = false, accountNa
           : identity ? <div key={key}>
             {renderSummary ? renderSummary(close)
               : <AccountBalance identity={identity} navigation={links} LinkComponent={LinkComponent} onNavigate={close}
-                onSessionEnded={() => signedOut.current?.()} styleNonce={styleNonce}/>}
+                onSessionEnded={() => sessionGone.current?.()} styleNonce={styleNonce}/>}
           </div>
           : <div className="dx-account-choices">
             {links.signIn !== false && <LinkComponent href={links.signIn?.href ?? ACCOUNT_HOME} onClick={close}>{links.signIn?.label ?? 'Sign in'}</LinkComponent>}
