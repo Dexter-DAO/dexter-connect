@@ -21,6 +21,7 @@ import {
   type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
   type OpenTabTermsJson,
 } from './accountTabOpen';
+import { stillThisPasskey } from './otherPasskey';
 import { isAddress } from './base58';
 import { deviceKeyFrom, requireDeviceKeyFunction, type DexterDeviceKeyFunction } from './deviceKey';
 import { checkOpenerMessage, NATIVE_OPENING_PROGRAMS } from './openerMessage';
@@ -475,7 +476,36 @@ function cancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ConnectError('user_cancelled');
 }
 
+/**
+ * The response header by which Dexter names the session's own passkey on every answer of the Account API, whatever its
+ * status (C16). A browser reads it only when the API exposes it; absent is an older API, not a mismatch.
+ */
+const SESSION_PASSKEY_HEADER = 'x-dexter-session-passkey';
+/** An answer given to another passkey's session: nothing of it is used. */
+class OtherPasskey extends Error {}
+
+/**
+ * THE ONE FUNCTION every read and every write of the Account API goes through. With the session cookie the browser may
+ * have changed person since the page last asked, and an answer is then the other person's: their balance, their Tabs,
+ * their name. So whose session an answer was given to is compared first (C16), by the header, or by `GET /me`'s own
+ * `passkey.credentialId`. When it names another passkey the whole answer is dropped, whatever it was; Dexter is asked
+ * whose session it is, so the tab follows or signs out; and `not_this_passkey` is thrown. Only a READ is made once more,
+ * when the session is still, or again, this passkey's. A write is never repeated by itself.
+ */
 async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
+  body: unknown, uncertain: boolean, signal?: AbortSignal): Promise<unknown> {
+  for (let again = false; ; again = true) {
+    try { return await callOnce(identity, method, path, body, uncertain, signal); }
+    catch (cause) {
+      if (!(cause instanceof OtherPasskey)) throw cause;
+      const still = await stillThisPasskey(identity.credential.credentialId);
+      cancelled(signal);
+      if (method !== 'GET' || again || !still) throw new ConnectError('not_this_passkey');
+    }
+  }
+}
+
+async function callOnce(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
   body: unknown, uncertain: boolean, signal?: AbortSignal): Promise<unknown> {
   const token = bearer(identity);
   const sendsBody = method === 'POST' || method === 'PATCH';
@@ -498,6 +528,9 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
     // A lost reply to `complete` does not say whether the transaction went out.
     throw new ConnectError(uncertain ? 'account_operation_uncertain' : 'account_unavailable');
   }
+  // Before anything of the answer is used, whatever its status.
+  const named = response.headers.get(SESSION_PASSKEY_HEADER);
+  if (named && named !== identity.credential.credentialId) throw new OtherPasskey();
   if (response.status === 204) return null;
   let parsed: unknown;
   try { parsed = await response.json(); }
@@ -515,6 +548,8 @@ async function call(identity: AccountIdentityResult, method: 'GET' | 'POST' | 'P
     httpStatusOf.set(refusal, response.status);
     throw refusal;
   }
+  const passkey = method === 'GET' && path === '/me' && record(parsed) ? parsed.passkey : null;
+  if (record(passkey) && text(passkey.credentialId, 1400) && passkey.credentialId !== identity.credential.credentialId) throw new OtherPasskey();
   return parsed;
 }
 
@@ -1118,12 +1153,9 @@ export async function setOwnerName(config: Pick<AccountOperationConfig, 'identit
     throw new ConnectError('invalid_name');
   }
   const forCredentialId = config.identity.credential.credentialId;
-  // An older store ignores `forCredentialId` and writes, so whose session it is is compared here too, when it says.
-  if (!('accessToken' in config.identity.session)) {
-    const now = await call(config.identity, 'GET', '/me', undefined, false, config.signal) as Record<string, unknown>;
-    const said = record(now.passkey) ? now.passkey.credentialId : undefined;
-    if (text(said, 1400) && said !== forCredentialId) throw new ConnectError('not_this_passkey');
-  }
+  // An older store ignores `forCredentialId` and writes, so whose session it is is read first: `call` refuses the read
+  // when the store names another passkey (C16).
+  if (!('accessToken' in config.identity.session)) await call(config.identity, 'GET', '/me', undefined, false, config.signal);
   const value = await call(config.identity, 'PATCH', '/me', { ownerName: name, forCredentialId }, false, config.signal);
   const owner = record(value) ? ownerFrom(value.owner) : null;
   if (owner === null) malformed();

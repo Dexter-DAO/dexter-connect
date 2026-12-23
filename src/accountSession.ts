@@ -5,6 +5,7 @@ import { ACCOUNT_IDENTITY_API_PATH, prfEnabledFrom, signOutAccountIdentity, type
 import {
   sessionForgottenHook, sessionTransport, storageName, storageNamespace, warnSessionTokenIgnored, type DexterSessionForgotten,
 } from './storageNamespace';
+import { listenForOtherPasskey } from './otherPasskey';
 import { DEXTER_API_BASE } from './trust';
 
 /**
@@ -52,6 +53,8 @@ let lastAsked = -Infinity;
 /** One ask at a time; a ping (cookie sessions) during one asks again once it settles. */
 let asking = false;
 let askAgain = false;
+/** The ask in flight, or the last one, for a caller that waits for the asking to settle (`askWhoseSession`). */
+let lastAsk: Promise<void> = Promise.resolve();
 /** The next ask while the first definite answer is still awaited, and how many asks went unanswered before it. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
@@ -216,12 +219,20 @@ function askAfterPing() {
 }
 
 /**
- * @internal C15: Dexter just said this browser's cookie is not the held passkey's: ask whose session it is, so the tab
- * follows, or signs out. Nothing for a sign-in this store does not hold by cookie.
+ * @internal C15, C16: Dexter just answered this browser's cookie as another passkey's than `credentialId`: ask whose
+ * session it is, so the tab follows, or signs out. True when the store still, or again, holds that passkey's cookie
+ * sign-in once the asking has settled (also when no answer came: the tab then stays as it is). Asks nothing for a
+ * sign-in this store does not hold by cookie.
  */
-export function askWhoseSession(): void {
-  if (sessionTransport() === 'cookie' && state.identity && 'transport' in state.identity.session) askAfterPing();
+export async function askWhoseSession(credentialId: string): Promise<boolean> {
+  const holds = () => sessionTransport() === 'cookie' && state.identity !== null && 'transport' in state.identity.session
+    && state.identity.credential.credentialId === credentialId;
+  if (!holds()) return false;
+  askAfterPing();
+  while (asking) await lastAsk;
+  return holds();
 }
+listenForOtherPasskey(askWhoseSession);
 
 /** At load with no definite answer (the cookie ask's, or a stored token's restore's): ask again on the backoff. */
 function askLater() {
@@ -276,7 +287,11 @@ function sameCookieSession(held: AccountIdentityResult | null, next: AccountIden
  * 401 signs out; later it signs a cookie session out, and a Bearer session this page accepted is not the cookie's to
  * end. A sign-in or sign-out here wins (the generation).
  */
-async function ask(): Promise<void> {
+function ask(): Promise<void> {
+  return lastAsk = askNow();
+}
+
+async function askNow(): Promise<void> {
   asking = true;
   const attempt = ++generation;
   lastAsked = Date.now();

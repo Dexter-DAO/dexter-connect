@@ -1064,7 +1064,10 @@ describe('C14: a cookie read never makes another person\'s name this passkey\'s'
     const seen: Array<string | null> = [];
     function Reader() { seen.push(page.useDexterAccountName(alice)); return null; }
     const view = await render(<Reader/>);
-    await act(async () => { page.rememberOverviewName(A, await page.getAccountOverview({ identity: alice })); await settle(); });
+    // C16: that answer is not handed over at all now. An app that hands B's own overview over under A's passkey is
+    // refused by the same mark.
+    await act(async () => { await expect(page.getAccountOverview({ identity: alice })).rejects.toMatchObject({ code: 'not_this_passkey' }); await settle(); });
+    await act(async () => { page.rememberOverviewName(A, await page.getAccountOverview({ identity: signInOf(B) })); await settle(); });
     expect(seen).not.toContain('Ben');
     expect(fills()).toEqual([]);
     await view.unmount();

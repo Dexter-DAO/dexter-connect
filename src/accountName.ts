@@ -64,7 +64,7 @@ export async function saveAccountName(identity: AccountIdentityResult, name: str
     if (code === 'not_found' || code === 'http_404' || code === 'http_405') { keepNewest(identity.credential.credentialId, name, false); return 'passkey-only'; }
     if (code === 'wrong_step') { keepNewest(identity.credential.credentialId, name, true); return 'not-yet'; }
     // C15: another person's session. The typed name is kept nowhere, and the tab asks again whose session it is.
-    if (code === 'not_this_passkey') { askWhoseSession(); return 'not-this-passkey'; }
+    if (code === 'not_this_passkey') { void askWhoseSession(identity.credential.credentialId); return 'not-this-passkey'; }
     if (code === 'invalid_name' || code === 'http_400' || code === 'http_409') return 'refused';
     return 'failed';
   }

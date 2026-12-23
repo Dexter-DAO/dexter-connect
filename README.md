@@ -280,6 +280,16 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.44.1
+
+An app changes nothing. With the session cookie a browser can change person while a tab still shows the one before. Dexter
+names the session's own passkey on its answers (`passkey.credentialId` in `GET /me`, and the response header
+`x-dexter-session-passkey` on every Account answer). An answer given to another passkey than the one the call was made for
+is dropped whole, so one person's Account, balance or Tabs are never handed over as another's: the call throws
+`not_this_passkey`, and the session store asks whose session it is, so the tab follows. A read is made once more when the
+session is still this passkey's; a write is never repeated. An older Dexter API names nobody, and its answers are taken as
+before.
+
 ## What changes in 0.44.0
 
 A minor version, not a patch: an app sees two new answers, a new setting and a new prop.
