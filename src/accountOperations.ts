@@ -8,7 +8,7 @@
 
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import type { AccountIdentityResult } from './accountIdentity';
-import { accountNameOccasion, accountNameOccasionsHeard } from './accountNameOccasions';
+import { accountNameOccasion, accountNameOccasionsHeard, noteOverviewSessionPasskey } from './accountNameOccasions';
 import { base64urlToBytes, bytesToBase64url } from './base64';
 import { sessionTransport } from './storageNamespace';
 import {
@@ -1060,10 +1060,19 @@ export async function getAccountOverview(config: Pick<AccountOperationConfig, 'i
     text(pending.step, 80)
     ? Object.freeze({ operationId: pending.operationId, flow: pending.flow, step: pending.step }) : null;
   const overview: AccountOverview = Object.freeze({ account, network, passkey, unsettled, owner: ownerFrom(body.owner), receiveReady: body.receiveReady !== false });
+  // C14: the passkey the store says this session is, when it says (GET /me does not carry it yet).
+  const said = body[OVERVIEW_SESSION_PASSKEY];
+  if (text(said, 1400)) noteOverviewSessionPasskey(overview, said);
   // A later page load: the keeper sends a kept name when the store holds none (C4).
   nameOccasionNow(config.identity, overview);
   return overview;
 }
+
+/**
+ * C14: the member of `GET /me` that names the session's own passkey, once the store sends it (asked of the API's owner;
+ * a one-line change if it is named otherwise). Noted beside the overview (accountNameOccasions.ts), not on it.
+ */
+const OVERVIEW_SESSION_PASSKEY = 'credentialId';
 
 /** C4: the typed name's keeper hears of each overview, each opening's end and its steps (accountNameOccasions.ts). */
 const nameOccasionNow = accountNameOccasion;

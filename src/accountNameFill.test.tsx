@@ -47,6 +47,8 @@ type FillReply = Response | Error | ((body: Record<string, unknown>, who: string
 let store: {
   people: Record<string, Person>; cookie: string | null; tokens: Record<string, string>; oldStore: boolean;
   fill: FillReply[]; sent: Sent[]; urls: string[];
+  /** C14: GET /me names the session's passkey (`credentialId`), as the store is asked to. */
+  says?: boolean;
 };
 
 /** What a store with the fill route does: fills an empty name for the session's own passkey, else says why not. */
@@ -77,7 +79,8 @@ beforeEach(() => {
     if (!who) return json({ error: 'unauthorized' }, 401);
     const person = store.people[who];
     if (method === 'GET' && path === '/me') {
-      return json({ account: person.account, owner: person.owner, ...(person.passkey ? { passkey: person.passkey } : {}) });
+      return json({ account: person.account, owner: person.owner, ...(person.passkey ? { passkey: person.passkey } : {}),
+        ...(store.says ? { credentialId: who } : {}) });
     }
     if (method === 'POST' && path === FILL) {
       if (store.oldStore) return json({ error: 'not_found' }, 404);
@@ -834,8 +837,9 @@ describe('C13: a stuck kept name gives way to the store\'s, and every 403 ends q
     }
     const view = await render(<Reader/>);
     await act(async () => { await page.getAccountOverview({ identity: alice }); await settle(); });
-    // Before the fill answers: the store's name, and nothing said.
-    expect(seen.at(-1)).toEqual(['Bob', 'Bob', null]);
+    // C14 changes C13's expectation here: before the fill answers, a cookie read proves nothing, so the kept name still
+    // shows, its problem still said. The store's name shows after the fill's owner_name_already_set, one round trip on.
+    expect(seen.at(-1)).toEqual(['Alice', 'Alice', _name === 'refused' ? 'refused' : 'failed']);
     expect(fills()).toHaveLength(2);
     await act(async () => { release(); await settle(); });
     expect(kept(A)).toBeNull();
@@ -898,5 +902,95 @@ describe('C13: a stuck kept name gives way to the store\'s, and every 403 ends q
     await settle();
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(page.accountNameStatus(A).problem).toBeNull();
+  });
+});
+
+// C14 (X1): a name read by cookie while a name is kept is held aside, never this passkey's until the fill's
+// owner_name_already_set proves the session was this passkey's.
+describe('C14: a cookie read never makes another person\'s name this passkey\'s', () => {
+  it.each([
+    ['occasion', 'refused'], ['occasion', 'waiting'],
+    ['hook', 'refused'], ['hook', 'waiting'],
+    ['app', 'refused'], ['app', 'waiting'],
+  ] as const)('X1: road %s, a %s kept name: A, then B\'s cookie, then A back with no reload: never B\'s name, no PATCH', async (road, kind) => {
+    let page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.people[A].account = READY;
+    page.nameAtCreate(A, 'Alice');
+    if (kind === 'refused') {
+      store.fill.push(json({ error: 'invalid_name' }, 400));
+      page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+      await settle();
+    }
+    if (road === 'hook') { page = await load('cookie'); page.signIn(alice); }
+    // B signs in in another tab: the browser's cookie is B's; this tab still holds A. B's Account is named "Ben".
+    store.cookie = B;
+    store.people[B] = { account: READY, owner: { name: 'Ben', kind: 'person' } };
+    const { render } = await import('./testRender');
+    const { act } = await import('react');
+    const seen: Array<string | null> = [];
+    // What both hooks return, and so what a Rename field opens with.
+    function Reader() { seen.push(page.useDexterAccountName(alice), page.useDexterAccountNameStatus(alice).name); return null; }
+    const view = await render(<Reader/>);
+    await act(async () => {
+      if (road === 'occasion') await page.getAccountOverview({ identity: alice });
+      if (road === 'app') page.rememberOverviewName(A, await page.getAccountOverview({ identity: alice }));
+      await settle();
+    });
+    expect(store.people[B].owner?.name).toBe('Ben');
+    // A back with no reload: a new sign-in of A; its first set-up step fills or meets A's own name.
+    store.people[A].owner = { name: 'Alice M', kind: 'person' };
+    await act(async () => {
+      page.signOut();
+      const aliceAgain = signInOf(A);
+      page.signIn(aliceAgain);
+      page.saveNameAfterOpeningStep(aliceAgain, { phase: 'ready' });
+      await settle();
+    });
+    expect(seen).not.toContain('Ben');
+    expect(seen.at(-1)).not.toBe('Ben');
+    expect(patches()).toEqual([]);
+    await view.unmount();
+  });
+
+  it('A\'s own rename elsewhere still shows after its own owner_name_already_set (D1 stays closed)', async () => {
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.people[A].account = READY;
+    page.nameAtCreate(A, 'Alice');
+    store.fill.push(json({ error: 'invalid_name' }, 400));
+    page.saveNameAfterOpeningStep(alice, { phase: 'ready' });
+    await settle();
+    store.people[A].owner = { name: 'Alice M', kind: 'person' };
+    await page.getAccountOverview({ identity: alice });
+    await settle();
+    expect(kept(A)).toBeNull();
+    expect(page.accountNameStatus(A).problem).toBeNull();
+    const { render } = await import('./testRender');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(alice)); return null; }
+    const view = await render(<Reader/>);
+    expect(seen.at(-1)).toBe('Alice M');
+    await view.unmount();
+  });
+
+  it('GET /me naming another passkey (credentialId): the overview gives this passkey no name, kept or not', async () => {
+    store.says = true;
+    const page = await load('cookie');
+    const alice = signInOf(A);
+    page.signIn(alice);
+    store.cookie = B;
+    store.people[B] = { account: READY, owner: { name: 'Ben', kind: 'person' } };
+    const { render } = await import('./testRender');
+    const { act } = await import('react');
+    const seen: Array<string | null> = [];
+    function Reader() { seen.push(page.useDexterAccountName(alice)); return null; }
+    const view = await render(<Reader/>);
+    await act(async () => { page.rememberOverviewName(A, await page.getAccountOverview({ identity: alice })); await settle(); });
+    expect(seen).not.toContain('Ben');
+    expect(fills()).toEqual([]);
+    await view.unmount();
   });
 });

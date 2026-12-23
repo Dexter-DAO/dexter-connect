@@ -10,7 +10,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { AccountIdentityResult } from './accountIdentity';
 import { fillOwnerName, getAccountOverview, setOwnerName, type AccountOverview, type AccountStepView } from './accountOperations';
-import { listenForAccountNameOccasions } from './accountNameOccasions';
+import { listenForAccountNameOccasions, overviewSessionPasskey } from './accountNameOccasions';
 import { clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
 import { storageName } from './storageNamespace';
 
@@ -78,10 +78,13 @@ export function rememberAccountName(credentialId: string, name: string | null) {
   for (const listener of listeners) listener();
 }
 
-/** A page that read the overview for its own reasons hands the name over, unless one is already known. */
+/**
+ * A page that read the overview for its own reasons hands the name over, unless one is already known. Since 0.44.0 it
+ * goes through the same rule as connect's own reads (C14, `nameFromOverview`): while a name typed at Create is kept, a
+ * name read by cookie (or by a read connect cannot tell from one) is not taken as this passkey's.
+ */
 export function rememberOverviewName(credentialId: string, overview: Pick<AccountOverview, 'owner' | 'passkey'>) {
-  const name = accountNameFrom(overview);
-  if (name || !names.has(credentialId)) rememberAccountName(credentialId, name);
+  nameFromOverview(credentialId, overview, undefined, 'app');
 }
 
 /*
@@ -157,8 +160,14 @@ const pageKept = new Map<string, Kept>();
 const notUnder = new Map<string, string>();
 /** The session under which a refused or unproven entry was asked once more, on a cookie overview's owner name (C13). */
 const stuckAskedUnder = new Map<string, string>();
-/** Passkeys whose owner name connect has read from an overview (C13: a refused or unproven name then gives way). */
+/**
+ * Passkeys whose owner name connect has read for certain (C13: a refused or unproven name then gives way): by Bearer, or
+ * by cookie once the fill's owner_name_already_set proved the session was this passkey's (C14).
+ */
 const ownerRead = new Set<string>();
+/** C14: an owner name read by cookie while a name is kept, held aside with the fill that went out with it. */
+const heldAside = new Map<string, { name: string; mark: string; ticket: number }>();
+let fillTickets = 0;
 /** Renames this page stored, per passkey. */
 const renames = new Map<string, number>();
 /** The passkeys for which an opening this page ran has ended (C8: per passkey, not per page). */
@@ -286,9 +295,11 @@ function senderFor(credentialId: string, offered?: AccountIdentityResult): Accou
 
 /**
  * One try of the kept name for this passkey, through the fill route, under the session current at this instant
- * (senderFor). Its request leaves before the first await. Never throws.
+ * (senderFor). Its request leaves before the first await. Never throws. `heldOwner`: an owner name a cookie overview
+ * carried, held aside with this very fill (C14): only this fill's `owner_name_already_set`, under the same session,
+ * makes it this passkey's; any other answer drops it, and so does a fill that does not go out.
  */
-function sendKept(id: string, offered?: AccountIdentityResult, stuckToo = false): Promise<void> {
+function sendKept(id: string, offered?: AccountIdentityResult, stuckToo = false, heldOwner?: string): Promise<void> {
   const kept = readKept(id);
   const stuck = Boolean(kept?.refused || kept?.unproven);
   // A refused or unproven name is never sent again by itself, except once per session when a cookie overview carries
@@ -298,16 +309,20 @@ function sendKept(id: string, offered?: AccountIdentityResult, stuckToo = false)
   if (!sender) return Promise.resolve();
   const mark = sessionMark(sender);
   if (notUnder.get(id) === mark) return Promise.resolve();
-  if (stuck) {
-    if (stuckAskedUnder.get(id) === mark) return Promise.resolve();
-    stuckAskedUnder.set(id, mark);
-  }
+  if (stuck && stuckAskedUnder.get(id) === mark) return Promise.resolve();
   const lease = takeLease(id);
   if (!lease) return Promise.resolve();
+  if (stuck) stuckAskedUnder.set(id, mark);
   sending.add(id);
   const renamesBefore = renames.get(id) ?? 0;
   const endedBefore = openingsEnded.has(id);
+  const ticket = ++fillTickets;
+  if (heldOwner) heldAside.set(id, { name: heldOwner, mark, ticket });
   return fillOwnerName({ identity: sender, name: kept.name, forCredentialId: id }).then(answer => {
+    // The name held aside with this fill, if it is still this fill's: released only on owner_name_already_set below.
+    const held = heldAside.get(id);
+    const mine = held && held.ticket === ticket && held.mark === mark ? held : null;
+    if (held?.ticket === ticket) heldAside.delete(id);
     // A Rename stored meanwhile settled it already; nothing here may undo that.
     if (!readKept(id)) return;
     const settle = () => { failedNow.delete(id); waitingNow.delete(id); stopRetry(id); changed(); };
@@ -317,8 +332,12 @@ function sendKept(id: string, offered?: AccountIdentityResult, stuckToo = false)
         dropKept(id);
         return;
       case 'already-set':
-        // The store's own name is what the next overview shows.
+        // The store answers not_this_passkey before it reads anything else, so this answer proves the session is this
+        // passkey's: the owner name read by cookie with this fill is this Account's (C14).
+        if (mine) { ownerRead.add(id); rememberAccountName(id, mine.name); dropKept(id); return; }
         dropKept(id);
+        // No name came with this fill: read the store's now, so the name shown is the Account's, not the one kept.
+        void getAccountOverview({ identity: sender }).then(overview => nameFromOverview(id, overview, sender, 'app'), () => undefined);
         return;
       case 'not-this-passkey':
       case 'former-owner':
@@ -372,27 +391,52 @@ function retryLater(id: string) {
   retries.set(id, retry);
 }
 
+/** Whether an overview was read with this passkey's own Bearer token: `read`'s, else (no identity given) connect's own session's. */
+function readByToken(id: string, read: AccountIdentityResult | undefined): boolean {
+  const by = read ?? currentAccountSession() ?? undefined;
+  return by?.credential.credentialId === id && isBearer(by);
+}
+
+/**
+ * C14: THE ONE ROAD by which a name read from an overview becomes this passkey's: connect's overview occasion
+ * (`road: 'occasion'`), the hook's own first read (`'hook'`) and an app's rememberOverviewName (`'app'`).
+ * - An overview the store says it answered for another passkey (GET /me's `credentialId`, once sent) gives no name.
+ * - Proof that it is this passkey's: the store says so, or it was read with this passkey's own Bearer token.
+ * - While a name typed at Create is kept, an overview without that proof (read by cookie, or by a read connect cannot
+ *   tell from one) gives this passkey NO name: the cookie may already be another person's. The occasion asks the store
+ *   with a fill and holds the owner name aside with it (sendKept); only that fill's `owner_name_already_set` makes it
+ *   this passkey's. With proof, an owner name is remembered and settles the kept name.
+ * - With nothing kept, the hook and an app remember as before; the occasion remembers nothing.
+ */
+function nameFromOverview(id: string, overview: Pick<AccountOverview, 'owner' | 'passkey'>, read: AccountIdentityResult | undefined,
+  road: 'occasion' | 'hook' | 'app'): void {
+  const said = overviewSessionPasskey(overview);
+  if (said !== null && said !== id) return;
+  const proven = said === id || readByToken(id, read);
+  const owner = usable(overview.owner?.name);
+  const hasAccount = Boolean((overview as { account?: unknown }).account);
+  if (readKept(id)) {
+    if (!proven) {
+      if (road === 'occasion' && (owner || hasAccount)) void sendKept(id, read, Boolean(owner), owner ?? undefined);
+      return;
+    }
+    if (owner) { ownerRead.add(id); rememberAccountName(id, owner); dropKept(id); return; }
+    if (road === 'occasion') { if (hasAccount) void sendKept(id, read); return; }
+  }
+  if (road === 'occasion') return;
+  const name = accountNameFrom(overview);
+  if (road === 'hook') { if (!names.has(id)) rememberAccountName(id, name); return; }
+  if (name || !names.has(id)) rememberAccountName(id, name);
+}
+
 // connect's own occasions (accountOperations.ts): an opening's prepared step, its end, and each overview read. The
-// identity only names the passkey. An overview with an owner name drops the entry only when it was read with this
-// passkey's own Bearer token; read by cookie it may be anyone's (C8), so the store is asked with a fill, and answers
-// `owner_name_already_set` (cleared) or `not_this_passkey` (kept).
+// identity only names the passkey. An overview goes through nameFromOverview: an owner name settles the kept entry
+// only with proof it is this passkey's (Bearer, or the store saying so); by cookie the store is asked with a fill, and
+// answers `owner_name_already_set` (cleared, and the name held aside is this Account's) or `not_this_passkey` (kept).
 listenForAccountNameOccasions((identity, overview, ended) => {
   const id = identity.credential.credentialId;
   if (ended) openingsEnded.add(id);
-  if (overview) {
-    if (!readKept(id)) return;
-    const owner = overview.owner?.name;
-    if (owner) {
-      // The store's owner name, read for this passkey: remembered, and a refused or unproven kept name gives way (C13).
-      ownerRead.add(id);
-      rememberAccountName(id, owner);
-      if (isBearer(identity)) { dropKept(id); return; }
-      // By cookie: ask the store, even for a refused or unproven name, once per session.
-      void sendKept(id, identity, true);
-      return;
-    }
-    if (!overview.account) return;
-  }
+  if (overview) { nameFromOverview(id, overview as unknown as AccountOverview, identity, 'occasion'); return; }
   void sendKept(id, identity);
 });
 
@@ -447,7 +491,8 @@ export function useDexterAccountName(identity?: AccountIdentityResult | null): s
     if (!subject || !id || names.has(id) || asked.has(id)) return;
     asked.add(id);
     getAccountOverview({ identity: subject })
-      .then(overview => { if (!names.has(id)) rememberAccountName(id, accountNameFrom(overview)); })
+      // Through the one road (C14): by cookie while a name is kept, nothing is taken as this passkey's.
+      .then(overview => { nameFromOverview(id, overview, subject, 'hook'); })
       .catch(cause => {
         asked.delete(id);
         // The Account no longer accepts this sign-in: the page's own session is over.
@@ -505,6 +550,7 @@ export function resetAccountNamesForTests() {
   pageKept.clear();
   stuckAskedUnder.clear();
   ownerRead.clear();
+  heldAside.clear();
   notUnder.clear();
   renames.clear();
   openingsEnded.clear();

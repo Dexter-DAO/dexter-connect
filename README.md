@@ -519,8 +519,8 @@ or `null` to read nothing.
   - `'not-yet'` (new in 0.44.0): the Account's set-up has not begun, or Dexter has not let this passkey in yet (`wrong_step`). It is not the name's fault: connect keeps this name, in place of any it kept before, and fills it in when Dexter takes it.
   - `'failed'`: no answer, or any other error.
 - The hooks' name, both hooks the same:
-  - a name typed at Create that is kept and still waiting comes first, after a reload too, even when an overview read by cookie carries an owner name (that may be another person's until the store answers connect's fill);
-  - else the owner name Dexter holds, once connect has read one for this passkey; a refused or unproven kept name gives way to it, and its `problem` is then `null`;
+  - a name typed at Create that is kept and still waiting comes first, after a reload too, even when an overview read by cookie carries an owner name;
+  - else the owner name Dexter holds, once connect knows it is this passkey's; a refused or unproven kept name gives way to it, and its `problem` is then `null`. An overview read with this passkey's own token proves it. One read by cookie proves nothing while a name is kept, since the browser's cookie may already be another person's: connect holds that name aside, asks Dexter with a fill, and takes it as this passkey's only when Dexter answers that a name is already set (Dexter checks the passkey first). So a refused name shows for one round trip more. `rememberOverviewName` follows the same rule;
   - else a refused or unproven kept name, when no owner name has been read;
   - else the passkey's label.
 

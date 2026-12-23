@@ -78,7 +78,8 @@ function setState(next: Snapshot) {
 }
 /**
  * Keep the session token, and beside it its sign-in's passkey id (C12: a token refused at load can then say whose it
- * was; a passkey id is public, every overview carries it). Both are written and removed together.
+ * was; a passkey id is not a secret: it names a public key, and the session answer already gives it to the page).
+ * Both are written and removed together.
  */
 function save(token: string | null, credentialId?: string) {
   try {
