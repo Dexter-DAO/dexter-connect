@@ -12,7 +12,7 @@ const SHARED = `
 .dx-acct-quiet{min-height:44px;min-width:44px;padding:8px 6px;border:0;background:transparent;color:#5c4b40;font-size:14px;text-decoration:underline;text-decoration-color:#a99a8e;text-underline-offset:.22em}
 .dx-acct-quiet:hover:enabled{color:#30221d;text-decoration-color:currentcolor}
 :is(.dx-acct-primary,.dx-acct-quiet):disabled{cursor:wait;opacity:.62}
-:is(.dx-refused,.dx-entry,.dx-approval) :is(button,a,input):focus-visible{outline:3px solid #994018;outline-offset:3px}
+:is(.dx-entry,.dx-approval) :is(button,a,input):focus-visible{outline:3px solid #994018;outline-offset:3px}
 .dx-acct-hint{margin:5px 0 0;color:#665041;font-size:13px;line-height:1.45}
 .dx-acct-error{margin:20px 0 0;color:#902e26;font-size:15px;line-height:1.45;overflow-wrap:anywhere}
 @media (prefers-reduced-motion:reduce){.dx-acct-primary:active:enabled{transform:none}}
@@ -49,36 +49,50 @@ export const ACCOUNT_APPROVAL_CSS = SHARED + `
 .dx-approval .dx-acct-hint{min-height:1.45em}
 `;
 
-/** A passkey that can't sign in to an Account (DexterRefusedPasskey): a full page, or inside the header's panel. */
-export const ACCOUNT_REFUSED_CSS = SHARED + `
-.dx-refused{box-sizing:border-box;color:#30221d;font-family:var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;font-size:16px;line-height:1.45}
+/** A passkey that can't sign in to an Account (DexterRefusedPasskey): a full page, or inside the header's panel. One solid action leads. */
+export const ACCOUNT_REFUSED_CSS = `
+.dx-refused{box-sizing:border-box;color:#30221d;font-family:var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;font-size:16px;line-height:1.45;-webkit-font-smoothing:antialiased}
 .dx-refused *{box-sizing:border-box}
+.dx-refused ::selection{background:#ffcfa6;color:#30221d}
 :where(.dx-refused-page){min-height:100svh}
-.dx-refused-page{background:radial-gradient(ellipse 29rem 21rem at 50% 8rem,#ffe4c7,transparent 90%),#fcf7ef}
-.dx-refused-column{width:min(100%,32rem);margin:0 auto;padding:0 clamp(20px,5.8vw,34px) max(28px,env(safe-area-inset-bottom))}
-.dx-refused-brand{display:flex;align-items:center;gap:8px;min-height:70px;font-size:17px;letter-spacing:-.04em}
+.dx-refused-page{background:radial-gradient(ellipse 29rem 19rem at 50% 5rem,#ffe9d2,transparent 90%),#fcf7ef}
+.dx-refused-column{width:min(100%,34.5rem);margin:0 auto;padding:0 clamp(20px,5.5vw,32px) max(20px,env(safe-area-inset-bottom))}
+.dx-refused-brand{display:flex;align-items:center;gap:8px;min-height:64px;font-size:17px;letter-spacing:-.04em}
 .dx-refused-brand svg{display:block;width:96px;height:auto}
-.dx-refused-content{overflow-wrap:anywhere}
-.dx-refused-page .dx-refused-content{padding-top:clamp(18px,4svh,56px)}
-.dx-refused :is(h1,h2,h3,p,ul){margin:0}
-.dx-refused-content>:is(h1,h2):first-child{color:inherit;font:700 clamp(1.85rem,8vw,2.5rem)/1.08 var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;letter-spacing:-.035em;text-wrap:balance}
-.dx-refused-panel .dx-refused-content>h2:first-child{font-size:1.6rem;line-height:1.12}
+.dx-refused-content{overflow-wrap:break-word}
+.dx-refused-page .dx-refused-content{padding-top:clamp(8px,2svh,32px)}
+.dx-refused :is(h1,h2,h3,p,dl,dd){margin:0}
+.dx-refused-content>:is(h1,h2):first-child{color:inherit;font:700 clamp(1.55rem,7vw,2.4rem)/1.12 var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;letter-spacing:-.036em;text-wrap:balance}
+.dx-refused-panel .dx-refused-content>h2:first-child{font-size:1.65rem;line-height:1.12}
 .dx-refused-content>:is(h1,h2):focus{outline:none}
-.dx-refused-lead{margin-top:12px!important;color:#513f33;font-size:17px;line-height:1.45}
-.dx-refused-part{margin-top:22px;padding-top:18px;border-top:1px solid #e3d3c2}
-.dx-refused-part>:is(h2,h3){margin-bottom:8px;color:inherit;font:700 17px/1.3 var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;letter-spacing:-.015em}
-.dx-refused-part p{color:#513f33}
-.dx-refused-holdings{display:grid;gap:4px;margin:0 0 10px!important;padding:0;list-style:none}
-.dx-refused-holdings li{display:flex;justify-content:space-between;align-items:baseline;gap:16px;font-size:19px}
-.dx-refused-holdings b{font-variant-numeric:tabular-nums}
-.dx-refused-dark{min-height:48px;padding:12px 24px;border:1px solid #2b1b12;border-radius:2px;background:#2b1b12;box-shadow:inset 0 1px 0 #ffffff1f,0 1px 0 #2b1b1226;color:#fff8f1;font:inherit;font-weight:700;line-height:1.25;letter-spacing:-.01em;cursor:pointer;touch-action:manipulation}
-.dx-refused-dark:hover:enabled{background:#3d2a1f}
-.dx-refused-dark:disabled{cursor:wait;opacity:.62}
-.dx-refused-part>:is(.dx-refused-dark,.dx-acct-primary){display:block;width:100%;margin-top:14px}
-.dx-refused-choices{display:grid;gap:10px;margin-top:22px}
-.dx-refused-choices>button{width:100%}
-.dx-refused-content>.dx-acct-quiet{display:block;margin:14px auto 0}
-.dx-refused-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;margin-top:4px!important}
-.dx-refused-links a{display:inline-flex;align-items:center;min-height:44px;color:#5c4b40;font-size:14px;font-weight:700;text-decoration:underline;text-decoration-color:#a99a8e;text-underline-offset:.22em}
-@media (prefers-reduced-motion:no-preference){.dx-refused-dark{transition:background-color .14s}}
+.dx-refused-intro{margin-top:10px!important;max-width:44ch;color:#5a463a;font-size:17px;text-wrap:pretty}
+.dx-refused-wallet{margin-top:20px;padding:4px 18px 18px;border:1px solid #ecdcc9;border-radius:14px;background:#fffdf9}
+.dx-refused-walletHead{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px}
+.dx-refused-walletHead>:is(h2,h3){font:700 16px/1.3 var(--dx-account-font,var(--font-satoshi,system-ui)),sans-serif;letter-spacing:-.012em}
+.dx-refused-walletHead a{display:inline-flex;align-items:center;min-height:44px;color:#6b4a35;font-size:14px;font-weight:500;text-decoration:underline;text-decoration-color:#d9bfa6;text-decoration-thickness:1px;text-underline-offset:.24em}
+.dx-refused-walletHead a:hover{color:#30221d;text-decoration-color:currentcolor}
+.dx-refused-holdings>div{display:flex;justify-content:space-between;align-items:baseline;gap:20px;padding:9px 0;border-top:1px solid #f1e5d6}
+.dx-refused-holdings dt{font-size:17px}
+.dx-refused-holdings dd{font-size:20px;font-weight:700;letter-spacing:-.018em;font-variant-numeric:tabular-nums lining-nums}
+.dx-refused-loading>span{display:flex;align-items:center;justify-content:space-between;height:47px;border-top:1px solid #f1e5d6}
+.dx-refused-loading>span::before,.dx-refused-loading>span::after{content:"";width:52px;height:13px;border-radius:7px;background:#f3e7d8}.dx-refused-loading>span::after{width:92px}
+.dx-refused-wallet>p{padding-top:12px;border-top:1px solid #f1e5d6;color:#5a463a;font-size:15px;text-wrap:pretty}
+.dx-refused-alone{margin-top:18px}
+.dx-refused-alone>p{color:#5a463a;text-wrap:pretty}
+.dx-refused-note{margin-top:18px!important;color:#5a463a;font-size:15px;text-wrap:pretty}
+.dx-refused button{width:100%;min-height:50px;margin:0;padding:12px 20px;border-radius:12px;font:inherit;font-size:17px;font-weight:700;line-height:1.25;letter-spacing:-.012em;text-align:center;cursor:pointer;touch-action:manipulation}
+.dx-refused-lead{border:0;background:#f2671a;color:#26130a}
+.dx-refused-lead:hover:enabled{background:#e85f13}
+.dx-refused-lead:active:enabled{background:#dc570d}
+.dx-refused-second{border:1px solid #d8c3ad;background:transparent;color:#30221d}
+.dx-refused-second:hover:enabled{border-color:#b89a7f;background:#fff9f1}
+.dx-refused-second:active:enabled{background:#f8ecdd}
+.dx-refused-quiet{border:0;background:transparent;color:#6b4a35}
+.dx-refused-quiet:hover:enabled{color:#30221d}
+.dx-refused button:disabled{cursor:default;opacity:.55}
+.dx-refused-wallet>button,.dx-refused-alone>button{margin-top:14px}
+.dx-refused-actions{display:grid;gap:10px;margin-top:12px}.dx-refused .dx-refused-quiet{min-height:44px;margin-top:-4px;padding-block:8px}
+.dx-refused-intro+.dx-refused-actions{margin-top:24px}
+.dx-refused :is(button,a):focus-visible{outline:3px solid #994018;outline-offset:3px}
+@media (prefers-reduced-motion:no-preference){.dx-refused button{transition:background-color .16s,border-color .16s}.dx-refused-holdings{animation:dx-refused-in .32s cubic-bezier(.16,1,.3,1)}@keyframes dx-refused-in{from{opacity:.35;filter:blur(3px)}}}
 `;

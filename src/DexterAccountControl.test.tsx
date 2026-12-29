@@ -46,7 +46,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
 }
 
  describe('shared account control', () => {
-  it.each([['account_identity_wallet_passkey', 'This passkey is from your Dexter Wallet'], ['credential_unknown', 'This passkey isn’t a Dexter Account passkey']])(
+  it.each([['account_identity_wallet_passkey', 'Dexter Wallet has been replaced by Dexter Account'], ['credential_unknown', 'Choose your Dexter Account passkey']])(
     'answers %s in the header with the one screen, never "could not verify", and goes on to making an Account', async (code, title) => {
     const access = { signedIn: false, loading: false, accept: vi.fn(), clear: vi.fn() };
     credentials.signIn.mockRejectedValueOnce(new ConnectError(code));
@@ -55,7 +55,7 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(view.container.querySelector('h2')!.textContent).toBe(title);
     expect(view.container.textContent).not.toMatch(/could not verify|try signing in again/i);
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
-    await click(button('Make a Dexter Account'));
+    await click(button('Create Dexter Account'));
     expect(view.container.querySelector('h2')!.textContent).toBe('Welcome to Dexter');
     expect(button('Create my Account').disabled).toBe(false);
     await click(button('Close')); await open();

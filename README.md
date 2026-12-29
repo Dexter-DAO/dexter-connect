@@ -296,12 +296,12 @@ marked `@deprecated` in its type declaration.
 
 - **A passkey that can't sign in to a Dexter Account gets an answer, the same one everywhere.** `DexterRefusedPasskey`
   recognizes an old Dexter Wallet's passkey (the API's `409 account_identity_wallet_passkey`), shows what that Wallet holds,
-  read from Solana when the screen opens, and leads to making a Dexter Account; a passkey Dexter doesn't know
+  read from Solana when the screen opens, and leads to creating a Dexter Account; a passkey Dexter doesn't know
   (`404 credential_unknown`) is said plainly. `DexterAccountControl` and `DexterAccountEntry` show it by themselves. A page
   with its own sign-in button calls `refusedPasskey(error)` and renders it, or shows `refusedPasskeyMessage(error)` where
   there is room for one line only.
-- **`returningWallet={{ onSendOut, sendOutComing }}`** on both says what is open to that person. Without `onSendOut` no
-  "Send it out" button is drawn; `sendOutComing` says that the way is being opened.
+- **`returningWallet={{ onWithdraw }}`** on both says what is open to that person. With it the screen leads with "Withdraw
+  assets"; without it no such button is drawn, and the screen says that withdrawals are not yet available.
 - The `ConnectError` of that `409` carries `details`: `wallet` (`{ address }` when Dexter names it, else `null`) and the
   refused passkey's `credentialId`.
 - **Sign out ends the session on Dexter's servers in the Wallet-mode `DexterAccountControl` too**, when the host passes

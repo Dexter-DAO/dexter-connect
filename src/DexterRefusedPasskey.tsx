@@ -5,20 +5,22 @@ import { AccountWordmark } from './accountBrand';
 import { ACCOUNT_REFUSED_CSS } from './accountEntryStyles';
 import { holdingAmount, readWalletHoldings, type RefusedPasskey, type WalletHolding } from './refusedPasskey';
 
-/** How a page answers a returning Wallet holder's money. The words are the component's; a page only says what is open. */
+/** What is open to someone returning with a Dexter Wallet passkey. The words are the component's; a page only says what works. */
 export interface ReturningWallet {
-  /** Sends out what the old Wallet holds. Without it no button is drawn: nobody is shown a way out that isn't open. */
-  readonly onSendOut?: (address: string) => void;
-  /** While the way out is not open: say that it is being opened. Nothing is said without it. */
-  readonly sendOutComing?: boolean;
+  /**
+   * Starts the withdrawal of what Dexter Wallet holds. Without it the screen says that withdrawals are not yet available, and
+   * no button is drawn: nobody is shown a way out that isn't open. `address` is null when neither Dexter nor this browser can
+   * name the Wallet's.
+   */
+  readonly onWithdraw?: (address: string | null) => void;
 }
 
 export interface DexterRefusedPasskeyProps extends ReturningWallet {
   refusal: RefusedPasskey;
-  /** Goes to the page's own way of making a Dexter Account. */
-  onMakeAccount: () => void;
-  /** Asks for a passkey again, for someone who also has an Account's. */
-  onChooseAnother: () => void;
+  /** Goes to the page's own way of creating a Dexter Account. */
+  onCreateAccount: () => void;
+  /** Asks for a passkey again. */
+  onUseAnother: () => void;
   busy?: boolean;
   /** `page` fills a page, with Dexter's mark; `panel` sits inside a panel that has its own. */
   layout?: 'page' | 'panel';
@@ -27,77 +29,92 @@ export interface DexterRefusedPasskeyProps extends ReturningWallet {
   styleNonce?: string;
 }
 
-type Holdings = 'reading' | 'unread' | WalletHolding[];
+type Holdings = 'loading' | 'failed' | WalletHolding[];
+const ACTION = { lead: 'dx-refused-lead', second: 'dx-refused-second', quiet: 'dx-refused-quiet' } as const;
 
 /**
- * A passkey that can't sign in to a Dexter Account, answered in full: an old Wallet's is recognized, with what the Wallet
- * holds and a way on; one Dexter doesn't know is said plainly. Every sign-in screen shows this one.
+ * A passkey that can't sign in to a Dexter Account, answered in full. A Dexter Wallet's is recognized, with what the Wallet
+ * holds and the way on; one Dexter doesn't know is said plainly. Every sign-in shows this one screen, with one leading action.
  */
-export function DexterRefusedPasskey({ refusal, onMakeAccount, onChooseAnother, onSendOut, sendOutComing = false, busy = false,
+export function DexterRefusedPasskey({ refusal, onCreateAccount, onUseAnother, onWithdraw, busy = false,
   layout = 'page', rpcUrl, className = '', styleNonce }: DexterRefusedPasskeyProps) {
   const heading = useRef<HTMLHeadingElement>(null), id = useId();
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [refusal]);
-  const title = refusal.kind === 'wallet' ? 'This passkey is from your Dexter Wallet' : 'This passkey isn’t a Dexter Account passkey';
+  const address = refusal.kind === 'wallet' ? refusal.address : null;
+  const [holdings, reload] = useWalletHoldings(address, rpcUrl);
   const Heading = layout === 'page' ? 'h1' : 'h2', Sub = layout === 'page' ? 'h2' : 'h3';
-  const body = <div className="dx-refused-content">
-    <Heading ref={heading} tabIndex={-1} id={id}>{title}</Heading>
-    {refusal.kind === 'wallet' ? <>
-      <p className="dx-refused-lead">We recognized it. The Dexter Wallet has been replaced by the Dexter Account, and a Wallet passkey can’t sign in to an Account.</p>
-      <section className="dx-refused-part" aria-labelledby={`${id}-holds`}>
-        <Sub id={`${id}-holds`}>In your Wallet</Sub>
-        <WalletHoldings address={refusal.address} rpcUrl={rpcUrl} busy={busy} onSendOut={onSendOut} sendOutComing={sendOutComing}/>
-      </section>
-      <section className="dx-refused-part" aria-labelledby={`${id}-next`}>
-        <Sub id={`${id}-next`}>To keep using Dexter</Sub>
-        <p>Make a Dexter Account. It gets a new passkey and starts clean: nothing you allowed in the Wallet carries over, and nothing moves from the Wallet on its own.</p>
-        <button type="button" className="dx-acct-primary" disabled={busy} onClick={onMakeAccount}>Make a Dexter Account</button>
-      </section>
-      <button type="button" className="dx-acct-quiet" disabled={busy} onClick={onChooseAnother}>Sign in with another passkey</button>
-    </> : <>
-      <p className="dx-refused-lead">Choose your Dexter Account passkey, or make a Dexter Account.</p>
-      <div className="dx-refused-choices">
-        <button type="button" className="dx-refused-dark" disabled={busy} onClick={onChooseAnother}>Choose another passkey</button>
-        <button type="button" className="dx-acct-primary" disabled={busy} onClick={onMakeAccount}>Make a Dexter Account</button>
+  const button = (rank: keyof typeof ACTION, label: string, press: () => void, disabled = busy) =>
+    <button type="button" className={ACTION[rank]} disabled={disabled} onClick={press}>{label}</button>;
+
+  let body;
+  if (refusal.kind === 'unknown') {
+    body = <>
+      <Heading ref={heading} tabIndex={-1} id={id}>Choose your Dexter Account passkey</Heading>
+      <p className="dx-refused-intro">This passkey is not linked to a Dexter Account. Use another passkey or create a Dexter Account.</p>
+      <div className="dx-refused-actions">
+        {button('lead', 'Use another passkey', onUseAnother)}
+        {button('second', 'Create Dexter Account', onCreateAccount)}
       </div>
-    </>}
-  </div>;
+    </>;
+  } else {
+    const empty = Array.isArray(holdings) && holdings.length === 0;
+    // Withdraw leads while there may be something to withdraw; it is pressed only once the holdings are on screen.
+    const withdraw = onWithdraw && !empty && (address === null || holdings !== 'failed') ? onWithdraw : undefined;
+    const line = withdraw ? address === null ? 'Withdraw your assets using your existing passkey.' : 'Withdraw these assets using your existing passkey.'
+      : 'Your assets remain at your Wallet address. Withdrawals are not yet available on dexter.cash.';
+    const withdrawButton = withdraw && button('lead', 'Withdraw assets', () => withdraw(address), busy || (address !== null && holdings === 'loading'));
+    body = <>
+      <Heading ref={heading} tabIndex={-1} id={id}>Dexter Wallet has been replaced by Dexter Account</Heading>
+      <p className="dx-refused-intro">Your current passkey belongs to Dexter Wallet. Dexter Account uses a separate passkey.</p>
+      {address === null ? <div className="dx-refused-alone"><p>{line}</p>{withdrawButton}</div>
+        : <section className="dx-refused-wallet" aria-labelledby={`${id}-wallet`} aria-busy={holdings === 'loading'}>
+          <div className="dx-refused-walletHead">
+            <Sub id={`${id}-wallet`}>Your Wallet</Sub>
+            <a href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer">View Wallet on Solscan</a>
+          </div>
+          <WalletRows holdings={holdings}/>
+          {holdings === 'failed' ? <>
+            <p role="status">We couldn’t load your Wallet’s assets. They remain at your Wallet address.</p>
+            <button type="button" className={ACTION.second} onClick={reload}>Try again</button>
+          </> : empty ? <p role="status">No SOL or tokens were found at this address.</p> : <p>{line}</p>}
+          {withdrawButton}
+        </section>}
+      <p className="dx-refused-note">Creating a Dexter Account does not transfer your Wallet assets or permissions.</p>
+      <div className="dx-refused-actions">
+        {button(withdraw ? 'second' : 'lead', 'Create Dexter Account', onCreateAccount)}
+        {button(withdraw ? 'quiet' : 'second', 'Use another passkey', onUseAnother)}
+      </div>
+    </>;
+  }
   return <section className={`dx-refused dx-refused-${layout} ${className}`.trim()} aria-labelledby={id}>
     <style nonce={styleNonce}>{ACCOUNT_REFUSED_CSS}</style>
     {layout === 'page' ? <div className="dx-refused-column">
       <div className="dx-refused-brand"><AccountWordmark/><span>Account</span></div>
-      {body}
-    </div> : body}
+      <div className="dx-refused-content">{body}</div>
+    </div> : <div className="dx-refused-content">{body}</div>}
   </section>;
 }
 
-function WalletHoldings({ address, rpcUrl, busy, onSendOut, sendOutComing }: Pick<DexterRefusedPasskeyProps, 'rpcUrl' | 'busy' | 'onSendOut' | 'sendOutComing'> & { address: string | null }) {
-  const [holdings, setHoldings] = useState<Holdings>('reading'), [attempt, setAttempt] = useState(0);
+/** What the Wallet's address holds, read from Solana when the screen opens, and a way to read it again. */
+function useWalletHoldings(address: string | null, rpcUrl: string | undefined): [Holdings, () => void] {
+  const [holdings, setHoldings] = useState<Holdings>('loading'), [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (address === null) return;
     const controller = new AbortController();
-    setHoldings('reading');
+    setHoldings('loading');
     readWalletHoldings(address, { rpcUrl, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) })
-      .then(value => { if (!controller.signal.aborted) setHoldings(value); }, () => { if (!controller.signal.aborted) setHoldings('unread'); });
+      .then(value => { if (!controller.signal.aborted) setHoldings(value); }, () => { if (!controller.signal.aborted) setHoldings('failed'); });
     return () => controller.abort();
   }, [address, rpcUrl, attempt]);
+  return [holdings, () => setAttempt(count => count + 1)];
+}
 
-  if (address === null) return <p>We can’t show what your Wallet holds here. Anything in it stays at your Wallet’s address.</p>;
-  if (holdings === 'reading') return <p role="status">Reading your Wallet from Solana…</p>;
-  const link = <a href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer">See it on Solana</a>;
-  if (holdings === 'unread') return <>
-    <p role="status">We couldn’t read what your Wallet holds just now. Anything in it stays at your Wallet’s address.</p>
-    <p className="dx-refused-links"><button type="button" className="dx-acct-quiet" onClick={() => setAttempt(count => count + 1)}>Read it again</button>{link}</p>
-  </>;
-  if (holdings.length === 0) return <><p>Your Wallet holds nothing.</p><p className="dx-refused-links">{link}</p></>;
+function WalletRows({ holdings }: { holdings: Holdings }) {
+  if (holdings === 'loading') return <div className="dx-refused-loading" role="status" aria-label="Loading your Wallet"><span/><span/></div>;
+  if (holdings === 'failed' || holdings.length === 0) return null;
   const named = holdings.filter(holding => holding.symbol !== null), others = holdings.length - named.length;
-  return <>
-    <ul className="dx-refused-holdings">
-      {named.map(holding => <li key={holding.mint ?? 'sol'}><span>{holding.symbol}</span><b>{holdingAmount(holding)}</b></li>)}
-      {others > 0 ? <li><span>{named.length ? 'Other tokens' : 'Tokens'}</span><b>{others}</b></li> : null}
-    </ul>
-    <p>{onSendOut ? 'It stays at your Wallet’s address until you send it out. You send it out with this passkey.'
-      : sendOutComing ? 'It stays at your Wallet’s address, and we are opening the way to send it out.' : 'It stays at your Wallet’s address.'}</p>
-    {onSendOut ? <button type="button" className="dx-refused-dark" disabled={busy} onClick={() => onSendOut(address)}>Send it out</button> : null}
-    <p className="dx-refused-links">{link}</p>
-  </>;
+  return <dl className="dx-refused-holdings">
+    {named.map(holding => <div key={holding.mint ?? 'sol'}><dt>{holding.symbol}</dt><dd>{holdingAmount(holding)}</dd></div>)}
+    {others > 0 ? <div><dt>{named.length ? 'Other tokens' : 'Tokens'}</dt><dd>{others}</dd></div> : null}
+  </dl>;
 }

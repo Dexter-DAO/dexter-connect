@@ -289,7 +289,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
         </div></div>}
         {checking ? <p className="dx-account-status" role="status">Checking your connection...</p> : <>
           {refused ? <DexterRefusedPasskey layout="panel" refusal={refused} busy={busy} styleNonce={styleNonce} {...returningWallet}
-            onChooseAnother={() => void run('credential')} onMakeAccount={() => { setRefusal(null); setCreateOpen(true); }}/> : creating ? <>
+            onUseAnother={() => void run('credential')} onCreateAccount={() => { setRefusal(null); setCreateOpen(true); }}/> : creating ? <>
             <div className="dx-account-creation">
               <h2 id={`${id}-title`} tabIndex={-1} ref={welcomeTitle}>Welcome to Dexter</h2>
               <p className="dx-welcome-intro">Use your Account across the apps you connect. You choose what your agents can do.</p>

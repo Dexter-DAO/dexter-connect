@@ -26,7 +26,7 @@ const flush = async () => { await act(async () => { await new Promise(resolve =>
 const words = () => view!.container.textContent!.replace(/\.dx[^]*?\}(?=[A-Z])/, '');
 const button = (label: string) => [...view!.container.querySelectorAll('button')].find(item => item.textContent === label);
 const show = async (props: Partial<Parameters<typeof DexterRefusedPasskey>[0]> = {}) => {
-  view = await render(<DexterRefusedPasskey refusal={{ kind: 'wallet', address: ADDRESS }} onMakeAccount={vi.fn()} onChooseAnother={vi.fn()} {...props}/>);
+  view = await render(<DexterRefusedPasskey refusal={{ kind: 'wallet', address: ADDRESS }} onCreateAccount={vi.fn()} onUseAnother={vi.fn()} {...props}/>);
   await flush();
 };
 
@@ -59,33 +59,45 @@ describe('what the Wallet holds', () => {
 });
 
 describe('the screen', () => {
-  it('draws Send it out only when a page has a road for it, and hands it the address', async () => {
+  const lead = () => [...view!.container.querySelectorAll('.dx-refused-lead')].map(item => item.textContent);
+  const PENDING = 'Your assets remain at your Wallet address. Withdrawals are not yet available on dexter.cash.';
+  it('with withdrawals open: Withdraw assets leads, and the page is handed the address', async () => {
     chain(0, [row(USDC, '1240500000')]);
-    const onSendOut = vi.fn(); await show({ onSendOut });
-    expect(words()).toContain('USDC1,240.50');
-    expect(words()).toContain('You send it out with this passkey.');
-    await click(button('Send it out')!); expect(onSendOut).toHaveBeenCalledWith(ADDRESS);
+    const onWithdraw = vi.fn(); await show({ onWithdraw });
+    expect(words()).toContain('Dexter Wallet has been replaced by Dexter Account');
+    expect(words()).toContain('USDC1,240.50'); expect(words()).toContain('Withdraw these assets using your existing passkey.');
+    expect(words()).not.toContain('not yet available'); expect(lead()).toEqual(['Withdraw assets']);
+    await click(button('Withdraw assets')!); expect(onWithdraw).toHaveBeenCalledWith(ADDRESS);
   });
-  it('without a road: says it is being opened only when told to, and draws no button', async () => {
-    for (const sendOutComing of [true, false]) {
-      chain(0, [row(USDC, '1')]); await show({ sendOutComing });
-      expect(button('Send it out')).toBeUndefined();
-      expect(words().includes('we are opening the way to send it out')).toBe(sendOutComing);
-      await view!.unmount(); view = undefined;
-    }
+  it('before they are: says so, draws no Withdraw button, and Create Dexter Account leads', async () => {
+    chain(0, [row(USDC, '1')]); await show();
+    expect(button('Withdraw assets')).toBeUndefined(); expect(words()).toContain(PENDING); expect(lead()).toEqual(['Create Dexter Account']);
   });
-  it('says "holds nothing" only after every read answered with nothing', async () => {
-    chain(0); await show(); expect(words()).toContain('Your Wallet holds nothing.'); await view!.unmount();
-    chain(0, [], [], 'getBalance'); await show();
-    expect(words()).not.toContain('holds nothing'); expect(words()).toContain('We couldn’t read what your Wallet holds just now.');
-    chain(0, [row(USDC, '1240500000')]); await click(button('Read it again')!); await flush(); expect(words()).toContain('USDC1,240.50'); await view!.unmount();
-    await show({ refusal: { kind: 'wallet', address: null } });
-    expect(words()).not.toContain('holds nothing'); expect(words()).toContain('We can’t show what your Wallet holds here.');
+  it('says that nothing was found only after every read answered with nothing', async () => {
+    const none = 'No SOL or tokens were found at this address.', unread = 'We couldn’t load your Wallet’s assets. They remain at your Wallet address.';
+    chain(0); await show({ onWithdraw: vi.fn() });
+    expect(words()).toContain(none); expect(button('Withdraw assets')).toBeUndefined(); expect(lead()).toEqual(['Create Dexter Account']); await view!.unmount();
+    chain(0, [], [], 'getBalance'); await show({ onWithdraw: vi.fn() });
+    expect(words()).not.toContain(none); expect(words()).toContain(unread); expect(button('Withdraw assets')).toBeUndefined(); expect(lead()).toEqual(['Create Dexter Account']);
+    chain(0, [row(USDC, '1240500000')]); await click(button('Try again')!); await flush();
+    expect(words()).toContain('USDC1,240.50'); expect(lead()).toEqual(['Withdraw assets']);
+  });
+  it('without a known address: no holdings and no link, and the line stands alone', async () => {
+    const refusal = { kind: 'wallet', address: null } as const; chain(0);
+    await show({ refusal });
+    expect(words()).toContain(PENDING); expect(view!.container.querySelector('.dx-refused-wallet')).toBeNull(); expect(view!.container.querySelector('a')).toBeNull(); await view!.unmount();
+    const onWithdraw = vi.fn(); await show({ refusal, onWithdraw });
+    expect(lead()).toEqual(['Withdraw assets']); await click(button('Withdraw assets')!); expect(onWithdraw).toHaveBeenCalledWith(null);
+  });
+  it('links the Wallet on Solscan beside its balances', async () => {
+    chain(1, [row(USDC, '1')]); await show();
+    const link = view!.container.querySelector('.dx-refused-walletHead a')!;
+    expect([link.textContent, link.getAttribute('href')]).toEqual(['View Wallet on Solscan', `https://solscan.io/account/${ADDRESS}`]);
   });
   it('never says why the Wallet was replaced, and gives no deadline', async () => {
-    chain(1, [row(USDC, '1')]); await show({ onSendOut: vi.fn() });
+    chain(1, [row(USDC, '1')]); await show({ onWithdraw: vi.fn() });
     expect(words()).not.toMatch(/because|vulnerab|incident|breach|upgrade|deadline|before (jan|feb|the end)|days left|could not verify/i);
     await view!.unmount(); await show({ refusal: { kind: 'unknown' } });
-    expect(words()).toContain('Choose your Dexter Account passkey, or make a Dexter Account.');
+    expect(words()).toContain('This passkey is not linked to a Dexter Account. Use another passkey or create a Dexter Account.'); expect(lead()).toEqual(['Use another passkey']);
   });
 });

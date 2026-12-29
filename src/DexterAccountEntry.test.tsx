@@ -194,7 +194,7 @@ describe('DexterAccountEntry', () => {
     expect([...NOT_A_DEXTER_ACCOUNT_CODES].sort()).toEqual(['account_identity_wallet_passkey', 'credential_unknown']);
   });
 
-  const TITLES = { account_identity_wallet_passkey: 'This passkey is from your Dexter Wallet', credential_unknown: 'This passkey isn’t a Dexter Account passkey' };
+  const TITLES = { account_identity_wallet_passkey: 'Dexter Wallet has been replaced by Dexter Account', credential_unknown: 'Choose your Dexter Account passkey' };
   it.each(Object.entries(TITLES))('answers %s with its own screen, for ordinary and request sign-in', async (code, title) => {
     const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
     for (const onRequest of [false, true]) {
@@ -205,8 +205,8 @@ describe('DexterAccountEntry', () => {
       expect(heading()!.textContent).toBe(title);
       expect(document.activeElement).toBe(heading());
       expect(view.container.textContent).not.toMatch(/could not be verified|try the passkey again/i);
-      // Make a Dexter Account goes to the entry's own creation; nothing reuses the passkey just refused.
-      await click(button('Make a Dexter Account'));
+      // Create Dexter Account goes to the entry's own creation; nothing reuses the passkey just refused.
+      await click(button('Create Dexter Account'));
       expect(heading()!.textContent).toBe('Name your Account');
       expect(ids.enroll).not.toHaveBeenCalled();
       await view.unmount(); view = undefined;
@@ -218,7 +218,7 @@ describe('DexterAccountEntry', () => {
     ids.signIn.mockRejectedValueOnce(new ConnectError('account_identity_wallet_passkey')).mockResolvedValueOnce(identity);
     view = await render(<DexterAccountEntry onSignedIn={onSignedIn}/>);
     await click(button('Sign in')); await flush();
-    await click(button('Sign in with another passkey')); await flush();
+    await click(button('Use another passkey')); await flush();
     expect(onSignedIn).toHaveBeenCalledWith(identity);
   });
 
@@ -230,7 +230,7 @@ describe('DexterAccountEntry', () => {
     await click(button('Create my Account')); await submitName();
     expect(button('Create my Account').disabled).toBe(true);
     await click(button('Sign in')); await flush();
-    await click(button('Make a Dexter Account')); await submitName();
+    await click(button('Create Dexter Account')); await submitName();
     expect(onSignedIn).toHaveBeenCalledWith(identity);
   });
 

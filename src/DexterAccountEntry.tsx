@@ -93,7 +93,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         setNaming(false);
         setError(ERROR_SIGN_IN);
       } else if (!enroll && refusedPasskey(cause)) {
-        // An old Wallet's passkey, or one Dexter doesn't know: a screen of its own, with Make a Dexter Account on it.
+        // An old Wallet's passkey, or one Dexter doesn't know: a screen of its own, with Create Dexter Account on it.
         setRefusal(refusedPasskey(cause));
         // A Create whose result was uncertain didn't keep that passkey after all: Create is open again.
         setSignInOnly(false);
@@ -107,7 +107,7 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
   }
 
   if (refusal) return <DexterRefusedPasskey refusal={refusal} busy={busy} className={className} styleNonce={styleNonce} {...returningWallet}
-    onChooseAnother={() => void run(false)} onMakeAccount={() => { setRefusal(null); setError(null); setNaming(true); }}/>;
+    onUseAnother={() => void run(false)} onCreateAccount={() => { setRefusal(null); setError(null); setNaming(true); }}/>;
   const titleId = `${id}-title`;
   const hintId = `${id}-hint`;
   return <section className={`dx-entry ${className}`.trim()} aria-labelledby={titleId}>

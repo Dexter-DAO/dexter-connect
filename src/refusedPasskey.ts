@@ -35,12 +35,12 @@ export function refusedPasskey(cause: unknown): RefusedPasskey | null {
   return { kind: 'wallet', address: solanaAddress(wallet?.address) ?? solanaAddress(saved?.receiveAddress) };
 }
 
-const NOT_AN_ACCOUNT_LINE = 'This passkey isn’t a Dexter Account passkey. Choose your Dexter Account passkey, or make a Dexter Account.';
+const NOT_AN_ACCOUNT_LINE = 'This passkey is not linked to a Dexter Account. Use another passkey or create a Dexter Account.';
 /** One line for a refusal, where a screen has no room for DexterRefusedPasskey. Null for any other failure. */
 export function refusedPasskeyMessage(cause: unknown): string | null {
   const refusal = refusedPasskey(cause);
   return refusal === null ? null : refusal.kind === 'unknown' ? NOT_AN_ACCOUNT_LINE
-    : 'This passkey is from your Dexter Wallet, and a Wallet passkey can’t sign in to a Dexter Account.';
+    : 'Dexter Wallet has been replaced by Dexter Account. Your current passkey belongs to Dexter Wallet.';
 }
 
 export interface WalletHolding { readonly mint: string | null; readonly symbol: string | null; readonly amount: bigint; readonly decimals: number }
