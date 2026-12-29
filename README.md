@@ -181,7 +181,7 @@ await declineConnectionPayment({ identity, connectionId, approvalId });
 ```ts
 import { stopAllConnections } from '@dexterai/connect';
 
-const { stopped, revoked, signatures } = await stopAllConnections({ identity, confirmStep, onStep });
+const { stopped, revoked, stoppedKinds, notStopped, signatures } = await stopAllConnections({ identity, confirmStep, onStep });
 ```
 
 - The first prepare stops every connection on Dexter's servers before the owner is asked anything. Each passkey approval then revokes a batch of their permissions on chain (up to 4 per approval today), and connect prepares again while the API's `next` is set. `stepsRemaining` counts the approvals, this one included.
@@ -189,6 +189,8 @@ const { stopped, revoked, signatures } = await stopAllConnections({ identity, co
 - When the API sends Stop all as one list (connections, repayment grants and Tab permissions together, around 56 at most), the same call takes it as one step and one prompt. Name what is revoked from `permissions`.
 - When nothing is left to revoke on chain (every permission already revoked, or never granted), the call finishes with no prompt.
 - The result's `stopped` is how many connections this call stopped on Dexter's servers. `revoked` lists every permission revoked on chain as `{ kind, id }` (`connection`, `repayment` or `tab`).
+- `stoppedKinds` lists the kinds of thing the store says it stopped, such as `['apps']`. `notStopped` says what it did not stop: `{ openTabs }`, how many open Tabs this call left running. `openTabs` is a count from Dexter's own records and names no Tab. Both come from the flow's final answer: the prepare that says nothing is left, or the last approval's answer. Each is `null` when that answer does not carry it or carries anything odd, and an odd value never refuses the call, because the stop has already happened on Dexter's servers. A store from before these fields gives `null` for both.
+- While `notStopped.openTabs` is above 0, a page never says that everything is stopped or that there is nothing left to stop. It names those Tabs from `listTabs`.
 - One run takes at most eight approvals, like every flow. Past that it throws `account_flow_too_long`; the connections are already stopped, and calling again revokes the rest.
 
 ### Tabs
@@ -201,11 +203,12 @@ await closeTab({ identity, tabId, confirmStep, onStep });
 ```
 
 - A Tab is `open`, `closing` or `ended`. A close takes effect at `close.closeAt`: until then the seller can still bill work already done. The unused part stays held until the seller's end has run (`standing`). Show `closing` with that time, or with `billingEndsAt` for a Tab closing by a revoke or a stop.
-- `cause` says why billing on the Tab is ending or has ended: `close` (the owner asked to close it), `revoke` (the permission it opened under was revoked), `stop` (a stop was recorded), `expired` (it ended after its end date) or `limit-used` (its limit was used, so nothing was freed). It is `null` for an open Tab, and for an ended Tab with none of these on record. A closing Tab's cause is always `close`, `revoke` or `stop`, and a closing Tab always has `billingEndsAt`, whatever its cause: show that time. An ended Tab revoked with no recorded time reads `revoke` with `billingEndsAt` `null`.
+- `cause` says why billing on the Tab is ending or has ended: `close` (the owner asked to close it), `revoke` (the permission it opened under was revoked), `stop` (a stop was recorded), `expired` (it ended after its end date) or `limit-used` (its limit was used, so nothing was freed). It is `null` for an open Tab, and for an ended Tab with none of these on record. A closing Tab's cause is always `close`, `revoke`, `stop` or `expired`, and a closing Tab always has `billingEndsAt`, whatever its cause: show that time. A closing Tab reads `expired` in the second where its permission and the Tab end together; like a revoke or a stop, it needs no `close` object. `limit-used` on a closing Tab is still refused. An ended Tab revoked with no recorded time reads `revoke` with `billingEndsAt` `null`.
 - `close` is the owner's own close request: when it was asked for, when it takes effect and what had been billed then. It is `null` for a Tab closing by a revoke or a stop that the owner did not ask to close, and it can be set beside `revoke` or `stop` when the owner asked first. Read `state` to learn whether a Tab is closing, never `close`. Cause `close` always comes with the `close` object; a list that says otherwise is refused. `close.requestedAt` is the moment the owner asked while the Tab stands; it is `null` once the Tab's money is released, because the chain then keeps no record of it, and when the list does not say. Print that time only when it is there. On a released Tab `close.closeAt` is when billing closed.
 - A list from a store that sends no `cause` is read as before: a closing Tab needs its `close` object, and `cause` then reads `close` for a closing Tab and `null` otherwise.
 - `canClose` is the API's answer to whether the program would accept the owner's close request now. For a Tab that carries `cause` it can be true for a Tab closing by a revoke or a stop, or ended with its money still held, because the owner's close frees that money before the Tab's end date. On a list that sends no `cause`, it is true only for an open Tab.
 - `endable` is `true` when the Tab can be ended now, by anyone, which is what frees its held money, and `false` when it cannot. It is `null` when the list does not carry it or carries anything else, and then a page says the more careful sentence. It never refuses the list.
+- `endableAt` is the first moment anyone may end the Tab, as an ISO time. It is `null` when the list does not carry it or carries anything but a time, and it never refuses the list.
 - `settled` is `true` for an ended Tab the API reports as owing nothing. It does not say the Tab's hold is released: `standing` does. It's always `false` for a Tab that hasn't ended.
 - `closeTab` refuses to prompt for anything but `close-tab` on this `tabId`. The step view's `tab` carries what was used, what returns, and `closeAt`: until when the store can still bill, as the step states it (connect never works it out, and refuses a close step without it). A `sending` answer is followed on `/operations/:id`, as for connections.
 - The seller carries `slug`, its Indexter provider slug, or `null`. Tabs and close details carry `tail` once the API sends it.
@@ -288,6 +291,13 @@ marked `@deprecated` in its type declaration.
 - `fetchWithWalletIdentity`: use the Account operations, which carry the Account session.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
+
+## What changes in 0.46.0
+
+An app that sets nothing new changes nothing.
+
+- `listTabs` reads a closing Tab whose permission has run out (`cause` `expired`, with no `close` object). 0.45.0 refused the whole list then. Each Tab also carries `endableAt` (see Tabs).
+- `stopAllConnections` returns two new fields, `stoppedKinds` and `notStopped` (see Stop all agents). Both are `null` from a store that does not send them.
 
 ## What changes in 0.45.0
 
@@ -375,7 +385,7 @@ The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and t
 npm install @dexterai/connect @dexterai/vault react
 ```
 
-npm has 0.40.1. The code here is 0.45.0, which is not on npm yet: the sections on 0.43.0 to 0.45.0, the Dexter Account
+npm has 0.40.1. The code here is 0.46.0, which is not on npm yet: the sections on 0.43.0 to 0.46.0, the Dexter Account
 pieces and Account mode describe it, not the published package.
 
 `@solana/web3.js` is optional and supports signing paths.
