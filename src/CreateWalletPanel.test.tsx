@@ -52,7 +52,7 @@ beforeEach(() => {
 describe('CreateWalletPanel — creation choices', () => {
   it('uses Dexter Account wording by default', async () => {
     const { container } = await render(<CreateWalletPanel transport="inline" />);
-    expect(cta(container).textContent).toBe('Create my account');
+    expect(cta(container).textContent).toBe('Create my Account');
     expect(container.textContent).not.toMatch(/Dexter Wallet/);
   });
 

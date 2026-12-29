@@ -11,6 +11,10 @@ export interface AccountNavigation {
   profile: AccountDestination | false;
   support: AccountDestination | false;
   settings: AccountDestination | false;
+  /** Account mode, signed out: where Sign in goes. Defaults to the Dexter Account page. */
+  signIn?: AccountDestination | false;
+  /** Account mode, signed out: where Create goes. Defaults to the Dexter Account page. */
+  create?: AccountDestination | false;
 }
 
 /** Local app destinations can replace any hosted destination; false hides it. */
@@ -31,8 +35,12 @@ export interface AccountMenuItem {
   href: string;
   icon?: ReactNode;
   hint?: string;
-  /** The host remains responsible for authorizing its destination. */
-  requires: 'account' | 'wallet';
+  /**
+   * The host remains responsible for authorizing its destination. `account`:
+   * shown once account access is verified (in Account mode, while signed in).
+   * `wallet`: Wallet mode only. `host`: always shown; the host decided.
+   */
+  requires: 'account' | 'wallet' | 'host';
 }
 
 export function AccountLink(props: AnchorHTMLAttributes<HTMLAnchorElement>) {

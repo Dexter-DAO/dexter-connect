@@ -8,10 +8,11 @@ import {
   parseWalletIdentityProof,
   type WalletIdentityProof,
 } from './types';
+import { storageName } from './storageNamespace';
 
 const STORAGE_VERSION = 1 as const;
 
-/** One localStorage entry per Wallet keeps inactive Wallet proofs independent. */
+/** One localStorage entry per Wallet keeps inactive Wallet proofs independent. The prefix with no storage namespace set. */
 export const WALLET_PROOF_SESSION_STORAGE_PREFIX =
   'dexter:wallet-identity-proof-session:' as const;
 
@@ -145,13 +146,17 @@ function requireWalletHandle(handle: string): string {
   return handle;
 }
 
+/** The key prefix as used: under the page's storage namespace, when one is set (storageNamespace.ts). */
+const keyPrefix = () => storageName(WALLET_PROOF_SESSION_STORAGE_PREFIX);
+
 function keyForHandle(handle: string): string {
-  return `${WALLET_PROOF_SESSION_STORAGE_PREFIX}${requireWalletHandle(handle)}`;
+  return `${keyPrefix()}${requireWalletHandle(handle)}`;
 }
 
 function handleFromKey(key: string): string | null {
-  if (!key.startsWith(WALLET_PROOF_SESSION_STORAGE_PREFIX)) return null;
-  const handle = key.slice(WALLET_PROOF_SESSION_STORAGE_PREFIX.length);
+  const prefix = keyPrefix();
+  if (!key.startsWith(prefix)) return null;
+  const handle = key.slice(prefix.length);
   try {
     return requireWalletHandle(handle);
   } catch {

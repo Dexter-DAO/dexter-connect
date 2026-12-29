@@ -7,10 +7,15 @@
 // Leaving a Wallet, forgetting its roster entry, and deleting its device
 // passkey are distinct actions. The store never removes a passkey on its own.
 
+import { storageName } from './storageNamespace';
+
 /** Historical active-handle key. Keeping it preserves existing browsers. */
 const ACTIVE_HANDLE_KEY = 'dexter:passkey:userHandle';
 /** Known-Wallet roster. */
 const ROSTER_KEY = 'dexter:passkey:wallets';
+/** The keys as used: each under the page's storage namespace, when one is set (storageNamespace.ts). */
+const activeKey = () => storageName(ACTIVE_HANDLE_KEY);
+const rosterKey = () => storageName(ROSTER_KEY);
 
 export type WalletRosterState = 'known' | 'unavailable';
 export type WalletVerificationState = 'unverified' | 'verified' | 'quarantined';
@@ -132,7 +137,7 @@ function normalizeWallet(value: unknown, migrateHistoricalRow = true): StoredWal
 function readRoster(): StoredWallet[] {
   if (!hasStorage()) return [];
   try {
-    const raw = window.localStorage.getItem(ROSTER_KEY);
+    const raw = window.localStorage.getItem(rosterKey());
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -151,7 +156,7 @@ function readRoster(): StoredWallet[] {
 function writeRoster(wallets: StoredWallet[]): boolean {
   if (!hasStorage()) return false;
   try {
-    window.localStorage.setItem(ROSTER_KEY, JSON.stringify(wallets));
+    window.localStorage.setItem(rosterKey(), JSON.stringify(wallets));
     return true;
   } catch {
     return false;
@@ -247,7 +252,7 @@ function activateWallet(wallet: StoredWallet, requestedOperation?: 'activate' | 
   const previousRoster = readRoster();
   if (!writeRoster(roster)) return false;
   try {
-    window.localStorage.setItem(ACTIVE_HANDLE_KEY, normalized.handle);
+    window.localStorage.setItem(activeKey(), normalized.handle);
   } catch {
     writeRoster(previousRoster);
     return false;
@@ -276,7 +281,7 @@ function removeRosterWallet(
   if (!writeRoster(nextRoster)) return null;
   if (wasActive) {
     try {
-      window.localStorage.removeItem(ACTIVE_HANDLE_KEY);
+      window.localStorage.removeItem(activeKey());
     } catch {
       writeRoster(roster);
       return null;
@@ -293,7 +298,7 @@ function removeRosterWallet(
 export function getActiveHandle(): string | null {
   if (!hasStorage()) return null;
   try {
-    return window.localStorage.getItem(ACTIVE_HANDLE_KEY);
+    return window.localStorage.getItem(activeKey());
   } catch {
     return null;
   }
@@ -328,7 +333,7 @@ export function disconnectActiveWallet(): boolean {
   const previousActiveWallet = getActiveWallet();
   if (!previousActiveWallet) return false;
   try {
-    window.localStorage.removeItem(ACTIVE_HANDLE_KEY);
+    window.localStorage.removeItem(activeKey());
   } catch {
     return false;
   }
@@ -402,12 +407,12 @@ export function subscribe(listener: Listener): () => void {
 }
 
 function onStorageEvent(event: StorageEvent): void {
-  if (event.key !== ACTIVE_HANDLE_KEY && event.key !== ROSTER_KEY && event.key !== null) return;
+  if (event.key !== activeKey() && event.key !== rosterKey() && event.key !== null) return;
   const previousActiveWallet = lastObservedActiveWallet;
   const activeWallet = getActiveWallet();
   emit(mutationEvent('external', previousActiveWallet, activeWallet, activeWallet));
 }
 
-/** Canonical storage keys for migration and test harnesses. */
+/** Canonical storage keys for migration and test harnesses, as they are with no storage namespace set. */
 export const ACTIVE_WALLET_STORAGE_KEY = ACTIVE_HANDLE_KEY;
 export const WALLET_ROSTER_STORAGE_KEY = ROSTER_KEY;

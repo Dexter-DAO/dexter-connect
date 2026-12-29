@@ -114,3 +114,29 @@ describe('summarizing Account balances', () => {
     expect(summarize(balances([{ mint: USDC, amount }])).amount).toBe(formatted);
   });
 });
+
+describe('summarizing priced Account balances', () => {
+  const amount = (value: string, mint = DEVNET_USDC) => ({ amount: value, mint, decimals: 6, symbol: null, name: null, verified: false });
+  const priced = (holdings: AccountBalances['holdings'], totalUsd: string | null, pricedTotalUsd: string | null): AccountBalances =>
+    ({ ...balances([]), tokens: [], holdings, totalUsd, pricedTotalUsd });
+
+  it('shows the API total when every holding is priced, SOL included', () => {
+    expect(summarizeAccountBalances(priced([
+      { amount: amount('2500000'), priceUsd: '1', valueUsd: '2.5' },
+      { amount: { ...amount('10000000', 'SOL'), decimals: 9 }, priceUsd: '150', valueUsd: '1.5' },
+    ], '4', '4'))).toMatchObject({ amount: '$4.00', partial: false });
+  });
+
+  it('shows the priced part and marks it partial when something has no price', () => {
+    expect(summarizeAccountBalances(priced([
+      { amount: amount('2500000'), priceUsd: '1', valueUsd: '2.5' },
+      { amount: amount('7', OTHER), priceUsd: null, valueUsd: null },
+    ], null, '2.5'))).toMatchObject({ amount: '$2.50', partial: true });
+  });
+
+  it('shows no amount when only unpriced holdings are held, and zero for an empty Account', () => {
+    expect(summarizeAccountBalances(priced([{ amount: amount('7', OTHER), priceUsd: null, valueUsd: null }], null, '0')))
+      .toMatchObject({ amount: null, partial: true });
+    expect(summarizeAccountBalances(priced([], '0', '0'))).toMatchObject({ amount: '$0.00', partial: false });
+  });
+});

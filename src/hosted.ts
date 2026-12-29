@@ -26,6 +26,7 @@ import {
   resolveWalletStoreMode,
 } from './types';
 import { DEXTER_API_BASE } from './trust';
+import { withTokenTransport } from './storageNamespace';
 import {
   signInAccountIdentity,
   enrollAccountIdentity,
@@ -128,19 +129,29 @@ export async function runHostedCeremony(
   request: HostedCeremonyRequest,
 ): Promise<SignInResult | HostedContinueResult | CreateWalletResult | RecoverOutcome | AccountIdentityResult> {
   assertHostedCeremonyOrigin();
+  // This page may answer a third-party opener. A PRF output never crosses to one: the hosted
+  // ceremonies take no PRF receiver, and connect strips any output from the passkey's answer.
+  if (request !== null && typeof request === 'object' && 'prf' in request) {
+    throw new ConnectError('prf_requires_first_party',
+      'PRF output is delivered only inline on https://dexter.cash, never through the hosted popup');
+  }
+  // The opener is another origin and can use only a token: these ask for one even where the page set
+  // `sessionTransport: 'cookie'`, and set no cookie for dexter.cash on the opener's behalf.
   if (request.operation === 'account-signin') {
-    return signInAccountIdentity({
+    const { targetUserHandle, onPhase } = request;
+    return withTokenTransport(() => signInAccountIdentity({
       apiBase: DEXTER_API_BASE, transport: 'inline',
-      ...(request.targetUserHandle === undefined ? {} : { targetUserHandle: request.targetUserHandle }),
-      ...(request.onPhase === undefined ? {} : { onPhase: request.onPhase }),
-    });
+      ...(targetUserHandle === undefined ? {} : { targetUserHandle }),
+      ...(onPhase === undefined ? {} : { onPhase }),
+    }));
   }
   if (request.operation === 'account-enroll') {
-    return enrollAccountIdentity({
+    const { name, onPhase } = request;
+    return withTokenTransport(() => enrollAccountIdentity({
       apiBase: DEXTER_API_BASE, transport: 'inline',
-      ...(request.name === undefined ? {} : { name: request.name }),
-      ...(request.onPhase === undefined ? {} : { onPhase: request.onPhase }),
-    });
+      ...(name === undefined ? {} : { name }),
+      ...(onPhase === undefined ? {} : { onPhase }),
+    }));
   }
   const walletStore = resolveWalletStoreMode(request.walletStore);
   assertHostedDelegationChoice(request);

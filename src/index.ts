@@ -50,6 +50,7 @@ export {
   enrollAccountAccess,
   signInAccountIdentity,
   enrollAccountIdentity,
+  signOutAccountIdentity,
   ACCOUNT_IDENTITY_API_PATH,
 } from './accountIdentity';
 export type {
@@ -58,9 +59,30 @@ export type {
   AccountIdentityResult,
   AccountIdentityCredential,
   AccountIdentitySession,
+  AccountIdentityCookieSession,
   SignInAccountIdentityConfig,
   EnrollAccountIdentityConfig,
 } from './accountIdentity';
+// The passkey PRF extension: inputs go to the browser as bytes, the output comes
+// back to the calling page in memory only, inline on https://dexter.cash. It is
+// never posted, stored, returned in a result or sent to another window.
+export { DexterPrfOutput } from './prf';
+export type { DexterPrfRequest, DexterPrfInputs } from './prf';
+// One setting for every connect surface on the page: the storage namespace that names every store connect writes
+// apart from another site process's on the same origin. Unset, every store keeps its usual name.
+export { configureDexterConnect, storageNamespace } from './storageNamespace';
+export type {
+  DexterConnectSettings, DexterSessionEnding, DexterSessionForgotten, DexterSessionTransport, DexterSignOutStarting,
+} from './storageNamespace';
+// C19: for a page that calls Dexter's Account or identity API itself: the same comparison connect's own calls make.
+export { ensureAnswerIsForSignIn, writeHeadersForSignIn } from './otherPasskey';
+export type { DexterSignInPasskey } from './otherPasskey';
+// Opening a Tab: what the page asks, the terms, and a prompt's members as the shared approval step reports them.
+export type { DexterDeviceKey, DexterDeviceKeyFunction } from './deviceKey';
+export type {
+  OpenTabRequest, OpenTabTermsJson, OpenTabMissing, OpenTabRaced, OpenTabMode, AccountStepKind, AccountStepMemberKind, AccountStepPosition,
+  AccountStepMember, AccountStepMembers, TabGrantsJson, TabOpensJson, TabStepJson, TabStepName, TabTransactionJson, TabClusterJson, TabTokenJson,
+} from './accountTabOpen';
 // Dexter Account operations. One approval step for every surface: the API
 // prepares an exact operation, the owner approves it with the session's
 // passkey, and the flow follows the API's `next` until it is finished.
@@ -70,12 +92,17 @@ export {
   getAccountOverview,
   getAccountBalances,
   getAccountOperation,
+  getPortfolioHistory,
+  setOwnerName,
+  listActivity,
   AccountOperationUnsettledError,
   getConnectionRequest,
+  denyConnectionRequest,
   listConnections,
   getConnection,
   grantConnection,
   revokeConnection,
+  stopAllConnections,
   connectionClientLabel,
   budgetCeiling,
   getConnectionApproval,
@@ -84,6 +111,12 @@ export {
   listTabs,
   tokenLabel,
   closeTab,
+  quoteTab,
+  openTab,
+  createGrant,
+  approveGrant,
+  revokeGrant,
+  listGrants,
   openAccount,
   sendFromAccount,
   formatAccountAmount,
@@ -108,6 +141,9 @@ export type {
   AccountAmount,
   AccountConnectionLimits,
   AccountConnectionClient,
+  AccountBrowserClient,
+  AccountCodeClient,
+  AccountConnectionClientRegistration,
   AccountConnectionDetails,
   AccountConnectionReview,
   AccountConnection,
@@ -117,6 +153,28 @@ export type {
   AccountTab,
   AccountTabSeller,
   AccountTabCloseDetails,
+  TabOpenQuote,
+  TabOpenPrompt,
+  TabOpenEarly,
+  TabOpenRefused,
+  TabSdkRefused,
+  TabQuoteResult,
+  OpenTabOutcome,
+  AccountGrantCreated,
+  AccountGrantRefusal,
+  AccountGrantRecord,
+  AccountOwner,
+  AccountHolding,
+  AccountPortfolioRange,
+  AccountPortfolioHistory,
+  AccountPortfolioPoint,
+  AccountPortfolioPointHolding,
+  AccountStopAllDetails,
+  AccountStopAllPermission,
+  AccountRevokedPermission,
+  AccountActivityKind,
+  AccountActivityItem,
+  AccountActivityPage,
 } from './accountOperations';
 export {
   WALLET_ACCOUNT_BINDING_PATH,
