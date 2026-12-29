@@ -56,9 +56,9 @@ the current Principal/credential binding and obtain the required approvals.
 Third-party sites use the origin-bound hosted popup. Inline ceremonies are
 restricted to `https://dexter.cash`, with required user verification and a
 discoverable P-256 credential. The hosted operation names are `account-signin`
-and `account-enroll`. Both return the person's Account session, so Dexter's
-hosted page runs them only for a site whose exact origin Dexter has listed (see
-Hosted ceremonies). An uncertain enrollment submission must lead to sign-in
+and `account-enroll`. Both return the person's Account session to the exact
+origin the person approved in Dexter's window (see Hosted ceremonies). An
+uncertain enrollment submission must lead to sign-in
 with the new passkey, not automatic creation of another credential.
 
 Dexter's own connection review at `/tabs/setup` uses `enrollAccountAccess`
@@ -374,7 +374,7 @@ The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and
 - In the account control's signed-out panel, a host that hides Sign in or Create (a `navigation` entry set to `false`) now gets the other button across the whole row, not in its left half.
 - `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
 - With `sessionTransport: 'cookie'`, a token an earlier page saved in this tab is deleted when connect's session store starts, and it is never read or sent; the person signs in once with the cookie. With the setting no token is written either: a Bearer session the page accepts is held in memory only. A page without the setting saves and restores its token as described above.
-- `enrollAccountIdentity` through the hosted window passes the hosted page's `opener_not_listed` through (the site's origin is not on Dexter's list; see Hosted ceremonies). 0.42.0 reported it as `account_identity_request_uncertain`. `signInAccountIdentity` already passed it through.
+- `enrollAccountIdentity` through the hosted window passes the hosted page's `opener_not_listed` through (see Hosted ceremonies). 0.42.0 reported it as `account_identity_request_uncertain`. `signInAccountIdentity` already passed it through.
 - `listTabs` reads two new fields on each Tab, `cause` and `endable` (see Tabs), and reads a Tab closing by a revoke or a stop, with no `close` object, which 0.42.0 refused as a malformed list. A list that sends no `cause` is read as in 0.42.0, with `cause` and `endable` added.
 
 The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and the control's and the portfolio's keys are as in 0.42.0.
@@ -830,15 +830,11 @@ returns the result to the calling app. The browser handshake binds the popup,
 hosted origin, caller origin, nonce, and requested operation. The hosted window
 also handles consent for Wallet signing.
 
-An Account sign-in from another site (`account-signin`, `account-enroll`) needs
-that site's exact origin to be listed by Dexter. Dexter adds a site to the list;
-no site adds itself. The same holds for every hosted operation whose result
-carries a token, a session or a proof, the Wallet's `signin` and `recover`
-included. The hosted page refuses an unlisted origin before the passkey step and
-answers it with the error `opener_not_listed`, never a session:
-`signInAccountIdentity` and `enrollAccountIdentity` reject with a `ConnectError`
-of that code, and nothing was signed or created. It also refuses a plain `http`
-opener for every operation, except `localhost` and `127.0.0.1`.
+An Account sign-in works from any `https` site (`account-signin`, `account-enroll`). Dexter's window names the site, and
+the session goes only to the exact origin the person approved there. A hosted page can also refuse an origin before the
+passkey step, with the error `opener_not_listed` and never a session: `signInAccountIdentity` and `enrollAccountIdentity`
+then reject with a `ConnectError` of that code, and nothing was signed or created. `dexter.cash` refuses no `https` site
+today; handle the code all the same.
 
 WebAuthn challenge and verification calls use `https://api.dexter.cash`. The
 default `transport: 'auto'` selects inline or popup transport. Integrators can
