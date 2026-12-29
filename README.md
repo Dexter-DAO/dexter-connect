@@ -292,6 +292,13 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.46.0
+
+An app that sets nothing new changes nothing.
+
+- `listTabs` reads a closing Tab whose permission has run out (`cause` `expired`, with no `close` object). 0.45.0 refused the whole list then. Each Tab also carries `endableAt` (see Tabs).
+- `stopAllConnections` returns two new fields, `stoppedKinds` and `notStopped` (see Stop all agents). Both are `null` from a store that does not send them.
+
 ## What changes in 0.45.0
 
 **A page must not believe itself protected on an older store.** Every write of connect's now names the passkey it is made
@@ -368,8 +375,7 @@ The session cookie (`sessionTransport: 'cookie'`, see Session cookie) is new and
 - `configureDexterConnect` accepts `sessionTransport`, and its refusal of an unknown setting names both settings.
 - With `sessionTransport: 'cookie'`, a token an earlier page saved in this tab is deleted when connect's session store starts, and it is never read or sent; the person signs in once with the cookie. With the setting no token is written either: a Bearer session the page accepts is held in memory only. A page without the setting saves and restores its token as described above.
 - `enrollAccountIdentity` through the hosted window passes the hosted page's `opener_not_listed` through (the site's origin is not on Dexter's list; see Hosted ceremonies). 0.42.0 reported it as `account_identity_request_uncertain`. `signInAccountIdentity` already passed it through.
-- `listTabs` reads three new fields on each Tab, `cause`, `endable` and `endableAt` (see Tabs), and reads a Tab closing by a revoke, a stop or its permission running out (`expired`), with no `close` object, which 0.42.0 refused as a malformed list. A list that sends no `cause` is read as in 0.42.0, with `cause`, `endable` and `endableAt` added.
-- `stopAllConnections` returns two new fields, `stoppedKinds` and `notStopped` (see Stop all agents). Both are `null` from a store that does not send them.
+- `listTabs` reads two new fields on each Tab, `cause` and `endable` (see Tabs), and reads a Tab closing by a revoke or a stop, with no `close` object, which 0.42.0 refused as a malformed list. A list that sends no `cause` is read as in 0.42.0, with `cause` and `endable` added.
 
 The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and the control's and the portfolio's keys are as in 0.42.0.
 
@@ -379,7 +385,7 @@ The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and t
 npm install @dexterai/connect @dexterai/vault react
 ```
 
-npm has 0.40.1. The code here is 0.45.0, which is not on npm yet: the sections on 0.43.0 to 0.45.0, the Dexter Account
+npm has 0.40.1. The code here is 0.46.0, which is not on npm yet: the sections on 0.43.0 to 0.46.0, the Dexter Account
 pieces and Account mode describe it, not the published package.
 
 `@solana/web3.js` is optional and supports signing paths.
