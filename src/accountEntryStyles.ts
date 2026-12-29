@@ -77,6 +77,7 @@ export const ACCOUNT_REFUSED_CSS = `
 .dx-refused-loading>span::before,.dx-refused-loading>span::after{content:"";width:52px;height:13px;border-radius:7px;background:#f3e7d8}.dx-refused-loading>span::after{width:92px}
 .dx-refused-wallet>p{padding-top:12px;border-top:1px solid #f1e5d6;color:#5a463a;font-size:15px;text-wrap:pretty}
 .dx-refused-alone{margin-top:18px}
+.dx-refused .dx-refused-unopened{padding:10px 0 0;border:0;color:#5a463a;font-size:15px}
 .dx-refused-alone>p{color:#5a463a;text-wrap:pretty}
 .dx-refused-note{margin-top:18px!important;color:#5a463a;font-size:15px;text-wrap:pretty}
 .dx-refused button{width:100%;min-height:50px;margin:0;padding:12px 20px;border-radius:12px;font:inherit;font-size:17px;font-weight:700;line-height:1.25;letter-spacing:-.012em;text-align:center;cursor:pointer;touch-action:manipulation}

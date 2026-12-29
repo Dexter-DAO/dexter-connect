@@ -10,9 +10,9 @@ export interface ReturningWallet {
   /**
    * Starts the withdrawal of what Dexter Wallet holds. Without it the screen says that withdrawals are not yet available, and
    * no button is drawn: nobody is shown a way out that isn't open. `address` is null when neither Dexter nor this browser can
-   * name the Wallet's.
+   * name the Wallet's. While a returned promise is pending the buttons wait; if it fails, the screen says so and stays.
    */
-  readonly onWithdraw?: (address: string | null) => void;
+  readonly onWithdraw?: (address: string | null) => void | Promise<void>;
 }
 
 export interface DexterRefusedPasskeyProps extends ReturningWallet {
@@ -42,8 +42,17 @@ export function DexterRefusedPasskey({ refusal, onCreateAccount, onUseAnother, o
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [refusal]);
   const address = refusal.kind === 'wallet' ? refusal.address : null;
   const [holdings, reload] = useWalletHoldings(address, rpcUrl);
+  const [opening, setOpening] = useState(false), [unopened, setUnopened] = useState('');
+  const waiting = busy || opening;
+  async function start(withdraw: NonNullable<ReturningWallet['onWithdraw']>) {
+    setOpening(true); setUnopened('');
+    try { await withdraw(address); }
+    catch (cause) {
+      setUnopened((cause as { code?: unknown } | null)?.code === 'user_cancelled' ? 'The passkey prompt closed. You can try again.' : 'We couldn’t open your Wallet. Try again.');
+    } finally { setOpening(false); }
+  }
   const Heading = layout === 'page' ? 'h1' : 'h2', Sub = layout === 'page' ? 'h2' : 'h3';
-  const button = (rank: keyof typeof ACTION, label: string, press: () => void, disabled = busy) =>
+  const button = (rank: keyof typeof ACTION, label: string, press: () => void, disabled = waiting) =>
     <button type="button" className={ACTION[rank]} disabled={disabled} onClick={press}>{label}</button>;
 
   let body;
@@ -62,7 +71,8 @@ export function DexterRefusedPasskey({ refusal, onCreateAccount, onUseAnother, o
     const withdraw = onWithdraw && !empty && (address === null || holdings !== 'failed') ? onWithdraw : undefined;
     const line = withdraw ? address === null ? 'Withdraw your assets using your existing passkey.' : 'Withdraw these assets using your existing passkey.'
       : 'Your assets remain at your Wallet address. Withdrawals are not yet available on dexter.cash.';
-    const withdrawButton = withdraw && button('lead', 'Withdraw assets', () => withdraw(address), busy || (address !== null && holdings === 'loading'));
+    const withdrawButton = withdraw && <>{button('lead', 'Withdraw assets', () => void start(withdraw), waiting || (address !== null && holdings === 'loading'))}
+      {unopened ? <p className="dx-refused-unopened" role="alert">{unopened}</p> : null}</>;
     body = <>
       <Heading ref={heading} tabIndex={-1} id={id}>Dexter Wallet has been replaced by Dexter Account</Heading>
       <p className="dx-refused-intro">Your current passkey belongs to Dexter Wallet. Dexter Account uses a separate passkey.</p>

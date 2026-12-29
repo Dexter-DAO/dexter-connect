@@ -69,6 +69,16 @@ describe('the screen', () => {
     expect(words()).not.toContain('not yet available'); expect(lead()).toEqual(['Withdraw assets']);
     await click(button('Withdraw assets')!); expect(onWithdraw).toHaveBeenCalledWith(ADDRESS);
   });
+  it('waits while the Wallet opens, and says so when it does not', async () => {
+    chain(0, [row(USDC, '1240500000')]);
+    let fail!: (cause: unknown) => void; const onWithdraw = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+    await show({ onWithdraw }); await click(button('Withdraw assets')!);
+    expect([...view!.container.querySelectorAll('button')].every(item => item.disabled)).toBe(true);
+    await act(async () => { fail(new ConnectError('user_cancelled')); });
+    expect(view!.container.querySelector('[role="alert"]')!.textContent).toBe('The passkey prompt closed. You can try again.'); expect(button('Withdraw assets')!.disabled).toBe(false);
+    await click(button('Withdraw assets')!); await act(async () => { fail(new Error('503')); });
+    expect(view!.container.querySelector('[role="alert"]')!.textContent).toBe('We couldn’t open your Wallet. Try again.');
+  });
   it('before they are: says so, draws no Withdraw button, and Create Dexter Account leads', async () => {
     chain(0, [row(USDC, '1')]); await show();
     expect(button('Withdraw assets')).toBeUndefined(); expect(words()).toContain(PENDING); expect(lead()).toEqual(['Create Dexter Account']);
