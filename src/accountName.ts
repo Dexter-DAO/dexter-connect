@@ -13,10 +13,10 @@ import { fillOwnerName, getAccountOverview, setOwnerName, type AccountOverview, 
 import { listenForAccountNameOccasions, overviewSessionPasskey } from './accountNameOccasions';
 import { samePasskey } from './otherPasskey';
 import { askWhoseSession, clearAccountSession, currentAccountSession, useAccountSessionStore } from './accountSession';
+import { DEFAULT_ACCOUNT_NAME } from './passkeyName';
 import { storageName } from './storageNamespace';
 
-/** The name Create suggests, and the one the passkey gets when the field is left empty. */
-export const DEFAULT_ACCOUNT_NAME = 'Dexter Account';
+export { DEFAULT_ACCOUNT_NAME } from './passkeyName';
 /** The longest name Dexter keeps for an Account. */
 export const ACCOUNT_NAME_MAX = 80;
 

@@ -152,6 +152,8 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
   const [error, setError] = useState('');
   // A passkey that can't sign in to an Account, until the person goes on or closes the panel.
   const [refusal, setRefusal] = useState<RefusedPasskey | null>(null);
+  // An Account made just now, in this panel: said once, until the person closes it.
+  const [made, setMade] = useState<{ name: string | null } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [credentialNeedsSignIn, setCredentialNeedsSignIn] = useState(false);
   const [createdHandle, setCreatedHandle] = useState<string | null>(null);
@@ -179,6 +181,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
   const canCreate = !checking && dexter.model.stage === 'connect' && !credentialEntry?.signedIn && !(credentialEntry && credentialNeedsSignIn);
   const creating = canCreate && createOpen;
   const refused = canCreate && !creating ? refusal : null;
+  const justMade = credentialEntry?.signedIn ? made : null;
   const canOpenWallet = dexter.model.stage === 'ready' && permissions.walletDataVisible;
   const finishCreation = Boolean(createdHandle && !permissions.accountContentVisible);
   const needsConnection = ['connect', 'repair', 'offline', 'error'].includes(dexter.model.stage);
@@ -212,7 +215,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
     return () => { panelVisit.current++; };
   }, [open]);
   useEffect(() => {
-    if (!open) { setError(''); setRefusal(null); setCreateOpen(false); setManageOpen(false); }
+    if (!open) { setError(''); setRefusal(null); setMade(null); setCreateOpen(false); setManageOpen(false); }
   }, [open]);
 
   /** Ends the passkey's session: on Dexter's servers when the host hands it over, and in this browser whatever they answer. */
@@ -300,8 +303,8 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
                   onClick: () => { setCreateOpen(false); void run(credentialEntry ? 'credential' : 'connect'); },
                 }}
                 passkeyHintText="Either way, your device asks for a passkey."
-                onCredentialCreated={credentialEntry ? result => {
-                  credentialEntry.accept(result); setCreateOpen(false); dismiss();
+                onCredentialCreated={credentialEntry ? (result, passkey) => {
+                  credentialEntry.accept(result); setCreateOpen(false); setMade(passkey);
                 } : undefined}
                 onError={credentialEntry ? err => {
                   if (err.code !== 'account_identity_request_uncertain' && err.code !== 'credential_exists') return;
@@ -315,8 +318,11 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
               <a href="https://dexter.cash/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</footer>
           </> : <>
             {credentialEntry?.signedIn && <div className="dx-account-entry">
-              <p className="dx-account-status">You’re signed in with your passkey.</p>
-              <button type="button" className="dx-account-primary" onClick={() => void run('connect')} disabled={busy}>Connect a wallet</button>
+              {justMade ? <div className="dx-account-made" role="status" tabIndex={-1} ref={node => { node?.focus({ preventScroll: true }); }}>
+                <p><b>Your Dexter Account is made, and you’re signed in.</b></p>
+                <p>{justMade.name ? <>Your passkey is saved as “{justMade.name}”. </> : null}Use it whenever you sign in to Dexter.</p>
+              </div> : <p className="dx-account-status">You’re signed in with your passkey.</p>}
+              <LinkComponent className="dx-account-primary" href={links.money ? links.money.href : '/wallet'} onClick={close}>Your Account</LinkComponent>
               <button type="button" className="dx-account-create" onClick={() => void run('sign-out')} disabled={busy}>{pending === 'sign-out' ? 'Signing out...' : 'Sign out'}</button>
             </div>}
             {!credentialEntry?.signedIn && (needsConnection || finishCreation) && <div className="dx-account-entry">
@@ -326,7 +332,6 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
                 {busy ? 'Opening passkey...' : finishCreation ? 'Finish signing in' : dexter.model.stage === 'repair' ? 'Reconnect Dexter'
                   : dexter.model.stage === 'error' || dexter.model.stage === 'offline' ? 'Try again' : 'Connect Dexter'}
               </button>
-              {credentialEntry && <button type="button" className="dx-account-create" onClick={() => void run('connect')} disabled={busy}>Use an existing wallet</button>}
               {canCreate && !finishCreation && <button type="button" className="dx-account-create" onClick={() => setCreateOpen(true)} disabled={busy}>Create an account</button>}
             </div>}
             {showSummary && <div key={`${dexter.activeWallet?.userHandle ?? 'account'}:${accountIdentity?.credential.userHandle ?? ''}`}>

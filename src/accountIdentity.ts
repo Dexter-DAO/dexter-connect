@@ -5,6 +5,7 @@ import {
   type PublicKeyCredentialCreationOptionsJSON,
   type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser';
+import { DEFAULT_ACCOUNT_NAME, defaultPasskeyName } from './passkeyName';
 import { base64ToBytes, base64urlToBytes, bytesToBase64, bytesToBase64url } from './base64';
 import { readErrorCode, readRefusal } from './httpError';
 import { openCeremonyPopup, shouldUsePopup } from './popup';
@@ -420,7 +421,8 @@ async function enroll<T extends AccountIdentityResult>(config: EnrollAccountIden
   if (config.name !== undefined && (typeof config.name !== 'string' || config.name.trim().length > 80)) {
     throw new ConnectError('invalid_account_identity_name');
   }
-  const name = config.name?.trim() || 'Dexter';
+  const typed = config.name?.trim();
+  const name = typed && typed !== DEFAULT_ACCOUNT_NAME ? typed : defaultPasskeyName();
   const prf = checkPrfRequest(config.prf);
   const popup = shouldUsePopup(transport);
   if (popup) refusePrfOverPopup(prf);

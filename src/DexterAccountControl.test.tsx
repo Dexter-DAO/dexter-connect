@@ -86,8 +86,8 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
     expect(credentials.enroll).toHaveBeenCalledOnce();
     expect(access.accept).toHaveBeenCalledTimes(2);
     expect(creation).not.toHaveBeenCalled(); expect(c.connect).not.toHaveBeenCalled();
-    await open(); await click(button('Use an existing wallet'));
-    expect(c.connect).toHaveBeenCalledOnce();
+    // The panel stays open and says so; the old Wallet's sign-in is offered nowhere to somebody without one here.
+    expect([...view.container.querySelectorAll('button')].map(item => item.textContent)).not.toContain('Use an existing wallet');
   });
   it('exposes no wallet summary to an identity-only person and signs out of that profile', async () => {
     const c = connection(), access = { signedIn: true, loading: false, accept: vi.fn(), clear: vi.fn() };

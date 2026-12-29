@@ -7,6 +7,7 @@ import { ceremonyPhaseLabel } from './phase';
 import { authoredPolicy } from './policy';
 import { createWallet, type CreateWalletResult } from './enroll';
 import { enrollAccountIdentity, type AccountIdentityResult } from './accountIdentity';
+import { defaultPasskeyName } from './passkeyName';
 import { shouldUsePopup } from './popup';
 import {
   ConnectError,
@@ -24,7 +25,8 @@ import {
 
 export interface CreateWalletPanelProps {
   /** Use the credential-only Account ceremony in place of wallet creation. */
-  onCredentialCreated?: (result: AccountIdentityResult) => void;
+  /** `made.name`: what the new passkey is called in the phone's or browser's chooser; null when a Dexter window named it. */
+  onCredentialCreated?: (result: AccountIdentityResult, made: { readonly name: string | null }) => void;
   /** Fired with the minted wallet the moment creation succeeds. */
   onCreated?: (result: CreateWalletResult) => void;
   /** Fired with the typed error if the ceremony fails. */
@@ -133,8 +135,9 @@ export function CreateWalletPanel(props: CreateWalletPanelProps): ReactElement {
     try {
       if (props.onCredentialCreated || account) {
         // Dexter Wallet is now Dexter Account; account wording always creates an Account.
-        const result = await enrollAccountIdentity({ name: hosted ? undefined : name.trim() || undefined, apiBase, transport, onPhase: setPhase });
-        if (props.onCredentialCreated) props.onCredentialCreated(result);
+        const passkeyName = hosted ? null : name.trim() || defaultPasskeyName();
+        const result = await enrollAccountIdentity({ name: passkeyName ?? undefined, apiBase, transport, onPhase: setPhase });
+        if (props.onCredentialCreated) props.onCredentialCreated(result, { name: passkeyName });
         else if (props.onAccountCreated) props.onAccountCreated(result);
         else setAccountReady(true);
         return;
