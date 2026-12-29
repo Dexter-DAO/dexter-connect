@@ -20,7 +20,8 @@ vi.mock('./accountOperations', async (original) => ({
   ...await original<typeof import('./accountOperations')>(), setOwnerName: ops.setOwnerName, fillOwnerName: ops.fillOwnerName,
 }));
 
-import { DexterAccountEntry, ERROR_NOT_AN_ACCOUNT, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
+import { DexterAccountEntry } from './DexterAccountEntry';
+import { NOT_A_DEXTER_ACCOUNT_CODES } from './refusedPasskey';
 import { ConnectError } from './types';
 import { useDexterAccountSession, resetAccountSessionForTests } from './accountSession';
 import { resetAccountNamesForTests, saveNameAfterOpeningStep } from './accountName';
@@ -193,61 +194,44 @@ describe('DexterAccountEntry', () => {
     expect([...NOT_A_DEXTER_ACCOUNT_CODES].sort()).toEqual(['account_identity_wallet_passkey', 'credential_unknown']);
   });
 
-  it.each(['account_identity_wallet_passkey', 'credential_unknown'])('answers %s with its own line and Create, for ordinary and request sign-in', async code => {
+  const TITLES = { account_identity_wallet_passkey: 'This passkey is from your Dexter Wallet', credential_unknown: 'This passkey isn’t a Dexter Account passkey' };
+  it.each(Object.entries(TITLES))('answers %s with its own screen, for ordinary and request sign-in', async (code, title) => {
     const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
     for (const onRequest of [false, true]) {
       (onRequest ? ids.signInAccess : ids.signIn).mockRejectedValueOnce(new ConnectError(code));
       view = await render(onRequest ? <DexterAccountEntry accountRequest={request} onAccess={vi.fn()}/> : <DexterAccountEntry onSignedIn={vi.fn()}/>);
       await click(button('Sign in'));
       await flush();
-      expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-      expect(button('Create my Account').disabled).toBe(false);
-      expect(document.activeElement).toBe(button('Create my Account'));
+      expect(heading()!.textContent).toBe(title);
+      expect(document.activeElement).toBe(heading());
+      expect(view.container.textContent).not.toMatch(/could not be verified|try the passkey again/i);
+      // Make a Dexter Account goes to the entry's own creation; nothing reuses the passkey just refused.
+      await click(button('Make a Dexter Account'));
+      expect(heading()!.textContent).toBe('Name your Account');
+      expect(ids.enroll).not.toHaveBeenCalled();
       await view.unmount(); view = undefined;
     }
   });
 
-  it('says when the chosen passkey isn\'t a Dexter Account\'s, and keeps Create visible and focused', async () => {
-    ids.signIn.mockRejectedValueOnce(new ConnectError('credential_unknown'));
-    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Sign in'));
-    await flush();
-    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-    expect(ERROR_NOT_AN_ACCOUNT).toBe('This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.');
-    const create = button('Create my Account');
-    expect(create.disabled).toBe(false);
-    expect(document.activeElement).toBe(create);
-    // The line sits right above the two choices, with Create among them.
-    const alert = view.container.querySelector('[role="alert"]')!;
-    expect(alert.nextElementSibling!.contains(create)).toBe(true);
-    // Create still makes a new passkey: nothing reuses the one just refused.
-    await click(create);
-    expect(heading()!.textContent).toBe('Name your Account');
-    expect(ids.enroll).not.toHaveBeenCalled();
-  });
-
-  it('shows the same line on a first-party request\'s sign-in', async () => {
-    ids.signInAccess.mockRejectedValueOnce(new ConnectError('credential_unknown'));
-    const request = { request_id: 'vpair_' + 'a'.repeat(36), decline_token: 'b'.repeat(64) };
-    view = await render(<DexterAccountEntry accountRequest={request} onAccess={vi.fn()}/>);
-    await click(button('Sign in'));
-    await flush();
-    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-    expect(document.activeElement).toBe(button('Create my Account'));
+  it('signs in with another passkey from the refusal\'s screen', async () => {
+    const onSignedIn = vi.fn();
+    ids.signIn.mockRejectedValueOnce(new ConnectError('account_identity_wallet_passkey')).mockResolvedValueOnce(identity);
+    view = await render(<DexterAccountEntry onSignedIn={onSignedIn}/>);
+    await click(button('Sign in')); await flush();
+    await click(button('Sign in with another passkey')); await flush();
+    expect(onSignedIn).toHaveBeenCalledWith(identity);
   });
 
   it('reopens Create when a passkey from an uncertain Create turns out not to be an Account\'s', async () => {
-    ids.enroll.mockRejectedValueOnce(new ConnectError('account_identity_request_uncertain'));
+    ids.enroll.mockRejectedValueOnce(new ConnectError('account_identity_request_uncertain')).mockResolvedValueOnce(identity);
     ids.signIn.mockRejectedValueOnce(new ConnectError('credential_unknown'));
-    view = await render(<DexterAccountEntry onSignedIn={vi.fn()}/>);
-    await click(button('Create my Account'));
-    await submitName();
+    const onSignedIn = vi.fn();
+    view = await render(<DexterAccountEntry onSignedIn={onSignedIn}/>);
+    await click(button('Create my Account')); await submitName();
     expect(button('Create my Account').disabled).toBe(true);
-    await click(button('Sign in'));
-    await flush();
-    expect(view.container.querySelector('[role="alert"]')!.textContent).toBe(ERROR_NOT_AN_ACCOUNT);
-    expect(button('Create my Account').disabled).toBe(false);
-    expect(document.activeElement).toBe(button('Create my Account'));
+    await click(button('Sign in')); await flush();
+    await click(button('Make a Dexter Account')); await submitName();
+    expect(onSignedIn).toHaveBeenCalledWith(identity);
   });
 
   it('keeps the retry line for ordinary sign-in failures, including a failed passkey check', async () => {

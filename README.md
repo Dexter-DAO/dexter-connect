@@ -292,6 +292,22 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.47.0
+
+- **A passkey that can't sign in to a Dexter Account gets an answer, the same one everywhere.** `DexterRefusedPasskey`
+  recognizes an old Dexter Wallet's passkey (the API's `409 account_identity_wallet_passkey`), shows what that Wallet holds,
+  read from Solana when the screen opens, and leads to making a Dexter Account; a passkey Dexter doesn't know
+  (`404 credential_unknown`) is said plainly. `DexterAccountControl` and `DexterAccountEntry` show it by themselves. A page
+  with its own sign-in button calls `refusedPasskey(error)` and renders it, or shows `refusedPasskeyMessage(error)` where
+  there is room for one line only.
+- **`returningWallet={{ onSendOut, sendOutComing }}`** on both says what is open to that person. Without `onSendOut` no
+  "Send it out" button is drawn; `sendOutComing` says that the way is being opened.
+- The `ConnectError` of that `409` carries `details`: `wallet` (`{ address }` when Dexter names it, else `null`) and the
+  refused passkey's `credentialId`.
+- **Sign out ends the session on Dexter's servers in the Wallet-mode `DexterAccountControl` too**, when the host passes
+  `credentialAccess.identity`. Without it, Sign out only forgets the session in this browser, as before.
+- `NOT_A_DEXTER_ACCOUNT_CODES` is unchanged. `DexterAccountEntry`'s line for these codes is gone.
+
 ## What changes in 0.46.0
 
 An app that sets nothing new changes nothing.
@@ -649,7 +665,7 @@ phone. Either way the device asks for a passkey.
 - The sign-in goes to `useDexterAccountSession` unless you pass `onSignedIn`.
 - `accountRequest` with `onAccess`: on a first-party connection request, Sign in and Create run through `signInAccountAccess` and `enrollAccountAccess`, and `onAccess` receives the result with its request-only refusal proof.
 - If a passkey was already created, the entry turns to Sign in only and says so. A closed passkey prompt says the person can try again.
-- Sign in with a passkey that isn't a Dexter Account's (an older dexter.cash sign-in, say) shows its own line, and focus goes to Create beside it. The API's refusal codes for this, `account_identity_wallet_passkey` (409, a Wallet-era passkey) and `credential_unknown`, are listed in `NOT_A_DEXTER_ACCOUNT_CODES`; connect passes the API's code through as the `ConnectError` code. Any other failed sign-in shows the retry line.
+- Sign in with a passkey that isn't a Dexter Account's shows `DexterRefusedPasskey` in the entry's place: an old Dexter Wallet's passkey is recognized, one Dexter doesn't know is said plainly, and both lead to making an Account. The API's refusal codes, `account_identity_wallet_passkey` (409) and `credential_unknown` (404), are listed in `NOT_A_DEXTER_ACCOUNT_CODES`; connect passes the API's code through as the `ConnectError` code. Any other failed sign-in shows the retry line.
 - `children` show under the buttons, for what the person is signing in for or a way back.
 - While the browser's sign-in is loading and `unreachable`, the entry says `Can’t reach Dexter right now. Still trying.` above its buttons; Sign in and Create work as always, and a sign-in made then is kept.
 - Focus moves to each step's heading. Back returns it to Create. Enter in the name field creates the Account.

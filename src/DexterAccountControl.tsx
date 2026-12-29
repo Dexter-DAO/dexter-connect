@@ -10,13 +10,15 @@ import type { DexterSignOutStarting } from './storageNamespace';
 import { samePasskey } from './otherPasskey';
 import type { UseDexterConnection } from './useDexterConnection';
 import { CreateWalletPanel } from './CreateWalletPanel';
+import { DexterRefusedPasskey, type ReturningWallet } from './DexterRefusedPasskey';
+import { refusedPasskey, type RefusedPasskey } from './refusedPasskey';
 import { AccountFace, AccountMark, AccountWordmark } from './accountBrand';
 import { ACCOUNT_CONTROL_CSS } from './accountControlStyles';
 import { AccountLink, resolveAccountNavigation, type AccountLinkComponent, type AccountMenuItem, type AccountNavigation } from './accountNavigation';
 import { DexterAccountSummary } from './DexterAccountSummary';
 import { useAccountPortfolio } from './useAccountPortfolio';
 
-type ConnectionAction = 'credential' | 'connect' | 'switch' | 'retry' | 'disconnect';
+type ConnectionAction = 'credential' | 'connect' | 'switch' | 'retry' | 'disconnect' | 'sign-out';
 
 export interface DexterAccountControlProps {
   /**
@@ -25,7 +27,12 @@ export interface DexterAccountControlProps {
    */
   connection?: UseDexterConnection;
   /** Provide an independent sign-in for people without a connected wallet. */
-  credentialAccess?: { signedIn: boolean; loading: boolean; accept: (result: AccountIdentityResult) => void; clear: () => void };
+  credentialAccess?: { signedIn: boolean; loading: boolean; accept: (result: AccountIdentityResult) => void; clear: () => void;
+    /** The session itself. With it, Sign out ends the session on Dexter's servers before `clear` forgets it here; without it the
+     * session only leaves this browser and stays good until it expires. */
+    identity?: AccountIdentityResult | null };
+  /** What is open to someone whose passkey is an old Wallet's (DexterRefusedPasskey). */
+  returningWallet?: ReturningWallet;
   /**
    * The owner's Dexter Account session. The default balance reads this
    * Account; without it the default summary shows no balance. In Account
@@ -136,13 +143,15 @@ function usePanelDismissal(open: boolean, control: RefObject<HTMLDivElement | nu
 }
 
 function WalletModeControl({ connection: dexter, open: controlledOpen,
-  onOpenChange, credentialAccess, accountIdentity = null, profile, navigation, items = [], LinkComponent = AccountLink,
+  onOpenChange, credentialAccess, returningWallet, accountIdentity = null, profile, navigation, items = [], LinkComponent = AccountLink,
   renderSummary, formatError = accountConnectionError, className = '', triggerClassName = '', styleNonce,
 }: DexterAccountControlProps & { connection: UseDexterConnection }) {
   const [open, setOpen] = useOpenState(controlledOpen, onOpenChange);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<ConnectionAction | null>(null);
   const [error, setError] = useState('');
+  // A passkey that can't sign in to an Account, until the person goes on or closes the panel.
+  const [refusal, setRefusal] = useState<RefusedPasskey | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [credentialNeedsSignIn, setCredentialNeedsSignIn] = useState(false);
   const [createdHandle, setCreatedHandle] = useState<string | null>(null);
@@ -169,6 +178,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
     : name || email.split('@')[0] || 'Your Dexter account';
   const canCreate = !checking && dexter.model.stage === 'connect' && !credentialEntry?.signedIn && !(credentialEntry && credentialNeedsSignIn);
   const creating = canCreate && createOpen;
+  const refused = canCreate && !creating ? refusal : null;
   const canOpenWallet = dexter.model.stage === 'ready' && permissions.walletDataVisible;
   const finishCreation = Boolean(createdHandle && !permissions.accountContentVisible);
   const needsConnection = ['connect', 'repair', 'offline', 'error'].includes(dexter.model.stage);
@@ -202,9 +212,15 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
     return () => { panelVisit.current++; };
   }, [open]);
   useEffect(() => {
-    if (!open) { setError(''); setCreateOpen(false); setManageOpen(false); }
+    if (!open) { setError(''); setRefusal(null); setCreateOpen(false); setManageOpen(false); }
   }, [open]);
 
+  /** Ends the passkey's session: on Dexter's servers when the host hands it over, and in this browser whatever they answer. */
+  const endCredential = async () => {
+    const identity = credentialAccess?.identity;
+    if (identity) await signOutAccountIdentity({ identity, signal: AbortSignal.timeout(SIGN_OUT_WAIT_MS) }).catch(() => undefined);
+    credentialAccess?.clear();
+  };
   const run = async (action: ConnectionAction) => {
     if (busy || pendingAction.current) return;
     const visit = panelVisit.current;
@@ -215,6 +231,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
         if (isOpen.current && visit === panelVisit.current) {
           credentialEntry.accept(result);
           setCredentialNeedsSignIn(false);
+          setRefusal(null);
           dismiss();
         }
       }
@@ -227,9 +244,12 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
       }
       if (action === 'switch') { await dexter.useAnotherDexterWallet(); setCreatedHandle(null); }
       if (action === 'retry') await dexter.retry();
-      if (action === 'disconnect') { await dexter.disconnectDexter(); credentialAccess?.clear(); setCreatedHandle(null); close(); }
+      if (action === 'disconnect') { await dexter.disconnectDexter(); await endCredential(); setCreatedHandle(null); close(); }
+      if (action === 'sign-out') { await endCredential(); if (isOpen.current && visit === panelVisit.current) dismiss(); }
     } catch (caught) {
-      if (action === 'credential') {
+      const known = action === 'credential' ? refusedPasskey(caught) : null;
+      if (known) setRefusal(known);
+      else if (action === 'credential') {
         setError(caught instanceof ConnectError && caught.code === 'user_cancelled'
           ? 'The passkey prompt closed. Try again when you’re ready.'
           : 'Dexter could not verify your passkey. Try signing in again.');
@@ -246,8 +266,8 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
       aria-label={open ? 'Close Dexter account' : 'Open Dexter account'} aria-expanded={open}
       aria-controls={`${id}-menu`} aria-haspopup="dialog" onClick={() => setOpen(!open)}><AccountMark/></button>
     <AnimatePresence>
-      {open && <motion.section id={`${id}-menu`} role="dialog" aria-labelledby={`${id}-title`}
-        className={creating ? 'dx-account-panel dx-account-welcome' : 'dx-account-panel'} ref={panel}
+      {open && <motion.section id={`${id}-menu`} role="dialog" {...(refused ? { 'aria-label': 'Your Dexter account' } : { 'aria-labelledby': `${id}-title` })}
+        className={creating || refused ? 'dx-account-panel dx-account-welcome' : 'dx-account-panel'} ref={panel}
         style={{ right: -panelShift }}
         initial={{ opacity: 0, y: reduced ? 0 : -6, scale: reduced ? 1 : .985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: reduced ? 0 : -4 }}
@@ -255,7 +275,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
         onAnimationComplete={() => {
           if (isOpen.current && document.activeElement === trigger.current) panel.current?.querySelector<HTMLElement>('button:not(:disabled), a[href]')?.focus();
         }}>
-        {creating ? <header className="dx-welcome-header">
+        {creating || refused ? <header className="dx-welcome-header">
           <span className="dx-welcome-brand"><AccountWordmark/>Account</span>
           <button type="button" className="dx-welcome-link" onClick={dismiss}>Close</button>
         </header> : <div className="dx-account-identity"><AccountFace/><div><h3 id={`${id}-title`}>
@@ -268,7 +288,8 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
           />}
         </div></div>}
         {checking ? <p className="dx-account-status" role="status">Checking your connection...</p> : <>
-          {creating ? <>
+          {refused ? <DexterRefusedPasskey layout="panel" refusal={refused} busy={busy} styleNonce={styleNonce} {...returningWallet}
+            onChooseAnother={() => void run('credential')} onMakeAccount={() => { setRefusal(null); setCreateOpen(true); }}/> : creating ? <>
             <div className="dx-account-creation">
               <h2 id={`${id}-title`} tabIndex={-1} ref={welcomeTitle}>Welcome to Dexter</h2>
               <p className="dx-welcome-intro">Use your Account across the apps you connect. You choose what your agents can do.</p>
@@ -296,7 +317,7 @@ function WalletModeControl({ connection: dexter, open: controlledOpen,
             {credentialEntry?.signedIn && <div className="dx-account-entry">
               <p className="dx-account-status">You’re signed in with your passkey.</p>
               <button type="button" className="dx-account-primary" onClick={() => void run('connect')} disabled={busy}>Connect a wallet</button>
-              <button type="button" className="dx-account-create" onClick={() => { credentialEntry.clear(); dismiss(); }} disabled={busy}>Sign out</button>
+              <button type="button" className="dx-account-create" onClick={() => void run('sign-out')} disabled={busy}>{pending === 'sign-out' ? 'Signing out...' : 'Sign out'}</button>
             </div>}
             {!credentialEntry?.signedIn && (needsConnection || finishCreation) && <div className="dx-account-entry">
               {dexter.model.stage === 'repair' && <p className="dx-account-explanation">Reconnect your passkey to continue.</p>}
@@ -350,6 +371,8 @@ const usableName = (value: string | null | undefined) => {
 const ACCOUNT_HOME = 'https://dexter.cash/account';
 /** The longest an ending waits for the app's onBeforeSignOut before it goes on (C8). */
 const BEFORE_SIGN_OUT_WAIT_MS = 3_000;
+/** How long the older panel's Sign out waits for Dexter; this browser forgets the session after it whatever happened. */
+const SIGN_OUT_WAIT_MS = 5_000;
 /** One key per session: a cookie session has no token, so its passkey's handle and its expiry name it. */
 const sessionKey = (identity: AccountIdentityResult) => `${identity.credential.credentialId}:${'transport' in identity.session
   ? `cookie:${identity.credential.userHandle}:${identity.session.expiresAt}` : identity.session.accessToken}`;
