@@ -26,7 +26,7 @@ export function refusedPasskey(cause: unknown): RefusedPasskey | null {
   const code = (cause as { code?: unknown } | null)?.code;
   if (code === 'credential_unknown') return { kind: 'unknown' };
   if (code !== 'account_identity_wallet_passkey') return null;
-  const details = cause instanceof ConnectError ? cause.details : undefined;
+  const details = (cause as { details?: Readonly<Record<string, unknown>> }).details;
   const wallet = details?.wallet as { address?: unknown } | null | undefined;
   // Dexter's own answer first. Without it, the address this browser saved when that same passkey used the Wallet here.
   const credentialId = details?.credentialId;
