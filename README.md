@@ -292,6 +292,16 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.48.0
+
+- **"Withdraw assets" follows the Wallet, not a setting.** Give `returningWallet={{ onWithdraw }}` whenever your page has a way to
+  withdraw. The screen offers it only when Dexter answers for Wallets and this one's owner has their passkey on it, read from
+  the chain; otherwise it says that withdrawals are not yet available. An answer that fails is said as such, never as "not yet".
+- **The Wallet is found by its passkey.** The `409`'s `details` also carry the passkey's `userHandle`, so the screen can show the
+  Wallet's holdings where neither the refusal nor this browser names its address.
+- `onWithdraw` may return a promise: the buttons wait for it, and a failure is said on the screen.
+- `readWalletWithdrawable(swigAddress)`: the same check for a page of your own. The API checks the passkey again at every Send.
+
 ## What changes in 0.47.0
 
 - **A passkey that can't sign in to a Dexter Account gets an answer, the same one everywhere.** `DexterRefusedPasskey`

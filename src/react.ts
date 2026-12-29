@@ -78,7 +78,7 @@ export type { AccountNameSave, DexterAccountNameStatus } from './accountName';
 export { DexterAccountEntry } from './DexterAccountEntry';
 export { DexterRefusedPasskey } from './DexterRefusedPasskey';
 export type { DexterRefusedPasskeyProps, ReturningWallet } from './DexterRefusedPasskey';
-export { NOT_A_DEXTER_ACCOUNT_CODES, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
+export { NOT_A_DEXTER_ACCOUNT_CODES, readWalletWithdrawable, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
 export type { RefusedPasskey } from './refusedPasskey';
 export type { DexterAccountEntryProps } from './DexterAccountEntry';
 export { DexterAccountApproval, useDexterApprovalGate } from './DexterAccountApproval';

@@ -374,9 +374,9 @@ async function signIn<T extends AccountIdentityResult>(config: SignInAccountIden
         let answer: unknown;
         try { answer = await post(apiBase, 'login', { credential, ...context }, cookie); }
         catch (cause) {
-          // Which passkey was refused stays with the refusal: a browser that used that Wallet here can still name its address.
+          // Which passkey was refused stays with the refusal: its user handle is the Wallet's, and names it to Dexter.
           if (cause instanceof ConnectError && cause.code === 'account_identity_wallet_passkey') {
-            throw new ConnectError(cause.code, undefined, { ...cause.details, credentialId: credential.id });
+            throw new ConnectError(cause.code, undefined, { ...cause.details, credentialId: credential.id, userHandle: credential.response.userHandle ?? null });
           }
           throw cause;
         }

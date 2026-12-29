@@ -14,8 +14,9 @@ import { listWallets } from './walletStore';
 export const NOT_A_DEXTER_ACCOUNT_CODES: readonly string[] = Object.freeze(['account_identity_wallet_passkey', 'credential_unknown']);
 
 export type RefusedPasskey =
-  /** An old Wallet's passkey. `address`: the Wallet's Solana address, null when neither Dexter nor this browser can name it. */
-  | { readonly kind: 'wallet'; readonly address: string | null }
+  /** An old Wallet's passkey. `address`: the Wallet's Solana address, null when neither Dexter nor this browser named it.
+   * `userHandle`: the Wallet's, as the passkey carries it; with it the Wallet can be looked up. */
+  | { readonly kind: 'wallet'; readonly address: string | null; readonly userHandle: string | null }
   | { readonly kind: 'unknown' };
 
 const solanaAddress = (value: unknown): string | null =>
@@ -32,7 +33,9 @@ export function refusedPasskey(cause: unknown): RefusedPasskey | null {
   const credentialId = details?.credentialId;
   const saved = typeof credentialId === 'string'
     ? listWallets().find(row => row.credentialId !== undefined && samePasskey(row.credentialId, credentialId)) : undefined;
-  return { kind: 'wallet', address: solanaAddress(wallet?.address) ?? solanaAddress(saved?.receiveAddress) };
+  const userHandle = details?.userHandle ?? saved?.handle;
+  return { kind: 'wallet', address: solanaAddress(wallet?.address) ?? solanaAddress(saved?.receiveAddress),
+    userHandle: typeof userHandle === 'string' && /^[A-Za-z0-9_-]{22}$/.test(userHandle) ? userHandle : null };
 }
 
 const NOT_AN_ACCOUNT_LINE = 'This passkey is not linked to a Dexter Account. Use another passkey or create a Dexter Account.';
@@ -53,20 +56,89 @@ const KNOWN: Readonly<Record<string, string>> = {
   '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo': 'PYUSD',
 };
 
+interface ChainRead { rpcUrl?: string; signal?: AbortSignal }
+const chainReader = (options: ChainRead) => async (id: number, method: string, params: unknown[]): Promise<unknown> => {
+  const response = await fetch(options.rpcUrl ?? 'https://rpc.dexter.cash', { method: 'POST', headers: { 'content-type': 'application/json' },
+    credentials: 'omit', cache: 'no-store', signal: options.signal ?? AbortSignal.timeout(15_000),
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+  const body = await response.json() as { result?: { value?: unknown } };
+  if (!response.ok || body.result === undefined || body.result.value === undefined) throw new ConnectError('wallet_holdings_unread');
+  return body.result.value;
+};
+
+/**
+ * Whether a Dexter Wallet's owner can withdraw from it: the account at `swigAddress` exists on chain and holds a passkey role
+ * with full rights. For showing a page only: the API checks the exact passkey again at every Send. It throws when the chain
+ * can't be read, which says nothing about the Wallet.
+ */
+export async function readWalletWithdrawable(swigAddress: string, options: ChainRead = {}): Promise<boolean> {
+  const account = await chainReader(options)(1, 'getAccountInfo', [swigAddress, { encoding: 'base64', commitment: 'confirmed' }]) as { data?: unknown } | null;
+  if (account === null) return false;
+  const data = Array.isArray(account.data) ? account.data[0] : null;
+  if (typeof data !== 'string') throw new ConnectError('wallet_holdings_unread');
+  return ownerPasskeyHasFullRights(Uint8Array.from(atob(data), char => char.charCodeAt(0)));
+}
+
+/**
+ * The Wallet program's account: a 48-byte header (the number of roles as u16 at 34), then the roles: type u16, authority length
+ * u16, actions u16, padding u16, id u32, end u32, the authority, then its actions: permission u16, length u16, end u32, data.
+ * Type 5 is a passkey; permission 7 is every right.
+ */
+function ownerPasskeyHasFullRights(bytes: Uint8Array): boolean {
+  if (bytes.length < 48 || bytes[0] !== 1) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let role = 0, at = 48; role < view.getUint16(34, true) && at + 16 <= bytes.length; role++) {
+    const end = 48 + view.getUint32(at + 12, true), actions = at + 16 + view.getUint16(at + 2, true);
+    if (end <= at || end > bytes.length) return false;
+    if (view.getUint16(at, true) === 5) for (let action = actions; action + 8 <= end;) {
+      if (view.getUint16(action, true) === 7) return true;
+      const next = actions + view.getUint32(action + 4, true);
+      if (next <= action) return false;
+      action = next;
+    }
+    at = end;
+  }
+  return false;
+}
+
+/** What Dexter knows of the Wallet behind a user handle. Null when it has none, or doesn't serve Wallets yet (its hold). */
+async function lookUpWallet(userHandle: string, options: { apiBase?: string; signal?: AbortSignal }): Promise<{ swigAddress: string | null; address: string | null } | null> {
+  const response = await fetch(`${options.apiBase ?? 'https://api.dexter.cash'}/api/passkey-vault-anon/status?user_handle=${encodeURIComponent(userHandle)}`,
+    { cache: 'no-store', signal: options.signal ?? AbortSignal.timeout(15_000) });
+  const body = await response.json() as { code?: unknown; hasVault?: unknown; vault?: { swigAddress?: unknown; receiveAddress?: unknown } | null };
+  if (response.status === 503 && body.code === 'VAULT_PROGRAM_TRANSITION_HELD') return null;
+  if (!response.ok) throw new ConnectError('wallet_holdings_unread');
+  return body.hasVault && body.vault ? { swigAddress: solanaAddress(body.vault.swigAddress), address: solanaAddress(body.vault.receiveAddress) } : null;
+}
+
+export interface RefusedWallet {
+  readonly address: string | null;
+  /** Null without an address. */
+  readonly holdings: readonly WalletHolding[] | null;
+  /** Dexter serves this Wallet's withdrawals: it answers for Wallets, and this one's owner has their passkey on it. */
+  readonly withdrawable: boolean;
+}
+
+/**
+ * The Wallet a refused passkey belongs to, as the screen shows it. `withdrawals`: whether the page has a way to withdraw; without
+ * one nothing is asked about it. It throws when any answer it needs is missing, so "not yet" is never said for "unknown".
+ */
+export async function readRefusedWallet(refusal: Extract<RefusedPasskey, { kind: 'wallet' }>, withdrawals: boolean,
+  options: ChainRead & { apiBase?: string } = {}): Promise<RefusedWallet> {
+  const known = refusal.userHandle !== null && (withdrawals || refusal.address === null) ? await lookUpWallet(refusal.userHandle, options) : null;
+  const address = refusal.address ?? known?.address ?? null;
+  const [holdings, withdrawable] = await Promise.all([address === null ? null : readWalletHoldings(address, options),
+    withdrawals && known?.swigAddress ? readWalletWithdrawable(known.swigAddress, options) : false]);
+  return { address, holdings, withdrawable };
+}
+
 /**
  * What a Solana address holds, read from the chain now: SOL, then every token account of both token programs with something
  * in it, added up by token. It throws when any of the three reads fails, so a page never shows a part as the whole, and never
  * says "nothing" about an address it could not read.
  */
-export async function readWalletHoldings(address: string, options: { rpcUrl?: string; signal?: AbortSignal } = {}): Promise<WalletHolding[]> {
-  const read = async (id: number, method: string, params: unknown[]) => {
-    const response = await fetch(options.rpcUrl ?? 'https://rpc.dexter.cash', { method: 'POST', headers: { 'content-type': 'application/json' },
-      credentials: 'omit', cache: 'no-store', signal: options.signal ?? AbortSignal.timeout(15_000),
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
-    const body = await response.json() as { result?: { value?: unknown } };
-    if (!response.ok || body.result === undefined || body.result.value === undefined) throw new ConnectError('wallet_holdings_unread');
-    return body.result.value;
-  };
+export async function readWalletHoldings(address: string, options: ChainRead = {}): Promise<WalletHolding[]> {
+  const read = chainReader(options);
   const [lamports, ...programs] = await Promise.all([read(1, 'getBalance', [address, { commitment: 'confirmed' }]),
     ...TOKEN_PROGRAMS.map((programId, index) => read(index + 2, 'getTokenAccountsByOwner',
       [address, { programId }, { encoding: 'jsonParsed', commitment: 'confirmed' }]))]);
