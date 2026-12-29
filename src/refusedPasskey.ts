@@ -119,17 +119,23 @@ function ownerPasskeyHasFullRights(bytes: Uint8Array): boolean {
   return false;
 }
 
-export interface WalletAccounts { readonly swigAddress: string | null; readonly address: string | null }
+export interface WalletAccounts {
+  readonly swigAddress: string | null;
+  readonly address: string | null;
+  /** Dexter holds every Wallet back at the moment. It says nothing about this one, and may be over the next time it is asked. */
+  readonly held?: true;
+}
 /**
- * What Dexter knows of the Wallet behind a user handle. Null when it has none, or doesn't serve Wallets yet (its hold). Asked once
- * and never by itself again: this is the one costly question here, so call it once for a page load.
+ * What Dexter knows of the Wallet behind a user handle. Null when it has none; `held` while Dexter serves no Wallet at all. An
+ * answer about the Wallet is asked for once in a page load: it is the one costly question here. A held one costs Dexter nothing,
+ * and may be asked again.
  */
 export async function readWalletAccounts(userHandle: string, options: { apiBase?: string; signal?: AbortSignal } = {}): Promise<WalletAccounts | null> {
   const limit = AbortSignal.timeout(8_000), signal = options.signal ? AbortSignal.any([options.signal, limit]) : limit;
   const response = await fetch(`${options.apiBase ?? 'https://api.dexter.cash'}/api/passkey-vault-anon/status?user_handle=${encodeURIComponent(userHandle)}`,
     { cache: 'no-store', signal });
   const body = await response.json() as { code?: unknown; hasVault?: unknown; vault?: { swigAddress?: unknown; receiveAddress?: unknown } | null };
-  if (response.status === 503 && body.code === 'VAULT_PROGRAM_TRANSITION_HELD') return null;
+  if (response.status === 503 && body.code === 'VAULT_PROGRAM_TRANSITION_HELD') return { swigAddress: null, address: null, held: true };
   if (!response.ok) throw new ConnectError('wallet_holdings_unread');
   return body.hasVault && body.vault ? { swigAddress: solanaAddress(body.vault.swigAddress), address: solanaAddress(body.vault.receiveAddress) } : null;
 }
@@ -150,7 +156,7 @@ export async function readRefusedWallet(refusal: Extract<RefusedPasskey, { kind:
   options: ChainRead & { apiBase?: string; found?: { current: WalletAccounts | null } } = {}): Promise<RefusedWallet> {
   const known = refusal.userHandle !== null && (withdrawals || refusal.address === null)
     ? options.found?.current ?? await readWalletAccounts(refusal.userHandle, options) : null;
-  if (options.found) options.found.current = known;
+  if (options.found) options.found.current = known?.held ? null : known;
   const address = refusal.address ?? known?.address ?? null;
   const [holdings, withdrawable] = await Promise.all([address === null ? null : readWalletHoldings(address, options),
     withdrawals && known?.swigAddress ? readWalletWithdrawable(known.swigAddress, options) : false]);

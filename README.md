@@ -296,7 +296,7 @@ marked `@deprecated` in its type declaration.
 
 - **A refused read is asked again before it is called unreadable**: up to three times in about ten seconds, for the
   holdings and `readWalletWithdrawable`. Until then the screen keeps its loading state.
-- **What Dexter knows of a Wallet is asked once** (`readWalletAccounts(userHandle)`), and kept while the reads are tried again.
+- **What Dexter knows of a Wallet is asked once** (`readWalletAccounts(userHandle)`), and kept while the reads are tried again. While Dexter serves no Wallet at all the answer is `held`; that one costs nothing and may be asked again.
 
 ## What changes in 0.48.0
 

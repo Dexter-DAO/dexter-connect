@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { DexterRefusedPasskey } from './DexterRefusedPasskey';
-import { holdingAmount, readWalletHoldings, readWalletWithdrawable, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
+import { holdingAmount, readWalletAccounts, readWalletHoldings, readWalletWithdrawable, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
 import { click, render, type RenderHandle } from './testRender';
 import { ConnectError } from './types';
 import { setActiveWallet } from './walletStore';
@@ -81,6 +81,14 @@ describe('whether its owner can withdraw', () => {
     expect(await says(OWNED)).toBe(true); expect(await says(wallet([5, 7]))).toBe(true);
     for (const no of [null, wallet([1, 7], [3, 7]), wallet([5, 4]), wallet(), btoa('short'), OWNED.slice(0, 120)]) expect(await says(no)).toBe(false);
     chain(0, [], [], 'getAccountInfo', OPEN); await refuses(readWalletWithdrawable(OTHER));
+  });
+});
+
+describe('what Dexter knows of the Wallet', () => {
+  it('tells "Dexter serves no Wallet just now" from "Dexter has none for this passkey", and from no answer', async () => {
+    chain(0, [], [], undefined, HELD); expect(await readWalletAccounts(HANDLE)).toEqual({ swigAddress: null, address: null, held: true });
+    chain(0, [], [], undefined, { status: 200, body: { hasVault: false } }); expect(await readWalletAccounts(HANDLE)).toBeNull();
+    chain(0, [], [], undefined, { status: 503, body: {} }); await expect(readWalletAccounts(HANDLE)).rejects.toThrow('wallet_holdings_unread');
   });
 });
 
