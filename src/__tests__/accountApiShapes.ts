@@ -1,4 +1,4 @@
-// Copied unchanged from dexter-reports/2026-11-30/api-feature-move/live/{activity,owner-reads}-response-shapes.json (dexter-api builders, Dec 1 2026).
+// Copied unchanged from the API's recorded activity and owner-reads response shapes (dexter-api builders, Dec 1 2026).
 // Real response shapes the Account API answers; tests read them unchanged.
 export const shapes = {
  "activity": {

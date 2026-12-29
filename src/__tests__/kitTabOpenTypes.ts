@@ -9,7 +9,7 @@
 //   dist/tab-proofs.d.ts    sha256 e2005d16308a6abca9b025329e65e3741e3c7c537b5f611a39287ca35ec5cbb9 (ProofOrder, ProofDeferred)
 //   dist/known-mints.d.ts   (AccountKnownMint)
 // Brought forward to the SDK SOURCE on the merged line, read only, until its next package (0.1.0-merged.2-bookstore.1):
-//   /home/branchmanager/worktrees/account-sdk-merged-20261206 at fcce4ab3 ("BATCH 1c"),
+//   the Account SDK's source at fcce4ab3 ("BATCH 1c"),
 //   foundation/onchain/client/src/tab-open.ts sha256 2f738e99e6b93494a320e11837e1bb6081907c207db755059cbcd8453022a826.
 //   The one change to these declarations since shape.1: OpenTabStep['name'] gains 'migrate-authority-deployment'.
 //   The others (tab-lines, tab-proofs, known-mints types) are unchanged there.

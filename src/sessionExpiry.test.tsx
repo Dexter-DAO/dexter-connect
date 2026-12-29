@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// The expiry is the server's (MAIN COORDINATOR, Dec 22, 2:17 AM): connect takes the expiry Dexter states and refuses
+// The expiry is the server's (Dec 22): connect takes the expiry Dexter states and refuses
 // only an answer that is malformed (not a number, or not in the future by this page's clock). No upper bound of
 // connect's own. Every lifetime below is this file's own fixture, not a fact about the server.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

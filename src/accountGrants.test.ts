@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// Identity grants (SERVERS' contract sections 1 and 2): create, the owner's one
+// Identity grants (the API's contract sections 1 and 2): create, the owner's one
 // prompt through the shared passkey step, revoke, list, the typed refusals,
 // and the one-time secret that never outlives the approve call.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

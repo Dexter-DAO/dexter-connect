@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// quoteTab and openTab against SERVERS' contract section 5 and the issuer form
+// quoteTab and openTab against the API's contract section 5 and the issuer form
 // ruled Dec 6 (the wire assumptions W1-W9 in tabOpenWire.ts): the quote, the
 // owner's one list checked member by member, this device's co-signature of
 // that same transaction, the opening alone under a standing permission, the

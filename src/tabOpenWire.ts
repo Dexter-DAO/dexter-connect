@@ -2,7 +2,7 @@
 //
 // accountTabOpen.ts checks the SDK's own shapes (the steps and their facts,
 // the transaction this device co-signs) and never reads a route's envelope.
-// This file reads the envelope SERVERS' routes put around them (sealing
+// This file reads the envelope the API's routes put around them (sealing
 // CONTRACT.md section 5) and, where the contract does not yet say it for the
 // issuer form ruled on Dec 6, what connect assumes, each marked W1 to W12 (the
 // list is in PR #30's body; W10 and W11 hold for every flow's prompt and are
@@ -11,7 +11,7 @@
 //
 //   The request body (accountTabOpen.ts `OpenTabRequest`): contract 5.2's
 //       fields, plus `timeZone`, the reader's IANA time zone name for the
-//       times in the approval's lines (agreed with SERVERS, Dec 16; absent
+//       times in the approval's lines (agreed with the API, Dec 16; absent
 //       means UTC; an unknown name is refused 400). The quote and the prepare
 //       send the same request, `timeZone` included, exactly as the page gave it.
 //   W1  A prompt keeps contract 5.3's envelope (`approval-needed`, step

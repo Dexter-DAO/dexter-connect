@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// N3 (MAIN COORDINATOR, Dec 22): with the cookie setting, a token in Dexter's answer is never kept. A sign-in, creation
+// N3 (Dec 22): with the cookie setting, a token in Dexter's answer is never kept. A sign-in, creation
 // or session answer that carries one has it dropped before anything holds it (not in the session object, not in memory,
 // not in sessionStorage), and one console warning names the route, never the token or its length. The rest of the
 // answer is read as a cookie answer. A token this tab stored earlier is still deleted. The hosted ceremony, forced to

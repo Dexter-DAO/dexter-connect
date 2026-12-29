@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// The store says when Dexter cannot be reached, and Sign in stays within reach (MAIN COORDINATOR, Dec 22, 2:40 AM).
+// The store says when Dexter cannot be reached, and Sign in stays within reach (Dec 22).
 // With the session cookie on, after the fourth unanswered attempt at load (the first ask and three retries) the store
 // marks itself `unreachable` beside `loading` and keeps asking. connect's control (on the browser's own sign-in) shows
 // one line and one button, the entry shows the line above its buttons. A definite answer, a sign-in or a sign-out
@@ -122,8 +122,8 @@ describe('the store\'s unreachable field', () => {
     expect(latest).toMatchObject({ loading: true, unreachable: true });
   });
 
-  // Changed by N1 (MAIN COORDINATOR, 3:06 AM): a stored token whose restore gets no answer counts the same misses.
-  // Changed again by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): with the setting there is no restore. A tab that had a
+  // Changed by N1 (Dec 22): a stored token whose restore gets no answer counts the same misses.
+  // Changed again by C2 (Dec 22): with the setting there is no restore. A tab that had a
   // stored token counts the same misses on the cookie asks alone; the token is deleted when the store starts.
   it('a tab that had a stored token counts the same misses on the cookie asks alone, the token deleted', async () => {
     cookieOn();
@@ -150,7 +150,7 @@ describe('the store\'s unreachable field', () => {
     expect(latest).toMatchObject({ loading: true, unreachable: false });
   });
 
-  // Changed by N1 (MAIN COORDINATOR, 3:08 AM): the same rule with the setting off.
+  // Changed by N1 (Dec 22): the same rule with the setting off.
   it('with the setting off: false with nothing stored; with a stored token whose restore gets no answer, true at the fourth miss', async () => {
     view = await render(<Probe/>);
     await settle();

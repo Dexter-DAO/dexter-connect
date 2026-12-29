@@ -10,7 +10,7 @@
 //   9.  Becoming visible asks again, at most once in 30 seconds.
 //   10. A sign-in or sign-out in this tab wins over a re-check's late answer.
 //   11. No BroadcastChannel: everything but the ping works.
-//   And (MAIN COORDINATOR, Dec 22): every well-formed answer for a cookie session replaces what the tab holds,
+//   And (Dec 22): every well-formed answer for a cookie session replaces what the tab holds,
 //   expiry included, and the expiry timer is set again from it.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -187,7 +187,7 @@ describe('6. at load, with the setting on', () => {
     expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 
-  // Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): a 401 no longer falls back to the stored token and restores it.
+  // Changed by C2 (Dec 22): a 401 no longer falls back to the stored token and restores it.
   // The token is deleted when the store starts and never sent, even when Dexter would still accept it.
   it('a 401 signs out: a stored token Dexter would still accept is deleted when the store starts and never sent', async () => {
     cookieOn();
@@ -221,10 +221,10 @@ describe('6. at load, with the setting on', () => {
     expect(headerNames(sent[0].init)).not.toContain('authorization');
   });
 
-  // Changed by MAIN COORDINATOR's 2:19 AM ruling: an answer that is not definite no longer shows signed out when a
+  // Changed on Dec 22: an answer that is not definite no longer shows signed out when a
   // token is stored; the tab restores from it. Here that restore gets no answer either: today's restore, signed out for
   // now, and nothing deleted.
-  // Changed again by N1 (MAIN COORDINATOR, 3:06 and 3:08 AM): a restore that gets no definite answer keeps the token and
+  // Changed again by N1 (Dec 22): a restore that gets no definite answer keeps the token and
   // the tab checking; only a 401 says signed out.
   // Changed again by C2: there is no restore. The tab keeps checking on the cookie alone; the token was deleted at start.
   it('a malformed 200 keeps the tab checking: the stored token is deleted when the store starts and never sent', async () => {
@@ -488,7 +488,7 @@ describe('10. this tab wins over a late re-check', () => {
     expect(userOf()).toBe(B);
   });
 
-  // Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): the superseding ask's 401 no longer falls back to the stored
+  // Changed by C2 (Dec 22): the superseding ask's 401 no longer falls back to the stored
   // token. It signs out; the token was deleted when the store started and is never sent.
   it('a ping during the load supersedes it, and its 401 signs out: the stored token is not restored', async () => {
     cookieOn();
@@ -570,7 +570,7 @@ describe('the expiry follows Dexter\'s answer', () => {
   });
 });
 
-// C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): under the cookie transport a token an earlier page stored is deleted when the
+// C2 (Dec 22): under the cookie transport a token an earlier page stored is deleted when the
 // store starts, before any request, and is never read into memory or sent, on any path. Under the token transport
 // nothing changes. Here sessionStorage is a recorder: every call, with the number of requests sent before it.
 describe('C2. a stored token under the cookie transport', () => {

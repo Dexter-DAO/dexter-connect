@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// C16 (MAIN COORDINATOR's ruling, Dec 23, 2026, 12:20 and 1:38 AM ET; the store's contract, GET /me): an answer that names
+// C16 (Dec 23, 2026; the store's contract, GET /me): an answer that names
 // another passkey than the one the page believes is signed in is DROPPED WHOLE, never shown as this person's. The browser
 // changed person: connect asks whose session it is, so the tab follows, and reads once more only when it is still this
 // person's. An answer that names nobody is an older store's, and is taken as before. On the real session store.

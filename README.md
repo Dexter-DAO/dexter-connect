@@ -375,6 +375,9 @@ The requests themselves, `credentials: 'omit'`, the expiry timer, sign-out and t
 npm install @dexterai/connect @dexterai/vault react
 ```
 
+npm has 0.40.1. The code here is 0.45.0, which is not on npm yet: the sections on 0.43.0 to 0.45.0, the Dexter Account
+pieces and Account mode describe it, not the published package.
+
 `@solana/web3.js` is optional and supports signing paths.
 `@worldcoin/idkit` is optional and supports the World ID entry point.
 

@@ -222,7 +222,7 @@ describe('4. a cookie answer, and every call after it', () => {
   });
 });
 
-// Changed by N3 (MAIN COORDINATOR, Dec 22): with the setting on, a token in the answer is no longer kept as a Bearer
+// Changed by N3 (Dec 22): with the setting on, a token in the answer is no longer kept as a Bearer
 // session; it is dropped and the answer is read as a cookie answer. With the setting off it is today's session.
 describe('5. a token answer', () => {
   it('with the setting off is today\'s session, and every call after it is today\'s call', async () => {

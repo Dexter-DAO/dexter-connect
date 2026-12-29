@@ -66,7 +66,7 @@ describe('the account control\'s Sign out with the setting on', () => {
   });
 });
 
-// MAIN COORDINATOR, Dec 22, 2:19 AM: the control says when it could not sign out, in connect's own words.
+// Dec 22: the control says when it could not sign out, in connect's own words.
 const COULD_NOT_SIGN_OUT = 'Couldn’t sign out. Try again.';
 const alertText = () => Array.from(view!.container.querySelectorAll('[role="alert"]')).map(node => node.textContent);
 

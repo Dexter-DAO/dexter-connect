@@ -1,6 +1,6 @@
 // @dexterai/connect: opening a Running Tab, the checks openTab and quoteTab
 // (accountOperations.ts) run: the request, the terms, a prompt's members and the
-// opening step, against SERVERS' sealing/CONTRACT.md section 5 and the SDK's
+// opening step, against section 5 of the API's contract and the SDK's
 // OpenTabStep (src/__tests__/kitTabOpenTypes.ts).
 //
 // Agreed shape (the one SDK's prepareOpenTab, shape.1, and the coordinator's

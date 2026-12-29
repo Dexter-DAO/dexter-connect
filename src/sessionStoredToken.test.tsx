@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 //
-// N1 (MAIN COORDINATOR, Dec 22, 3:06 AM, widened to both modes at 3:08 AM): a tab holding a stored token is signed out
+// N1 (Dec 22, widened to both modes): a tab holding a stored token is signed out
 // only on a 401. The restore from that token ends in one of three ways: a good answer signs in on the token; a 401
 // forgets the token and signs out; anything else (no answer, a 5xx, a body connect cannot read) keeps the token and the
 // tab in the checking state, on the retry timer and miss count, and after the fourth miss the store is unreachable.
-// Without the cookie setting each retry is the restore again. With it there is no restore (C2, MAIN COORDINATOR, Dec 22,
+// Without the cookie setting each retry is the restore again. With it there is no restore (C2, Dec 22,
 // 9:53 AM): the stored token is deleted when the store starts and never sent, and each retry is the cookie ask alone.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,7 +71,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-// Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): with the cookie setting a stored token is no longer restored. Each
+// Changed by C2 (Dec 22): with the cookie setting a stored token is no longer restored. Each
 // case below keeps its answers and now shows the token deleted when the store starts and never sent: no 'token' request.
 describe('N1 and C2: with the cookie setting, a stored token is never restored', () => {
   it('a token Dexter would accept is never sent: the cookie ask alone, and with no answer the tab keeps checking', async () => {
@@ -158,7 +158,7 @@ describe('N1 and C2: with the cookie setting, a stored token is never restored',
   });
 });
 
-// MAIN COORDINATOR, 3:08 AM: the same rule with the setting off. Each retry is the token's restore again.
+// Dec 22: the same rule with the setting off. Each retry is the token's restore again.
 describe('N1: with the setting off, the restore from a stored token', () => {
   it('a good answer signs in on the token, as 0.42.0 does', async () => {
     tokenAnswers.push(reply(200, answer()));

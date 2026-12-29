@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 //
-// At load, signed out is shown only on a definite answer (MAIN COORDINATOR, Dec 22, 2:19 AM). With the session cookie
+// At load, signed out is shown only on a definite answer (Dec 22). With the session cookie
 // on, when GET …/session gets no answer connect can read (the fetch fails or times out, a server error, a success it
 // cannot read) and it is not a 401, the tab stays loading and asks again after 1, 2, 5 and 15 seconds and then every 30,
 // each plus up to a fifth more, until a 401 (signed out) or a session (signed in). A token an earlier page stored is
-// deleted when the store starts and never restored (C2, MAIN COORDINATOR, Dec 22, 9:53 AM; until C2 a tab that held one
+// deleted when the store starts and never restored (C2, Dec 22; until C2 a tab that held one
 // restored from it). The endpoint answers 401 for every missing or refused session, so a 401
 // is the only definite "no session". A sign-in or sign-out in this tab wins. With the setting off nothing changes.
 import { act } from 'react';
@@ -93,7 +93,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-// Changed by C2 (MAIN COORDINATOR, Dec 22, 9:53 AM): no answer no longer restores from the stored token. The token is
+// Changed by C2 (Dec 22): no answer no longer restores from the stored token. The token is
 // deleted when the store starts and never sent; the tab stays loading, as a tab with nothing stored does.
 describe('at load, no answer and a stored token', () => {
   it.each<[string, Response | Error]>([
@@ -242,7 +242,7 @@ describe('at load, no answer and nothing stored', () => {
 });
 
 describe('with the setting off', () => {
-  // Changed by N1 (MAIN COORDINATOR, 3:08 AM): the same rule in both modes. Each retry is the restore again.
+  // Changed by N1 (Dec 22): the same rule in both modes. Each retry is the restore again.
   it('a restore that gets no answer keeps the token and the tab checking, and asks again', async () => {
     sessionStorage.setItem(KEY, 'token-a');
     await load();
