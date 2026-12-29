@@ -754,6 +754,82 @@ describe('agent connections', () => {
       expect(webauthn.startAuthentication).not.toHaveBeenCalled();
     });
 
+    describe('what Stop all stopped and did not stop', () => {
+      const done = (extra: Record<string, unknown>) => ({ status: 'complete', next: null, stopped: 1, ...extra });
+      const told = { stoppedKinds: ['apps'], notStopped: { openTabs: 2 } };
+
+      it('reads stoppedKinds and notStopped from the answer that says nothing is left, frozen', async () => {
+        replies.push(json(done(told)));
+        const result = await stopAllConnections({ identity });
+        expect(result).toMatchObject({ signatures: [], stopped: 1, revoked: [], stoppedKinds: ['apps'], notStopped: { openTabs: 2 } });
+        expect(Object.isFrozen(result.stoppedKinds)).toBe(true);
+        expect(Object.isFrozen(result.notStopped)).toBe(true);
+        expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+      });
+
+      it('reads both as null from a store that sends neither (today\'s stores)', async () => {
+        replies.push(json({ status: 'complete', next: null, stopped: 3 }));
+        const result = await stopAllConnections({ identity });
+        expect(result).toMatchObject({ stopped: 3, revoked: [] });
+        expect(result.stoppedKinds).toBeNull();
+        expect(result.notStopped).toBeNull();
+      });
+
+      it('reads the edges: a count of 0, 16 kinds, and a kind of 40 characters', async () => {
+        const kinds = Array.from({ length: 16 }, (_, i) => `kind-${i}`);
+        replies.push(json(done({ stoppedKinds: kinds, notStopped: { openTabs: 0 } })));
+        expect(await stopAllConnections({ identity })).toMatchObject({ stoppedKinds: kinds, notStopped: { openTabs: 0 } });
+        const long = 'a'.repeat(40);
+        replies.push(json(done({ stoppedKinds: [long, 'Tab-2'] })));
+        expect(await stopAllConnections({ identity })).toMatchObject({ stoppedKinds: [long, 'Tab-2'], notStopped: null });
+      });
+
+      it.each<[string, Record<string, unknown>]>([
+        ['a string for the count', { notStopped: { openTabs: '2' } }],
+        ['a negative count', { notStopped: { openTabs: -1 } }],
+        ['a fractional count', { notStopped: { openTabs: 1.5 } }],
+        ['a count that is not there', { notStopped: {} }],
+        ['a notStopped that is a number', { notStopped: 2 }],
+        ['a notStopped that is null', { notStopped: null }],
+      ])('reads notStopped as null for %s, keeps stoppedKinds, and still resolves', async (_label, odd) => {
+        replies.push(json(done({ ...told, ...odd })));
+        const result = await stopAllConnections({ identity });
+        expect(result).toMatchObject({ stopped: 1, stoppedKinds: ['apps'] });
+        expect(result.notStopped).toBeNull();
+      });
+
+      it.each<[string, Record<string, unknown>]>([
+        ['a list of numbers', { stoppedKinds: [1, 2] }],
+        ['17 kinds', { stoppedKinds: Array.from({ length: 17 }, (_, i) => `kind-${i}`) }],
+        ['a kind of 41 characters', { stoppedKinds: ['a'.repeat(41)] }],
+        ['a kind with a space', { stoppedKinds: ['open tabs'] }],
+        ['an empty kind', { stoppedKinds: [''] }],
+        ['a string, not a list', { stoppedKinds: 'apps' }],
+      ])('reads stoppedKinds as null for %s, keeps notStopped, and still resolves', async (_label, odd) => {
+        replies.push(json(done({ ...told, ...odd })));
+        const result = await stopAllConnections({ identity });
+        expect(result).toMatchObject({ stopped: 1, notStopped: { openTabs: 2 } });
+        expect(result.stoppedKinds).toBeNull();
+      });
+
+      it('reads both from the last complete when it carries them', async () => {
+        replies.push(
+          json(prepared('revoke-permissions', { stepsRemaining: 1, details: { connections: [{ connectionId: 'conn_1' }], stopped: 1 } })),
+          json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: null, revoked: ['conn_1'], ...told }),
+        );
+        expect(await stopAllConnections({ identity })).toMatchObject({ signatures: ['sigA'], stopped: 1, ...told });
+      });
+
+      it('reads both as null when the last complete carries neither, or carries odd values', async () => {
+        replies.push(
+          json(prepared('revoke-permissions', { stepsRemaining: 1, details: { connections: [{ connectionId: 'conn_1' }], stopped: 1 } })),
+          json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: null, revoked: ['conn_1'],
+            stoppedKinds: ['a'.repeat(41)], notStopped: { openTabs: -2 } }),
+        );
+        expect(await stopAllConnections({ identity })).toMatchObject({ signatures: ['sigA'], stopped: 1, stoppedKinds: null, notStopped: null });
+      });
+    });
+
     it('refuses to prompt for any step but revoke-permissions', async () => {
       replies.push(json(prepared('grant-permission', { details: { connectionId: 'conn_1' } })));
       await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
@@ -904,7 +980,7 @@ describe('tabs', () => {
     const today = {
       tabId: TAB, seller: { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: null },
       cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z', endsAt: null, state: 'open',
-      cause: null, close: null, connectionId: null, canClose: true, endable: null, settled: false, tail: null,
+      cause: null, close: null, connectionId: null, canClose: true, endable: null, endableAt: null, settled: false, tail: null,
     };
     const none = { standing: null, canStillBill: null, billingEndsAt: null, held: null, released: null,
       releasedSignature: null, tabClosedAt: null };
@@ -1000,10 +1076,43 @@ describe('tabs', () => {
     });
 
     it.each<[string, unknown]>([
-      ['null', null], ['expired', 'expired'], ['limit-used', 'limit-used'], ['a word not on the list', 'revoked'],
+      ['null', null], ['limit-used', 'limit-used'], ['a word not on the list', 'revoked'],
       ['a cause in other letters', 'Stop'], ['a cause that is not a string', 42],
     ])('refuses a closing Tab whose cause is %s', async (_label, cause) => {
       await refused(closing(cause, { close: CLOSE }));
+    });
+
+    it('reads a Tab closing because its permission ran out (cause expired), with its billingEndsAt and no close object', async () => {
+      const tabs = await read(closing('expired', { actions: { canClose: true } }), closing('expired', { actions: { canClose: false } }),
+        closing('expired', { close: CLOSE }));
+      expect(tabs[0]).toMatchObject({ state: 'closing', cause: 'expired', close: null, billingEndsAt: ENDS, canClose: true });
+      expect(tabs[1]).toMatchObject({ state: 'closing', cause: 'expired', close: null, billingEndsAt: ENDS, canClose: false });
+      expect(tabs[2]).toMatchObject({ state: 'closing', cause: 'expired', close: CLOSE, billingEndsAt: ENDS });
+    });
+
+    it.each<[string, unknown]>([
+      ['no billingEndsAt', undefined], ['a null billingEndsAt', null], ['a billingEndsAt that does not parse', 'next Tuesday'],
+    ])('refuses a Tab closing with cause expired and %s', async (_label, billingEndsAt) => {
+      await refused(closing('expired', { billingEndsAt }));
+    });
+
+    it('still refuses a closing Tab whose cause is limit-used, with or without a close object', async () => {
+      await refused(closing('limit-used'));
+      await refused(closing('limit-used', { close: CLOSE }));
+    });
+
+    it('reads the other two Tabs of a list of three beside one closing with cause expired', async () => {
+      const tabs = await read({ ...open, cause: null }, closing('expired'), closing('revoke'));
+      expect(tabs.map(tab => [tab.state, tab.cause])).toEqual([['open', null], ['closing', 'expired'], ['closing', 'revoke']]);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a Tab on today\'s list', open],
+      ['a Tab that carries its cause', ended('revoke')],
+    ])('reads endableAt for %s: a time when carried, null when absent or not a time, refusing nothing', async (_label, tab) => {
+      const tabs = await read({ ...tab, endableAt: ENDS }, tab, { ...tab, endableAt: null }, { ...tab, endableAt: 'next Tuesday' },
+        { ...tab, endableAt: 1766437440000 });
+      expect(tabs.map(each => each.endableAt)).toEqual([ENDS, null, null, null, null]);
     });
 
     it('refuses an open Tab with a cause, and a cause not on the list for any state', async () => {
