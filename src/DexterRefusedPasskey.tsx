@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AccountWordmark } from './accountBrand';
 import { ACCOUNT_REFUSED_CSS } from './accountEntryStyles';
-import { holdingAmount, readRefusedWallet, type RefusedPasskey, type RefusedWallet, type WalletHolding } from './refusedPasskey';
+import { holdingAmount, readRefusedWallet, type RefusedPasskey, type RefusedWallet, type WalletAccounts, type WalletHolding } from './refusedPasskey';
 
 /** What is open to someone returning with a Dexter Wallet passkey. The words are the component's; a page only says what works. */
 export interface ReturningWallet {
@@ -112,12 +112,13 @@ export function DexterRefusedPasskey({ refusal, onCreateAccount, onUseAnother, o
 function useRefusedWallet(refusal: RefusedPasskey, withdrawals: boolean, rpcUrl: string | undefined, apiBase: string | undefined): [Read, () => void] {
   const [state, setState] = useState<Read>('loading'), [attempt, setAttempt] = useState(0);
   const address = refusal.kind === 'wallet' ? refusal.address : null, userHandle = refusal.kind === 'wallet' ? refusal.userHandle : null;
-  const readable = address !== null || userHandle !== null;
+  const readable = address !== null || userHandle !== null, found = useRef<WalletAccounts | null>(null);
+  useEffect(() => () => { found.current = null; }, [userHandle, withdrawals, apiBase]);
   useEffect(() => {
     if (!readable) return;
     const controller = new AbortController();
     setState('loading');
-    readRefusedWallet({ kind: 'wallet', address, userHandle }, withdrawals, { rpcUrl, apiBase, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) })
+    readRefusedWallet({ kind: 'wallet', address, userHandle }, withdrawals, { rpcUrl, apiBase, found, signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setState(value); }, () => { if (!controller.signal.aborted) setState('failed'); });
     return () => controller.abort();
   }, [readable, address, userHandle, withdrawals, rpcUrl, apiBase, attempt]);

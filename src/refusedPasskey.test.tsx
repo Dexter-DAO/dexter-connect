@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { DexterRefusedPasskey } from './DexterRefusedPasskey';
 import { holdingAmount, readWalletHoldings, readWalletWithdrawable, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
@@ -33,8 +33,13 @@ function chain(lamports: unknown, first: unknown[] = [], second: unknown[] = [],
   return calls;
 }
 let view: RenderHandle | undefined;
-afterEach(async () => { await view?.unmount(); view = undefined; vi.unstubAllGlobals(); window.localStorage.clear(); });
-const flush = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); }); };
+// Only the waits between two tries are played forward; nothing here waits for real.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+afterEach(async () => { vi.useRealTimers(); await view?.unmount(); view = undefined; vi.unstubAllGlobals(); window.localStorage.clear(); });
+const flush = async (ms = 20) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+/** Past every quiet try. */
+const PATIENCE = 10_100;
+const refuses = async (read: Promise<unknown>) => { const refused = expect(read).rejects.toThrow('wallet_holdings_unread'); await vi.advanceTimersByTimeAsync(PATIENCE); await refused; };
 const words = () => view!.container.textContent!.replace(/\.dx[^]*?\}(?=[A-Z])/, '');
 const button = (label: string) => [...view!.container.querySelectorAll('button')].find(item => item.textContent === label);
 const show = async (props: Partial<Parameters<typeof DexterRefusedPasskey>[0]> = {}) => {
@@ -65,7 +70,7 @@ describe('what the Wallet holds', () => {
     expect(calls.map(call => call.method).sort()).toEqual(['getBalance', 'getTokenAccountsByOwner', 'getTokenAccountsByOwner']);
   });
   it('never shows a part as the whole: any failed read fails it all', async () => {
-    for (const fail of ['getBalance', 'getTokenAccountsByOwner']) { chain(1, [row(USDC, '5')], [], fail); await expect(readWalletHoldings(ADDRESS)).rejects.toThrow('wallet_holdings_unread'); }
+    for (const fail of ['getBalance', 'getTokenAccountsByOwner']) { chain(1, [row(USDC, '5')], [], fail); await refuses(readWalletHoldings(ADDRESS)); }
   });
   it('never rounds an amount up', () => { expect(holdingAmount({ amount: 1_999_999n, decimals: 6 })).toBe('1.999999'); expect(holdingAmount({ amount: 5n, decimals: 9 })).toBe('0.000000005'); });
 });
@@ -75,7 +80,7 @@ describe('whether its owner can withdraw', () => {
     const says = async (account: string | null) => { chain(0, [], [], undefined, OPEN, account); return readWalletWithdrawable(OTHER); };
     expect(await says(OWNED)).toBe(true); expect(await says(wallet([5, 7]))).toBe(true);
     for (const no of [null, wallet([1, 7], [3, 7]), wallet([5, 4]), wallet(), btoa('short'), OWNED.slice(0, 120)]) expect(await says(no)).toBe(false);
-    chain(0, [], [], 'getAccountInfo', OPEN); await expect(readWalletWithdrawable(OTHER)).rejects.toThrow('wallet_holdings_unread');
+    chain(0, [], [], 'getAccountInfo', OPEN); await refuses(readWalletWithdrawable(OTHER));
   });
 });
 
@@ -102,6 +107,15 @@ describe('the screen', () => {
     expect(words()).not.toContain('not yet available'); expect(button('Try again')).toBeDefined();
     chain(0, [row(USDC, '1')], [], undefined, OPEN); await click(button('Try again')!); await flush(); expect(lead()).toEqual(['Withdraw assets']);
   });
+  it('asks again by itself when a read is refused, and says nothing of it when the next one answers', async () => {
+    const refused = chain(0, [row(USDC, '1240500000')], [], 'getBalance', OPEN); await show({ onWithdraw: vi.fn() }); await flush(3_900);
+    expect(words()).not.toMatch(/couldn’t load|not yet available/); expect(button('Try again')).toBeUndefined();
+    const answered = chain(0, [row(USDC, '1240500000')], [], undefined, OPEN); await flush(6_100);
+    expect(words()).toContain('USDC1,240.50'); expect(lead()).toEqual(['Withdraw assets']);
+    // Dexter's own answer is asked for once, however often a read is tried.
+    expect([refused, answered].map(calls => calls.filter(call => call.method === 'status').length)).toEqual([1, 0]);
+    expect(refused.filter(call => call.method === 'getBalance').length).toBe(2);
+  });
   it('waits while the Wallet opens, and says so when it does not', async () => {
     chain(0, [row(USDC, '1240500000')], [], undefined, OPEN);
     let fail!: (cause: unknown) => void; const onWithdraw = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
@@ -120,9 +134,10 @@ describe('the screen', () => {
     const none = 'No SOL or tokens were found at this address.', unread = 'We couldn’t load your Wallet’s assets. They remain at your Wallet address.';
     chain(0, [], [], undefined, OPEN); await show({ onWithdraw: vi.fn() });
     expect(words()).toContain(none); expect(button('Withdraw assets')).toBeUndefined(); expect(lead()).toEqual(['Create Dexter Account']); await view!.unmount();
-    chain(0, [], [], 'getBalance', OPEN); await show({ onWithdraw: vi.fn() });
+    chain(0, [], [], 'getBalance', OPEN); await show({ onWithdraw: vi.fn() }); await flush(PATIENCE);
     expect(words()).not.toContain(none); expect(words()).toContain(unread); expect(button('Withdraw assets')).toBeUndefined(); expect(lead()).toEqual(['Create Dexter Account']);
-    chain(0, [row(USDC, '1240500000')], [], undefined, OPEN); await click(button('Try again')!); await flush();
+    const again = chain(0, [row(USDC, '1240500000')], [], undefined, OPEN); await click(button('Try again')!); await flush();
+    expect(again.some(call => call.method === 'status')).toBe(false);
     expect(words()).toContain('USDC1,240.50'); expect(lead()).toEqual(['Withdraw assets']);
   });
   it('without a known address: no holdings and no link, and the line stands alone', async () => {
