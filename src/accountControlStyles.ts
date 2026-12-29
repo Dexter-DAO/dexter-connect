@@ -10,6 +10,7 @@ export const ACCOUNT_CONTROL_CSS = ".dx-account-control,.dx-account-panel,.dx-ac
   background: radial-gradient(ellipse 29rem 21rem at 50% 8rem, #ffe4c7, transparent 90%), #fcf7ef;
   color: #30221d;
 }
+.dx-account-welcome > .dx-refused { padding-bottom: 22px; }
 .dx-welcome-header, .dx-welcome-brand {
   display: flex;
   align-items: center;

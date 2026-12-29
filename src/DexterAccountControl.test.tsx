@@ -3,10 +3,11 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, click, keydown, type as typeText, type RenderHandle } from './testRender';
 import { DexterAccountControl } from './DexterAccountControl';
+import { ConnectError } from './types';
 import type { UseDexterConnection } from './useDexterConnection';
 
-const credentials = vi.hoisted(() => ({ enroll: vi.fn(), signIn: vi.fn() }));
-vi.mock('./accountIdentity', () => ({ enrollAccountIdentity: credentials.enroll, signInAccountIdentity: credentials.signIn }));
+const credentials = vi.hoisted(() => ({ enroll: vi.fn(), signIn: vi.fn(), signOut: vi.fn() }));
+vi.mock('./accountIdentity', () => ({ enrollAccountIdentity: credentials.enroll, signInAccountIdentity: credentials.signIn, signOutAccountIdentity: credentials.signOut }));
 const creation = vi.hoisted(() => vi.fn());
 vi.mock('./enroll', () => ({ createWallet: creation }));
 vi.mock('./popup', () => ({ shouldUsePopup: () => false }));
@@ -45,6 +46,35 @@ function clipboard(writeText: ReturnType<typeof vi.fn>) {
 }
 
  describe('shared account control', () => {
+  it.each([['account_identity_wallet_passkey', 'Dexter Wallet has been replaced by Dexter Account'], ['credential_unknown', 'Choose your Dexter Account passkey']])(
+    'answers %s in the header with the one screen, never "could not verify", and goes on to making an Account', async (code, title) => {
+    const access = { signedIn: false, loading: false, accept: vi.fn(), clear: vi.fn() };
+    credentials.signIn.mockRejectedValueOnce(new ConnectError(code));
+    view = await render(<DexterAccountControl connection={connection()} credentialAccess={access}/>);
+    await open(); await click(button('Connect Dexter'));
+    expect(view.container.querySelector('h2')!.textContent).toBe(title);
+    expect(view.container.textContent).not.toMatch(/could not verify|try signing in again/i);
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    await click(button('Create Dexter Account'));
+    expect(view.container.querySelector('h2')!.textContent).toBe('Welcome to Dexter');
+    expect(button('Create my Account').disabled).toBe(false);
+    await click(button('Close')); await open();
+    expect(view.container.textContent).not.toContain(title);
+  });
+
+  it('Sign out ends the session on Dexter\'s servers before this browser forgets it, and forgets it even when they do not answer', async () => {
+    for (const answer of ['ended', 'unreachable']) {
+      const order: string[] = [], access = { signedIn: true, loading: false, accept: vi.fn(), clear: vi.fn(() => { order.push('forgotten here'); }), identity: accountIdentity };
+      credentials.signOut.mockImplementationOnce(async () => { order.push('asked Dexter'); if (answer !== 'ended') throw new ConnectError('account_identity_unavailable'); });
+      view = await render(<DexterAccountControl connection={connection()} credentialAccess={access}/>);
+      await open(); await click(button('Sign out'));
+      expect(credentials.signOut).toHaveBeenLastCalledWith({ identity: accountIdentity, signal: expect.any(AbortSignal) });
+      expect(order).toEqual(['asked Dexter', 'forgotten here']);
+      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+      await view.unmount(); view = undefined;
+    }
+  });
+
   it('uses credential ceremonies for the opted-in guest header and preserves the wallet action', async () => {
     const c = connection(), access = { signedIn: false, loading: false, accept: vi.fn(), clear: vi.fn() };
     const result = { profile: 'account-identity-v1' };

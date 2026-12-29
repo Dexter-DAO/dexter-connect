@@ -94,7 +94,11 @@ describe('new Account credential identity', () => {
     // A Wallet-era passkey at the Account sign-in: dexter-api's deliberate 409.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_wallet_passkey' }), { status: 409 })));
-    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_wallet_passkey' });
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ code: 'account_identity_wallet_passkey', details: { wallet: null, credentialId: result.credential.credentialId } });
+    // With the Wallet's address beside the code, which Dexter sends only after the key was proven.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge)).mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'account_identity_wallet_passkey', wallet: { address: 'So11111111111111111111111111111111111111112' } }), { status: 409 })));
+    await expect(signInAccountIdentity()).rejects.toMatchObject({ details: { wallet: { address: 'So11111111111111111111111111111111111111112' } } });
     // What dexter-api sends today for every refused sign-in, an unknown passkey included.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(loginChallenge))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'account_identity_verification_failed' }), { status: 400 })));

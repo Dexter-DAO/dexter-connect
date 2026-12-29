@@ -75,7 +75,11 @@ export {
   ACCOUNT_NAME_MAX,
 } from './accountName';
 export type { AccountNameSave, DexterAccountNameStatus } from './accountName';
-export { DexterAccountEntry, NOT_A_DEXTER_ACCOUNT_CODES } from './DexterAccountEntry';
+export { DexterAccountEntry } from './DexterAccountEntry';
+export { DexterRefusedPasskey } from './DexterRefusedPasskey';
+export type { DexterRefusedPasskeyProps, ReturningWallet } from './DexterRefusedPasskey';
+export { NOT_A_DEXTER_ACCOUNT_CODES, refusedPasskey, refusedPasskeyMessage } from './refusedPasskey';
+export type { RefusedPasskey } from './refusedPasskey';
 export type { DexterAccountEntryProps } from './DexterAccountEntry';
 export { DexterAccountApproval, useDexterApprovalGate } from './DexterAccountApproval';
 export type { DexterAccountApprovalProps, DexterApprovalGate } from './DexterAccountApproval';

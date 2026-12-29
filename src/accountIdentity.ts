@@ -6,7 +6,7 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser';
 import { base64ToBytes, base64urlToBytes, bytesToBase64, bytesToBase64url } from './base64';
-import { readErrorCode } from './httpError';
+import { readErrorCode, readRefusal } from './httpError';
 import { openCeremonyPopup, shouldUsePopup } from './popup';
 import {
   ceremonyOptions, checkPrfRequest, deliverPrfOutput, refusePrfOverPopup, takePrfOutput, wipePrfOutput,
@@ -238,14 +238,15 @@ async function post(apiBase: string, endpoint: string, body: Record<string, unkn
       ? 'account_identity_request_uncertain' : 'account_identity_unavailable');
   }
   if (!response.ok) {
-    const code = await readErrorCode(response);
+    const { code, body: refused } = await readRefusal(response);
     if (endpoint === 'enroll' && !(
       (response.status === 400 && code === 'account_identity_verification_failed') ||
       (response.status === 409 && ['challenge_unavailable', 'credential_exists', 'credential_changed'].includes(code))
     )) {
       throw new ConnectError('account_identity_request_uncertain');
     }
-    throw new ConnectError(code);
+    // An old Wallet's passkey, its key proven: Dexter may name the Wallet's address beside the code.
+    throw code === 'account_identity_wallet_passkey' ? new ConnectError(code, undefined, { wallet: refused.wallet ?? null }) : new ConnectError(code);
   }
   let parsed: unknown;
   try { parsed = await response.json(); }
@@ -370,7 +371,16 @@ async function signIn<T extends AccountIdentityResult>(config: SignInAccountIden
         // Before anything serialises the answer: the output stays on this page.
         output = takePrfOutput(credential);
         onPhase?.('verifying');
-        result = decode(await post(apiBase, 'login', { credential, ...context }, cookie), cookie);
+        let answer: unknown;
+        try { answer = await post(apiBase, 'login', { credential, ...context }, cookie); }
+        catch (cause) {
+          // Which passkey was refused stays with the refusal: a browser that used that Wallet here can still name its address.
+          if (cause instanceof ConnectError && cause.code === 'account_identity_wallet_passkey') {
+            throw new ConnectError(cause.code, undefined, { ...cause.details, credentialId: credential.id });
+          }
+          throw cause;
+        }
+        result = decode(answer, cookie);
         if (!samePasskey(result.credential.credentialId, credential.id) ||
             (credential.response.userHandle && result.credential.userHandle !== credential.response.userHandle)) {
           throw new ConnectError('account_identity_credential_mismatch');

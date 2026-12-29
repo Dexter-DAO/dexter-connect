@@ -6,6 +6,8 @@ import {
   type AccountAccessResult, type AccountIdentityResult, type AccountRefusalRequest,
 } from './accountIdentity';
 import { AccountWordmark } from './accountBrand';
+import { DexterRefusedPasskey, type ReturningWallet } from './DexterRefusedPasskey';
+import { refusedPasskey, type RefusedPasskey } from './refusedPasskey';
 import { ACCOUNT_ENTRY_CSS } from './accountEntryStyles';
 import { ACCOUNT_NAME_MAX, DEFAULT_ACCOUNT_NAME, nameAtCreate } from './accountName';
 import { acceptAccountSession, useAccountSessionStore } from './accountSession';
@@ -28,41 +30,30 @@ export interface DexterAccountEntryProps {
   /** Layout only: size, margins, min-height. The look comes with the component. */
   className?: string;
   styleNonce?: string;
+  /** What is open to someone whose passkey is an old Wallet's (DexterRefusedPasskey). */
+  returningWallet?: ReturningWallet;
 }
 
 const ERROR_RETRY = 'Your Account could not be verified. Try the passkey again.';
 const ERROR_CLOSED = 'The passkey prompt closed. You can try again.';
 const ERROR_SIGN_IN = 'Sign in with the passkey you created to finish setting up your Account.';
 /**
- * Sign in with a passkey that isn't a Dexter Account's, such as an older dexter.cash sign-in.
- * Placeholder wording until it is chosen.
- */
-export const ERROR_NOT_AN_ACCOUNT = 'This passkey isn’t for a Dexter Account. Create your Account, or choose another passkey.';
-
-/**
- * The API's refusals of a sign-in passkey that isn't a Dexter Account's, as connect's ConnectError
- * codes: a Wallet-era passkey (409), and one Dexter doesn't know at all.
- */
-export const NOT_A_DEXTER_ACCOUNT_CODES: readonly string[] = Object.freeze(['account_identity_wallet_passkey', 'credential_unknown']);
-
-/**
  * Sign in or Create a Dexter Account, at equal weight. Create asks for the
  * Account's name first: it is the name the passkey chooser shows, and it is
  * saved on the Account once its opening starts.
  */
-export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, children, className = '', styleNonce }: DexterAccountEntryProps) {
+export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, children, className = '', styleNonce, returningWallet }: DexterAccountEntryProps) {
   const [name, setName] = useState(DEFAULT_ACCOUNT_NAME);
   const [naming, setNaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [signInOnly, setSignInOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<RefusedPasskey | null>(null);
   const inFlight = useRef(false);
   const active = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const backFromNaming = useRef(false);
-  // Set when a sign-in failure points the person at Create: focus goes there once the buttons are enabled again.
-  const [toCreate, setToCreate] = useState(0);
   // Read only, never restores: while the browser's sign-in can't reach Dexter, say so above Sign in and Create.
   const session = useAccountSessionStore(false);
   const unreachable = session.loading && session.unreachable;
@@ -74,8 +65,6 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
     if (!naming && backFromNaming.current) { backFromNaming.current = false; createButton.current?.focus(); return; }
     heading.current?.focus({ preventScroll: true });
   }, [naming]);
-
-  useEffect(() => { if (toCreate > 0 && !busy) createButton.current?.focus(); }, [toCreate, busy]);
 
   async function run(enroll: boolean) {
     if (inFlight.current || (enroll && signInOnly)) return;
@@ -103,12 +92,11 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
         setSignInOnly(true);
         setNaming(false);
         setError(ERROR_SIGN_IN);
-      } else if (!enroll && code !== undefined && NOT_A_DEXTER_ACCOUNT_CODES.includes(code)) {
-        // Create stays available next to the line; there is no way to reuse this passkey for a new Account.
-        setError(ERROR_NOT_AN_ACCOUNT);
+      } else if (!enroll && refusedPasskey(cause)) {
+        // An old Wallet's passkey, or one Dexter doesn't know: a screen of its own, with Create Dexter Account on it.
+        setRefusal(refusedPasskey(cause));
         // A Create whose result was uncertain didn't keep that passkey after all: Create is open again.
         setSignInOnly(false);
-        setToCreate(count => count + 1);
       } else {
         setError(code === 'user_cancelled' ? ERROR_CLOSED : ERROR_RETRY);
       }
@@ -118,6 +106,8 @@ export function DexterAccountEntry({ onSignedIn, accountRequest, onAccess, child
     }
   }
 
+  if (refusal) return <DexterRefusedPasskey refusal={refusal} busy={busy} className={className} styleNonce={styleNonce} {...returningWallet}
+    onUseAnother={() => void run(false)} onCreateAccount={() => { setRefusal(null); setError(null); setNaming(true); }}/>;
   const titleId = `${id}-title`;
   const hintId = `${id}-hint`;
   return <section className={`dx-entry ${className}`.trim()} aria-labelledby={titleId}>
