@@ -227,7 +227,7 @@ export function checkOpenTabRequest(value: unknown, now: number = Date.now()): O
 }
 
 /** A time zone name this browser's Intl knows (`America/New_York`, `UTC`), 1 to 64 characters, carried exactly as given. */
-function isTimeZone(value: unknown): value is string {
+export function isTimeZone(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: value });

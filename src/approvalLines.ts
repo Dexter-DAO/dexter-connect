@@ -15,7 +15,11 @@
 //        signing order). Text a server sends: the page compares it with the lines its own SDK computes from
 //        `passkeyOperation`, and shows the SDK's.
 //
-// Both are optional: a prompt that carries neither gets `null` for both. A prompt that carries a malformed one is
+//   `serverCopy`: the SDK's `approvalServerCopy(passkeyOperation, { rpc, timeZone, deviceClaims })` as the API computed
+//        it: the whole statement, which the page's `loadPasskeyApproval` compares place by place. It takes the place of
+//        `lines` for an SDK that has it: a line that registers this device is blank in it, and `lines` cannot say blank.
+//
+// Each is optional: a prompt that carries none gets `null` for all. A prompt that carries a malformed one is
 // refused, never shown with the lines dropped.
 
 import { ConnectError } from './types';
@@ -26,10 +30,18 @@ export interface SdkApproval {
   readonly passkeyOperation: Readonly<Record<string, unknown>> | null;
   /** The SDK's lines as the API sent them, untouched, in signing order. */
   readonly lines: readonly string[] | null;
+  /**
+   * The server's whole copy of the approval's statement, as the SDK's `approvalServerCopy` made it: the summary, every
+   * line with its rows and members, and the closing row, with a blank (`null`) in each place that rests on this device.
+   * Untouched, for the page's `loadPasskeyApproval` to compare; `null` when the API sends none.
+   */
+  readonly serverCopy: Readonly<Record<string, unknown>> | null;
 }
 
 const MAX_LINES = 64;
 const MAX_LINE = 4000;
+/** A bound only: the widest statement is a few thousand characters. */
+const MAX_COPY = 262_144;
 
 function plain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -42,7 +54,12 @@ function sameBytes(hex: string, bytes: Uint8Array): boolean {
 
 /** Read the SDK's approval and lines beside a prompt. `challenge` is the 32 bytes the passkey will sign. */
 export function sdkApprovalFrom(value: Readonly<Record<string, unknown>>, challenge: Uint8Array): SdkApproval {
-  const operation = value.passkeyOperation, lines = value.lines;
+  const operation = value.passkeyOperation, lines = value.lines, copy = value.serverCopy;
+  // The copy's own shape is the SDK's to judge, place by place; connect asks only that it is one, and of a sane size.
+  if (copy !== undefined && copy !== null && (!plain(copy) || !Array.isArray(copy.lines) || copy.lines.length === 0 ||
+      copy.lines.length > MAX_LINES || JSON.stringify(copy).length > MAX_COPY)) {
+    throw new ConnectError('account_response_malformed', 'The server\'s copy of the approval is malformed');
+  }
   if (lines !== undefined && lines !== null && (!Array.isArray(lines) || lines.length > MAX_LINES ||
       !lines.every(line => typeof line === 'string' && line.length > 0 && line.length <= MAX_LINE))) {
     throw new ConnectError('account_response_malformed', 'The approval\'s lines are malformed');
@@ -59,5 +76,6 @@ export function sdkApprovalFrom(value: Readonly<Record<string, unknown>>, challe
   return Object.freeze({
     passkeyOperation: operation === undefined || operation === null ? null : operation as Readonly<Record<string, unknown>>,
     lines: lines === undefined || lines === null ? null : Object.freeze([...(lines as string[])]),
+    serverCopy: copy === undefined || copy === null ? null : copy as Readonly<Record<string, unknown>>,
   });
 }

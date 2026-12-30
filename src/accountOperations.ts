@@ -16,7 +16,7 @@ import {
   type DexterPrfRequest, type PrfOutputBytes,
 } from './prf';
 import {
-  checkOpenTabRequest, checkQuotedTerms, checkSameTerms, refuseTabOpenPrf, stepPosition, tabOpeningStepFrom, tabStepMembersFrom,
+  checkOpenTabRequest, checkQuotedTerms, checkSameTerms, isTimeZone, refuseTabOpenPrf, stepPosition, tabOpeningStepFrom, tabStepMembersFrom,
   tabTransactionFrom, termsFrom as tabTermsFrom,
   type AccountStepKind, type AccountStepMember, type AccountStepMembers, type AccountStepPosition, type OpenTabRaced, type OpenTabRequest,
   type OpenTabTermsJson,
@@ -276,6 +276,11 @@ export interface AccountStepView {
    * (`accountPasskeyStatement`); its challenge is checked to be the one the passkey signs. `null` when the API sends none.
    */
   readonly passkeyOperation?: Readonly<Record<string, unknown>> | null;
+  /**
+   * The server's whole copy of the approval's statement (the SDK's `approvalServerCopy`), untouched, for the page's
+   * `loadPasskeyApproval` to compare with what it computes itself. `null` when the API sends none.
+   */
+  readonly serverCopy?: Readonly<Record<string, unknown>> | null;
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   /** Set for a connection's approval or stop. */
@@ -327,6 +332,11 @@ export interface AccountOperationConfig {
    */
   readonly confirmStep?: (view: AccountStepView) => Promise<void | string>;
   readonly signal?: AbortSignal;
+  /**
+   * The reader's IANA time zone name, sent with each prepare so that the server's copy of the approval says every time
+   * in it, as the page does. Sent only when given.
+   */
+  readonly timeZone?: string;
   /**
    * Opt in to PRF on this flow's approvals: the passkey evaluates the page's
    * `prf.inputs` in each approval of the flow, and the output reaches
@@ -1036,6 +1046,10 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
 ): Promise<AccountFlowResult> {
   const { flow } = route;
   assertApprovalContext();
+  if (config.timeZone !== undefined && !isTimeZone(config.timeZone)) {
+    throw new ConnectError('invalid_time_zone', 'timeZone must be an IANA time zone name');
+  }
+  const prepareBody = config.timeZone === undefined ? body : { ...(body as Record<string, unknown>), timeZone: config.timeZone };
   const prf = checkPrfRequest(config.prf);
   if (approvalInProgress) throw new ConnectError('account_operation_in_progress');
   approvalInProgress = true;
@@ -1045,7 +1059,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
   try {
     for (let count = 0; count < MAX_STEPS; count += 1) {
       cancelled(config.signal);
-      const ready = await prepare(config, route, body, watch);
+      const ready = await prepare(config, route, prepareBody, watch);
       if (ready.kind === 'done' || ready.kind === 'early') {
         if (ready.kind === 'done') watch?.finished?.(ready.answer);
         return Object.freeze({ signatures: Object.freeze(signatures), outcome: Object.freeze({}) });
@@ -1074,7 +1088,7 @@ async function runFlow(config: AccountOperationConfig, route: FlowRoute, body: u
       check?.(prepared.step, { details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll }, ready.answer);
       const view = {
         step: prepared.step, summary: prepared.summary, statement: prepared.statement,
-        lines: prepared.sdk.lines, passkeyOperation: prepared.sdk.passkeyOperation,
+        lines: prepared.sdk.lines, passkeyOperation: prepared.sdk.passkeyOperation, serverCopy: prepared.sdk.serverCopy,
         stepsRemaining: prepared.stepsRemaining,
         details: prepared.details, connection: prepared.connection, tab: prepared.tab, stopAll: prepared.stopAll, signature: null,
         ...watch?.extend?.(ready.answer, promptsDone, prepared.sdk),
@@ -1763,6 +1777,49 @@ export interface AccountStopAllDetails {
   readonly permissions: readonly AccountStopAllPermission[];
   /** How many connections Dexter's servers stopped when this step was prepared. */
   readonly stopped: number;
+  /** Tabs under a stopped permission whose state the SDK could not read (`prepareStopAll`'s `unread`): the page shows each
+   * as not closed. `null` when the API does not say. */
+  readonly unread: readonly AccountStopAllUnread[] | null;
+  /** What was named and not stopped, and why (`leftOut`). `null` when the API does not say. */
+  readonly leftOut: readonly AccountStopAllLeftOut[] | null;
+}
+
+/** A Tab whose permission is stopped and whose own state could not be read. */
+export interface AccountStopAllUnread {
+  readonly tab: string;
+  readonly permission: string;
+}
+
+/** A permission Stop all named and did not revoke. `owner-changed`: it ended for new orders when the Account's owner key
+ * changed, and the person closes its Tabs themselves (`tab`, when the permission was for one order). */
+export interface AccountStopAllLeftOut {
+  readonly kind: 'connection' | 'repayment' | 'tab';
+  readonly permission: string;
+  readonly reason: 'already-revoked' | 'not-on-chain' | 'owner-changed';
+  readonly tab: string | null;
+}
+
+const LEFT_OUT_REASONS = ['already-revoked', 'not-on-chain', 'owner-changed'] as const;
+/** The two lists as an answer carries them. A list that is there and odd refuses the step: a Tab dropped here would be a
+ * Tab the person is never told is still open. */
+function stillStandingFrom(value: Record<string, unknown>): Pick<AccountStopAllDetails, 'unread' | 'leftOut'> {
+  const listed = (entries: unknown): Record<string, unknown>[] | null => {
+    if (entries === undefined || entries === null) return null;
+    if (!Array.isArray(entries) || entries.length > STOP_ALL_MAX_PERMISSIONS || !entries.every(record)) malformed();
+    return entries as Record<string, unknown>[];
+  };
+  const unread = listed(value.unread)?.map((entry): AccountStopAllUnread => {
+    if (!address(entry.tab) || !address(entry.permission)) malformed();
+    return Object.freeze({ tab: entry.tab, permission: entry.permission });
+  });
+  const leftOut = listed(value.leftOut)?.map((entry): AccountStopAllLeftOut => {
+    if ((entry.kind !== 'connection' && entry.kind !== 'repayment' && entry.kind !== 'tab') || !address(entry.permission) ||
+        !(LEFT_OUT_REASONS as readonly unknown[]).includes(entry.reason) ||
+        (entry.tab !== undefined && entry.tab !== null && !address(entry.tab))) malformed();
+    return Object.freeze({ kind: entry.kind, permission: entry.permission,
+      reason: entry.reason as AccountStopAllLeftOut['reason'], tab: (entry.tab as string | null | undefined) ?? null });
+  });
+  return { unread: unread ? Object.freeze(unread) : null, leftOut: leftOut ? Object.freeze(leftOut) : null };
 }
 
 /** PROVISIONAL until the API names it: the one-list form's field and its kinds. Today's `connections` batches keep working. */
@@ -1797,7 +1854,8 @@ function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
       new Set(permissions.map(entry => `${entry.kind}:${entry.id}`)).size !== permissions.length) malformed();
   const connections = permissions.filter(entry => entry.kind === 'connection')
     .map(entry => Object.freeze({ connectionId: entry.id, client: entry.client }));
-  return Object.freeze({ connections: Object.freeze(connections), permissions: Object.freeze(permissions), stopped: value.stopped as number });
+  return Object.freeze({ connections: Object.freeze(connections), permissions: Object.freeze(permissions), stopped: value.stopped as number,
+    ...stillStandingFrom(value) });
 }
 
 /**
@@ -1823,8 +1881,19 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
   readonly stoppedKinds: readonly string[] | null;
   /** What it did not stop: `openTabs` is a count from Dexter's own records and names no Tab. `null` when not said. */
   readonly notStopped: { readonly openTabs: number } | null;
+  /** Every Tab whose state could not be read, over the whole flow, once each; `null` when no answer said. */
+  readonly unread: readonly AccountStopAllUnread[] | null;
+  /** Every permission named and not revoked, over the whole flow, once each; `null` when no answer said. */
+  readonly leftOut: readonly AccountStopAllLeftOut[] | null;
 }> {
   const seen: { stopped: number | null; report: StopAllReport | null } = { stopped: null, report: null };
+  // The last answer to speak of a Tab or a permission is the newest read of it; one named earlier and not since stays.
+  const unread = new Map<string, AccountStopAllUnread>(), leftOut = new Map<string, AccountStopAllLeftOut>();
+  let saidUnread = false, saidLeftOut = false;
+  const standing = (said: Pick<AccountStopAllDetails, 'unread' | 'leftOut'>) => {
+    if (said.unread) { saidUnread = true; for (const entry of said.unread) unread.set(entry.tab, entry); }
+    if (said.leftOut) { saidLeftOut = true; for (const entry of said.leftOut) leftOut.set(`${entry.kind}:${entry.permission}`, entry); }
+  };
   const revoked: AccountRevokedPermission[] = [];
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/stop-all/prepare', complete: '/connections/revoke/complete' },
@@ -1833,10 +1902,11 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
       // The owner approves revoking the listed permissions and nothing else.
       if (step !== STOP_ALL_STEP || stopAll === null) throw new ConnectError('account_operation_mismatch');
       seen.stopped ??= stopAll.stopped;
+      standing(stopAll);
     },
     {
       // The flow's final answer is either the prepare that says nothing is left or the last complete (`next` null).
-      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; seen.report = stopAllReportFrom(answer); },
+      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; seen.report = stopAllReportFrom(answer); standing(stillStandingFrom(answer)); },
       confirmed: step => {
         for (const entry of step.revoked ?? []) {
           if (!revoked.some(seen => seen.kind === entry.kind && seen.id === entry.id)) revoked.push(entry);
@@ -1845,7 +1915,8 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
       },
     });
   return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked),
-    stoppedKinds: seen.report?.stoppedKinds ?? null, notStopped: seen.report?.notStopped ?? null });
+    stoppedKinds: seen.report?.stoppedKinds ?? null, notStopped: seen.report?.notStopped ?? null,
+    unread: saidUnread ? Object.freeze([...unread.values()]) : null, leftOut: saidLeftOut ? Object.freeze([...leftOut.values()]) : null });
 }
 
 // ---- Needs approval -------------------------------------------------------
@@ -2234,6 +2305,8 @@ export interface TabOpenPrompt {
   readonly lines: readonly string[] | null;
   /** The SDK's prepared approval, untouched (`null` when none): the page's SDK words the prompt from it. */
   readonly passkeyOperation: Readonly<Record<string, unknown>> | null;
+  /** The server's whole copy of the statement, untouched (`null` when none): see `AccountStepView.serverCopy`. */
+  readonly serverCopy: Readonly<Record<string, unknown>> | null;
 }
 
 export type { TabOpenEarly, TabOpenRefused, TabSdkRefused } from './tabOpenWire';
@@ -2387,7 +2460,7 @@ export async function openTab(config: AccountOperationConfig & ({
           const { kind, members, memberCount, lineCount } = shown;
           const position = stepPosition(promptsDone, wire.stepsRemaining);
           config.onPrompt?.(Object.freeze({ operationId: wire.operationId, kind, position, members, memberCount, lineCount,
-            lines: sdk.lines, passkeyOperation: sdk.passkeyOperation }));
+            lines: sdk.lines, passkeyOperation: sdk.passkeyOperation, serverCopy: sdk.serverCopy }));
           return { kind, position, members, memberCount, lineCount, operationId: wire.operationId };
         },
         confirmed: step => {

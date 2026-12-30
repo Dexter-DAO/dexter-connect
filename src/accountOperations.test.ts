@@ -830,6 +830,47 @@ describe('agent connections', () => {
       });
     });
 
+    describe('what a stop left standing', () => {
+      const at = (seed: number) => Keypair.fromSeed(new Uint8Array(32).fill(seed)).publicKey.toBase58();
+      const unread = { tab: at(1), permission: at(2), cause: 'TAB_READ_FAILED' };
+      const ended = { kind: 'tab' as const, permission: at(3), reason: 'owner-changed' as const, tab: at(4) };
+
+      it('gathers every Tab it could not read and every permission it left out, once each, over all its approvals', async () => {
+        replies.push(
+          json(prepared('revoke-permissions', { stepsRemaining: 2, details: { connections: [{ connectionId: 'conn_1' }], stopped: 1, unread: [unread], leftOut: [] } })),
+          json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: 'revoke-permissions', revoked: ['conn_1'] }),
+          json({ status: 'complete', next: null, stopped: 1, unread: [unread], leftOut: [ended, { kind: 'connection', permission: at(5), reason: 'already-revoked' }] }),
+        );
+        const result = await stopAllConnections({ identity });
+        expect(result.unread).toEqual([{ tab: unread.tab, permission: unread.permission }]);
+        expect(result.leftOut).toEqual([ended, { kind: 'connection', permission: at(5), reason: 'already-revoked', tab: null }]);
+      });
+
+      it('says null, never an empty list, when the API does not say', async () => {
+        replies.push(json({ status: 'complete', next: null, stopped: 0 }));
+        expect(await stopAllConnections({ identity })).toMatchObject({ unread: null, leftOut: null });
+      });
+
+      it.each<[string, Record<string, unknown>]>([
+        ['an unread Tab with no address', { unread: [{ tab: 'x', permission: at(2) }] }],
+        ['a list that is not one', { unread: 'none' }],
+        ['a reason it does not know', { leftOut: [{ ...ended, reason: 'busy' }] }],
+        ['a kind it does not know', { leftOut: [{ ...ended, kind: 'loan' }] }],
+      ])('refuses %s before the passkey, rather than drop it', async (_label, odd) => {
+        replies.push(json(prepared('revoke-permissions', { stepsRemaining: 1, details: { connections: [{ connectionId: 'conn_1' }], stopped: 1, ...odd } })));
+        await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+        expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+      });
+    });
+
+    it('sends the reader\'s time zone with each prepare when the page gives one, and refuses a made-up one', async () => {
+      replies.push(json({ status: 'complete', next: null, stopped: 0 }));
+      await stopAllConnections({ identity, timeZone: 'America/New_York' });
+      expect(calls[0]).toMatchObject({ body: { timeZone: 'America/New_York' } });
+      await expect(stopAllConnections({ identity, timeZone: 'Mars/Olympus' })).rejects.toMatchObject({ code: 'invalid_time_zone' });
+      expect(calls).toHaveLength(1);
+    });
+
     it('refuses to prompt for any step but revoke-permissions', async () => {
       replies.push(json(prepared('grant-permission', { details: { connectionId: 'conn_1' } })));
       await expect(stopAllConnections({ identity })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
