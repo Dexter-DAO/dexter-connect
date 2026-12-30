@@ -2767,8 +2767,23 @@ export interface AccountActivityItem {
   readonly status: 'settled' | 'pending' | 'failed';
 }
 
+/** A transaction of the Account that recorded an event the API has no reading for yet: said, never dropped, since money
+ * may have moved in it. It has no amount and no direction; the rows that could be read of the same transaction stand in
+ * `items` as always. */
+export interface AccountActivityNotRead {
+  /** Stable across pages; use it as a list key. */
+  readonly id: string;
+  readonly at: string;
+  /** The transaction to look it up by. */
+  readonly signature: string;
+  readonly connectionId: string | null;
+}
+
 export interface AccountActivityPage {
   readonly items: readonly AccountActivityItem[];
+  /** What happened within this page's stretch of time that could not be read, newest first; empty as a rule, and from an
+   * API that does not send the list. */
+  readonly notRead: readonly AccountActivityNotRead[];
   /** Pass back as `cursor` for the next page; `null` when there are no more. */
   readonly next: string | null;
 }
@@ -2797,6 +2812,12 @@ function activityItemFrom(value: unknown): AccountActivityItem {
   });
 }
 
+function activityNotReadFrom(value: unknown): AccountActivityNotRead {
+  const at = record(value) ? time(value.at) : null;
+  if (!record(value) || !text(value.id, 256) || at === null || !text(value.signature)) malformed();
+  return Object.freeze({ id: value.id, at, signature: value.signature, connectionId: connectionKey(value.connectionId) ? value.connectionId : null });
+}
+
 /**
  * Read one page of the Account's activity, newest first. A page can be
  * shorter than `limit`, even empty, while `next` is still set: the API walked
@@ -2821,7 +2842,8 @@ export async function listActivity(config: Pick<AccountOperationConfig, 'identit
   if (limit !== undefined) query.set('limit', String(limit));
   const search = query.toString();
   const value = await call(config.identity, 'GET', `/activity${search ? `?${search}` : ''}`, undefined, false, config.signal);
-  if (!record(value) || !Array.isArray(value.items) ||
+  if (!record(value) || !Array.isArray(value.items) || (value.notRead !== undefined && !Array.isArray(value.notRead)) ||
       (value.next !== null && value.next !== undefined && !text(value.next, 4096))) malformed();
-  return Object.freeze({ items: Object.freeze(value.items.map(activityItemFrom)), next: (value.next as string | null | undefined) ?? null });
+  return Object.freeze({ items: Object.freeze(value.items.map(activityItemFrom)),
+    notRead: Object.freeze((value.notRead as unknown[] | undefined ?? []).map(activityNotReadFrom)), next: (value.next as string | null | undefined) ?? null });
 }

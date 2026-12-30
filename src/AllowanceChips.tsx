@@ -4,7 +4,7 @@ import { cx } from './DexterButton';
 import { ensureConsentStyles } from './consentStyles';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// AllowanceChips — the consent-at-birth allowance primitive (Branch rulings
+// AllowanceChips — the consent-at-birth allowance primitive (ruled
 // 2026-07-02/03). One radiogroup: $5 / $20 / $50 / Custom, with NONE selected
 // initially (zero is not consent; the user authors the number; nothing invents a
 // default). A preset emits its plain number string ('5' / '20' / '50'); Custom

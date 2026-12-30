@@ -302,6 +302,7 @@ For an API and a page on the Account SDK that has `loadPasskeyApproval`. The pag
 - **`openTab` and `quoteTab`** answer `connect-device-first` when a first Tab comes from a device the Account has not connected.
 - **`permission`** on each connection and each Tab: the on-chain permission a stop revokes. Hand it to the SDK's loader as `asked`, so that the bytes the passkey signs are held to what the person tapped. `null` when the API doesn't say.
 - **`stopAllConnections`** answers `unread` (Tabs whose state could not be read: show each as not closed) and `leftOut` (permissions named and not revoked, and why; for `owner-changed`, offer the person's own close of its Tabs). Each is `null` when the API doesn't say, which is not the same as none.
+- **`listActivity`** answers `notRead` beside `items`: transactions of the Account that recorded something the API can't read yet, each with its time and its signature. Say each one; money may have moved in it. Empty as a rule, and from an API that doesn't send the list.
 
 ## What changes in 0.48.1
 
@@ -620,7 +621,7 @@ The sign-in identifies the person to the website. Work and payments run their ow
 ### The Account's name: `useDexterAccountName`
 
 ```tsx
-const name = useDexterAccountName(); // "Branch", or null when none is known
+const name = useDexterAccountName(); // "Ada", or null when none is known
 ```
 
 The owner's own name from the Account, else the name of its passkey as the

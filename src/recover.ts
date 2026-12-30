@@ -1,7 +1,7 @@
 // Wallet-only sign-in — the P0c "recover" verb.
 //
 // Re-points this browser at an existing Dexter Wallet via a discoverable
-// passkey assertion. Mints NO account session (Branch ruling 2026-07-05: the
+// passkey assertion. Mints NO account session (ruled 2026-07-05: the
 // wallet IS the sign-in) — contrast passkeyLogin, which returns Supabase
 // tokens. Ceremony: recover-challenge → assertion → recover-verify → vault
 // status → setActiveHandle. Persistence happens ONLY after the vault is

@@ -176,6 +176,7 @@ export type {
   AccountRevokedPermission,
   AccountActivityKind,
   AccountActivityItem,
+  AccountActivityNotRead,
   AccountActivityPage,
 } from './accountOperations';
 export {
@@ -243,7 +244,7 @@ export type {
   HostedSignResult,
   HostedSignVaultIdentity,
 } from './types';
-// Consent-at-birth policy helpers (Branch rulings 2026-07-02/03). The SINGLE
+// Consent-at-birth policy helpers (ruled 2026-07-02/03). The SINGLE
 // source for the fixed-30d TTL and the USD→atomic parse — consumers stop
 // re-declaring SESSION_TTL_30D / usdToAtomic (Rule #7). The user authors the
 // number (zero is not consent; no caller invents a default); createWallet

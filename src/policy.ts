@@ -1,4 +1,4 @@
-/** Consent-at-birth allowance (Branch rulings 2026-07-02/03).
+/** Consent-at-birth allowance (ruled 2026-07-02/03).
  *  The user authors the number; zero is not consent; TTL is fixed 30d and
  *  never user-editable; no caller may invent a default. */
 

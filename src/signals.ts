@@ -49,7 +49,7 @@ export interface PasskeySignalSupport {
 /**
  * What the CURRENT browser supports, by direct feature-detection. Instant, no
  * network, no UA sniffing — tells you exactly what will light up on THIS device
- * (e.g. call once on Branch's iPhone to learn its Safari's status).
+ * (e.g. call once on an iPhone to learn its Safari's status).
  */
 export function passkeySignalSupport(): PasskeySignalSupport {
   const p = pkc();

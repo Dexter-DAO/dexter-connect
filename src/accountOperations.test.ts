@@ -1359,7 +1359,17 @@ describe('activity', () => {
     replies.push(json(shapes.activity.pending_agent_send), json(shapes.activity.failed_agent_send), json(shapes.activity.empty));
     expect((await listActivity({ identity })).items[0].status).toBe('pending');
     expect((await listActivity({ identity })).items[0].status).toBe('failed');
-    expect(await listActivity({ identity })).toEqual({ items: [], next: null });
+    expect(await listActivity({ identity })).toEqual({ items: [], notRead: [], next: null });
+  });
+
+  it('hands on what the API could not read, beside the rows; an entry without its time or its transaction is malformed', async () => {
+    const unread = { id: 'tx:abc:not-read', at: '2026-12-30T15:00:00.000Z', signature: 'abc', connectionId: null };
+    replies.push(json({ items: [], notRead: [unread], next: null }));
+    expect((await listActivity({ identity })).notRead).toEqual([unread]);
+    for (const bad of [[{ ...unread, at: null }], [{ ...unread, signature: null }], {}]) {
+      replies.push(json({ items: [], notRead: bad, next: null }));
+      await expect(listActivity({ identity })).rejects.toMatchObject({ code: 'account_response_malformed' });
+    }
   });
 
   it('pages with the opaque cursor, by connection and limit', async () => {
