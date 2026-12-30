@@ -663,12 +663,6 @@ describe('agent connections', () => {
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
 
-  it('gives a connection and a Tab the permission a stop would revoke, or null when the API does not say or says it wrong', async () => {
-    const permission = Keypair.fromSeed(new Uint8Array(32).fill(9)).publicKey.toBase58();
-    replies.push(json({ connections: [{ ...connection, permission }, { ...connection, connectionId: 'conn_2' }, { ...connection, connectionId: 'conn_3', permission: 'x' }] }));
-    expect((await listConnections({ identity })).map(entry => entry.permission)).toEqual([permission, null, null]);
-  });
-
   it('lists and reads connections', async () => {
     const connection = { connectionId: 'conn_1', client: review.client, limits: { ...limits, budget: total('500000000', '497000000') },
       state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
@@ -680,6 +674,10 @@ describe('agent connections', () => {
     expect(listed[2].stoppedReason).toBeNull();
     const read = await getConnection({ identity, connectionId: 'conn_1' });
     expect(read.limits.budget).toMatchObject({ kind: 'total', remaining: { amount: '497000000' } });
+    // What a stop revokes, or null when the API does not say or says it wrong.
+    const permission = Keypair.fromSeed(new Uint8Array(32).fill(9)).publicKey.toBase58();
+    replies.push(json({ connections: [{ ...connection, permission }, { ...connection, connectionId: 'conn_2' }, { ...connection, connectionId: 'conn_3', permission: 'x' }] }));
+    expect((await listConnections({ identity })).map(entry => entry.permission)).toEqual([permission, null, null]);
   });
 
   it('reads a refilling budget, and refuses one with no period', async () => {
