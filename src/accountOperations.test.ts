@@ -663,6 +663,12 @@ describe('agent connections', () => {
     expect(webauthn.startAuthentication).not.toHaveBeenCalled();
   });
 
+  it('gives a connection and a Tab the permission a stop would revoke, or null when the API does not say or says it wrong', async () => {
+    const permission = Keypair.fromSeed(new Uint8Array(32).fill(9)).publicKey.toBase58();
+    replies.push(json({ connections: [{ ...connection, permission }, { ...connection, connectionId: 'conn_2' }, { ...connection, connectionId: 'conn_3', permission: 'x' }] }));
+    expect((await listConnections({ identity })).map(entry => entry.permission)).toEqual([permission, null, null]);
+  });
+
   it('lists and reads connections', async () => {
     const connection = { connectionId: 'conn_1', client: review.client, limits: { ...limits, budget: total('500000000', '497000000') },
       state: 'active', createdAt: '2026-11-30T21:00:00Z', stoppedAt: null, revokedAt: null };
@@ -1019,7 +1025,7 @@ describe('tabs', () => {
     const BILLING_ENDS = '2026-12-22T21:04:00.000Z', CLOSED = '2026-12-22T22:00:00.000Z';
     // The open Tab as today's reader gives it.
     const today = {
-      tabId: TAB, seller: { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: null },
+      tabId: TAB, permission: null, seller: { host: 'api.example-seller.com', name: 'Example Seller', address: WALLET, slug: null },
       cap: usdc('5000000'), used: usdc('1250000'), opensAt: '2026-11-30T21:04:00.000Z', endsAt: null, state: 'open',
       cause: null, close: null, connectionId: null, canClose: true, endable: null, endableAt: null, settled: false, tail: null,
     };

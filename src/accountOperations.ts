@@ -1552,6 +1552,9 @@ export interface AccountConnectionReview {
 /** An agent connection on the owner's Account. */
 export interface AccountConnection {
   readonly connectionId: string;
+  /** The on-chain permission it pays under: what stopping it revokes, so the page can hold the approval to it. `null`
+   * when the API does not say. */
+  readonly permission: string | null;
   readonly client: AccountConnectionClient;
   readonly limits: AccountConnectionLimits;
   /**
@@ -1577,7 +1580,7 @@ function connectionFrom(value: unknown): AccountConnection {
   const state = connectionState(value.state);
   if (state === null) malformed();
   return Object.freeze({
-    connectionId: value.connectionId, client: clientFrom(value.client), limits: limitsFrom(value.limits),
+    connectionId: value.connectionId, permission: address(value.permission) ? value.permission : null, client: clientFrom(value.client), limits: limitsFrom(value.limits),
     state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt),
     stoppedReason: value.stoppedReason === 'owner' || value.stoppedReason === 'refresh_replayed' ? value.stoppedReason : null,
     revokedAt: time(value.revokedAt),
@@ -2033,6 +2036,8 @@ export interface AccountTabSeller {
 /** One of the owner's Tabs. */
 export interface AccountTab {
   readonly tabId: string;
+  /** The on-chain permission it opened under: what stopping it revokes. `null` when the API does not say. */
+  readonly permission: string | null;
   readonly seller: AccountTabSeller;
   readonly cap: AccountAmount;
   readonly used: AccountAmount;
@@ -2183,7 +2188,7 @@ function tabFrom(value: unknown): AccountTab {
   if (cap.mint !== used.mint) malformed();
   const canClose = record(value.actions) && value.actions.canClose === true;
   return Object.freeze({
-    tabId: value.tabId, seller: sellerFrom(value.seller), cap, used,
+    tabId: value.tabId, permission: address(value.permission) ? value.permission : null, seller: sellerFrom(value.seller), cap, used,
     opensAt: time(value.opensAt), endsAt: time(value.endsAt), state: value.state as AccountTab['state'], cause, close,
     connectionId: connectionKey(value.connectionId) ? value.connectionId : null,
     // With a cause on the Tab, the package's answer alone: a close may be asked for a Tab that is not open.
