@@ -253,6 +253,12 @@ export interface AccountConnectionDetails {
   readonly connectionId: string;
   readonly limits: AccountConnectionLimits | null;
   readonly payee: { readonly name: string | null; readonly address: string } | null;
+  /** The stores it may pay at, as the owner chose them. Empty for a connection of the older kind, which names a `payee`. */
+  readonly stores: readonly AccountTabSeller[];
+  /** The addresses a stop acts on, and the Tabs it closes beside the agent (none as a rule). `null` when the API does not say. */
+  readonly permission: string | null;
+  readonly agent: string | null;
+  readonly closes: readonly string[];
   readonly client: AccountConnectionClient | null;
   readonly state: 'pending' | 'active' | 'stopped' | 'revoked' | null;
 }
@@ -740,9 +746,26 @@ function payeeFrom(value: unknown): AccountConnectionDetails['payee'] {
   return Object.freeze({ name: (value.name as string | null | undefined) ?? null, address: value.address });
 }
 
+/** A connection's stores: an API of the older kind names none. More than a permission can hold, or one twice, is odd. */
+const CONNECTION_MAX_STORES = 64;
+function storesFrom(value: unknown): readonly AccountTabSeller[] {
+  if (value === undefined || value === null) return Object.freeze([]);
+  if (!Array.isArray(value) || value.length > CONNECTION_MAX_STORES) malformed();
+  const stores = value.map(sellerFrom);
+  if (new Set(stores.map(store => store.address)).size !== stores.length) malformed();
+  return Object.freeze(stores);
+}
+
 const CONNECTION_STATES = ['pending', 'active', 'stopped', 'revoked'] as const;
 const connectionState = (value: unknown) =>
   (CONNECTION_STATES as readonly unknown[]).includes(value) ? value as AccountConnectionDetails['state'] : null;
+
+/** The Tabs a stop closes beside its agent. One that can't be read would be closed unseen: the step is refused. */
+function closesFrom(value: unknown): readonly string[] {
+  if (value === undefined || value === null) return Object.freeze([]);
+  if (!Array.isArray(value) || value.length > STOP_ALL_MAX_PERMISSIONS || !value.every(address)) malformed();
+  return Object.freeze([...value] as string[]);
+}
 
 function connectionDetailsFrom(value: unknown): AccountConnectionDetails {
   if (!record(value) || !connectionKey(value.connectionId)) malformed();
@@ -750,6 +773,10 @@ function connectionDetailsFrom(value: unknown): AccountConnectionDetails {
     connectionId: value.connectionId,
     limits: value.limits === undefined || value.limits === null ? null : limitsFrom(value.limits),
     payee: payeeFrom(value.payee),
+    stores: storesFrom(value.stores),
+    permission: address(value.permission) ? value.permission : null,
+    agent: address(value.agent) ? value.agent : null,
+    closes: closesFrom(value.closes),
     client: value.client === undefined || value.client === null ? null : clientFrom(value.client),
     state: connectionState(value.state),
   });
@@ -1573,6 +1600,9 @@ export interface AccountConnectionReview {
   /** The starting figures. The owner may change them; see grantConnection. */
   readonly limits: AccountConnectionLimits;
   readonly payee: AccountConnectionDetails['payee'];
+  /** The stores proposed for it. The owner approves all of them or some (`grantConnection`'s `stores`). Empty from an API
+   * of the older kind, which names a `payee`. */
+  readonly stores: readonly AccountTabSeller[];
   readonly expiresAt: string | null;
 }
 
@@ -1582,6 +1612,11 @@ export interface AccountConnection {
   /** The on-chain permission it pays under: what stopping it revokes, so the page can hold the approval to it. `null`
    * when the API does not say. */
   readonly permission: string | null;
+  /** The agent's own record on chain: what stopping it ends. `null` for a connection of the older kind, whose stop revokes
+   * its `permission`, and when the API does not say. */
+  readonly agent: string | null;
+  /** The stores it may pay at. Empty for a connection of the older kind. */
+  readonly stores: readonly AccountTabSeller[];
   readonly client: AccountConnectionClient;
   readonly limits: AccountConnectionLimits;
   /**
@@ -1607,7 +1642,8 @@ function connectionFrom(value: unknown): AccountConnection {
   const state = connectionState(value.state);
   if (state === null) malformed();
   return Object.freeze({
-    connectionId: value.connectionId, permission: address(value.permission) ? value.permission : null, client: clientFrom(value.client), limits: limitsFrom(value.limits),
+    connectionId: value.connectionId, permission: address(value.permission) ? value.permission : null,
+    agent: address(value.agent) ? value.agent : null, stores: storesFrom(value.stores), client: clientFrom(value.client), limits: limitsFrom(value.limits),
     state, createdAt: time(value.createdAt), stoppedAt: time(value.stoppedAt),
     stoppedReason: value.stoppedReason === 'owner' || value.stoppedReason === 'refresh_replayed' ? value.stoppedReason : null,
     revokedAt: time(value.revokedAt),
@@ -1626,7 +1662,8 @@ export async function getConnectionRequest(config: Pick<AccountOperationConfig, 
   if ((value.door ?? 'browser') !== client.door) malformed();
   return Object.freeze({
     requestId: value.requestId, door: client.door, client,
-    scope: value.scope, limits: limitsFrom(value.limits), payee: payeeFrom(value.payee), expiresAt: time(value.expiresAt),
+    scope: value.scope, limits: limitsFrom(value.limits), payee: payeeFrom(value.payee),
+    stores: storesFrom(value.stores), expiresAt: time(value.expiresAt),
   });
 }
 
@@ -1711,10 +1748,17 @@ const sameEnd = (a: string | null, b: string | null) =>
  * person to, which must be on the host the reviewed request named. A request
  * started from a typed code has no host: its address is the site's closing
  * screen, and `redirectUrl` is `null` when the API sends none.
+ *
+ * `stores`: the addresses the owner chose among the request's, at least one;
+ * left out, all of them. The approval the API prepares must name exactly those,
+ * or it is refused before any passkey prompt. A person whose Account is not
+ * open yet is answered `account_not_open` with nothing prepared: open it
+ * (`openAccount`) and call this again; the request waits for it.
  */
 export async function grantConnection(config: AccountOperationConfig & {
-  readonly request: Pick<AccountConnectionReview, 'requestId' | 'client' | 'limits'>;
+  readonly request: Pick<AccountConnectionReview, 'requestId' | 'client' | 'limits'> & Partial<Pick<AccountConnectionReview, 'stores'>>;
   readonly terms?: AccountConnectionTerms;
+  readonly stores?: readonly string[];
 }): Promise<AccountFlowResult & { readonly connectionId: string; readonly redirectUrl: string | null }> {
   const { request } = config;
   const fromCode = record(request) && record(request.client) && request.client.door === 'code';
@@ -1726,12 +1770,18 @@ export async function grantConnection(config: AccountOperationConfig & {
   const terms = termsFrom(config.terms ?? {
     perPayment: request.limits.perPayment.amount, budget: budgetCeiling(request.limits.budget).amount, endsAt: request.limits.endsAt,
   });
+  // The stores chosen, all of them among those the owner reviewed; none on a request of the older kind.
+  const proposed = (request.stores ?? []).map(store => store.address);
+  const stores = config.stores === undefined ? proposed : [...config.stores];
+  if (stores.some(store => !proposed.includes(store)) || new Set(stores).size !== stores.length || (proposed.length > 0 && stores.length === 0)) {
+    throw new ConnectError('invalid_stores');
+  }
   let promised: string | null = null;
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/grant/prepare', complete: '/connections/grant/complete' },
     { requestId: request.requestId, limits: {
       perPayment: { amount: terms.perPayment }, budget: { amount: terms.budget }, endsAt: terms.endsAt,
-    } },
+    }, ...(stores.length > 0 ? { stores } : {}) },
     (step, { connection }) => {
       // The owner approves a permission for this request's connection, never a stop or another connection.
       if (step !== 'grant-permission' || connection === null || (promised !== null && connection.connectionId !== promised)) {
@@ -1745,6 +1795,9 @@ export async function grantConnection(config: AccountOperationConfig & {
           !sameEnd(limits.endsAt, terms.endsAt)) {
         throw new ConnectError('account_operation_mismatch');
       }
+      // And exactly the stores.
+      const named = connection.stores.map(store => store.address);
+      if (named.length !== stores.length || stores.some(store => !named.includes(store))) throw new ConnectError('account_operation_mismatch');
       promised = connection.connectionId;
     });
   const connectionId = result.outcome.connectionId;
@@ -1766,7 +1819,10 @@ export async function grantConnection(config: AccountOperationConfig & {
 
 /**
  * Stop an agent connection. Dexter's servers stop signing for it when the stop
- * is prepared; the owner's passkey then revokes the permission on chain.
+ * is prepared; the owner's passkey then ends it on chain: the agent itself
+ * (`agent`), or on a connection of the older kind its permission. Each step's
+ * `connection` carries what it acts on, with any Tab it closes (`closes`), for
+ * the SDK's loader (`asked`). More than one step where they do not fit one approval.
  */
 export async function revokeConnection(config: AccountOperationConfig & {
   readonly connectionId: string;

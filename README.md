@@ -302,6 +302,8 @@ For an API and a page on the Account SDK that has `loadPasskeyApproval`. The pag
 - **`openTab` and `quoteTab`** answer `connect-device-first` when a first Tab comes from a device the Account has not connected.
 - **`permission`** on each connection and each Tab: the on-chain permission a stop revokes. Hand it to the SDK's loader as `asked`, so that the bytes the passkey signs are held to what the person tapped. `null` when the API doesn't say.
 - **`stopAllConnections`** answers `unread` (Tabs whose state could not be read: show each as not closed) and `leftOut` (permissions named and not revoked, and why; for `owner-changed`, offer the person's own close of its Tabs). Each is `null` when the API doesn't say, which is not the same as none.
+- **An agent's permission names stores.** A request's review and each connection carry `stores`, each as a Tab's `seller`. `grantConnection({ stores })` sends the owner's choice among them (all, when left out), and refuses a prompt that names others. A person whose Account is not open is answered `account_not_open`: call `openAccount`, then `grantConnection` again.
+- **`agent`** on each connection: the agent's own record, which `revokeConnection` ends; each of its steps carries `agent`, `permission` and `closes` (the Tabs it closes with the agent, none as a rule) for the SDK's loader. `null` on a connection of the older kind, whose stop revokes its `permission`.
 - **`listActivity`** answers `notRead` beside `items`: transactions of the Account that recorded something the API can't read yet, each with its time and its signature. Say each one; money may have moved in it. Empty as a rule, and from an API that doesn't send the list.
 
 ## What changes in 0.48.1

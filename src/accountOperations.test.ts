@@ -661,6 +661,72 @@ describe('agent connections', () => {
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
   });
 
+  // The SDK's own agent permission (Dec 30, 2026): a budget, and the stores the owner approved.
+  describe('the stores an agent may pay at', () => {
+    const at = (n: number) => Keypair.fromSeed(new Uint8Array(32).fill(n)).publicKey.toBase58();
+    const books = { address: at(31), host: 'books.dexter.cash', name: 'Dexter Bookstore', slug: 'dexter-bookstore' };
+    const unnamed = { address: at(32), host: null, name: null, slug: null };
+    const forStores = { ...review, payee: null, stores: [books, unnamed] };
+    const step = (stores: unknown[]) => json(prepared('grant-permission', { details: { connectionId: 'conn_1', limits, client: review.client, state: 'pending', stores } }));
+    const landed = () => json({ operationId: 'op_grant-permission', status: 'confirmed', signature: 'sigG', next: null, connectionId: 'conn_1', redirectUrl: 'https://chatgpt.com/cb?code=abc' });
+
+    it('are read on the request, the prompt and the connection, each as a Tab\'s seller; none on the older kind', async () => {
+      replies.push(json(forStores), json(review));
+      expect((await getConnectionRequest({ identity, requestId: 'req_1' })).stores).toEqual([books, unnamed]);
+      expect((await getConnectionRequest({ identity, requestId: 'req_1' })).stores).toEqual([]);
+      const connection = { connectionId: 'conn_1', client: review.client, limits, state: 'active', createdAt: null, stoppedAt: null, revokedAt: null };
+      replies.push(json({ connections: [{ ...connection, permission: at(33), agent: at(34), stores: [books] }, { ...connection, connectionId: 'conn_2', permission: at(35), agent: null, stores: [] }] }));
+      expect((await listConnections({ identity })).map(({ permission, agent, stores }) => ({ permission, agent, stores }))).toEqual([
+        { permission: at(33), agent: at(34), stores: [books] }, { permission: at(35), agent: null, stores: [] }]);
+      for (const stores of [[books, books], [{ ...books, address: 'x' }], 'all']) {
+        replies.push(json({ ...forStores, stores }));
+        await expect(getConnectionRequest({ identity, requestId: 'req_1' })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      }
+    });
+
+    it('the owner\'s choice is sent, all of them when none is said, and the prompt must name exactly it', async () => {
+      replies.push(step([books]), landed(), step([unnamed, books]), landed());
+      await grantConnection({ identity, request: forStores, stores: [books.address] });
+      expect((calls[0].body as { stores: string[] }).stores).toEqual([books.address]);
+      await grantConnection({ identity, request: forStores });
+      expect((calls[2].body as { stores: string[] }).stores).toEqual([books.address, unnamed.address]);
+      const asked = webauthn.startAuthentication.mock.calls.length;
+      for (const stores of [[books, unnamed], [unnamed], []]) {
+        replies.push(step(stores));
+        await expect(grantConnection({ identity, request: forStores, stores: [books.address] })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      }
+      expect(webauthn.startAuthentication).toHaveBeenCalledTimes(asked);
+    });
+
+    it('a choice that is empty, repeated or was never proposed is refused before the API is asked', async () => {
+      for (const stores of [[], [books.address, books.address], [at(40)]]) {
+        await expect(grantConnection({ identity, request: forStores, stores })).rejects.toMatchObject({ code: 'invalid_stores' });
+      }
+      await expect(grantConnection({ identity, request: review, stores: [books.address] })).rejects.toMatchObject({ code: 'invalid_stores' });
+      expect(calls).toHaveLength(0);
+    });
+
+    it('an Account not open yet is said by name, with no prompt', async () => {
+      replies.push(json({ error: 'account_not_open' }, 409));
+      await expect(grantConnection({ identity, request: forStores })).rejects.toMatchObject({ code: 'account_not_open' });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('a stop carries what it acts on: the agent, and any Tab it closes; more than one approval where they do not fit', async () => {
+      const stop = (closes: unknown, more = 0) => json({ ...prepared('revoke-permission', { details: { connectionId: 'conn_1', state: 'stopped', permission: at(33), agent: at(34), closes } }), stepsRemaining: 1 + more });
+      const ended = (next: string | null) => json({ operationId: 'op_revoke-permission', status: 'confirmed', signature: 'sigR', next, connectionId: 'conn_1', state: 'revoked' });
+      replies.push(stop([at(41)], 1), ended('revoke-permission'), stop([at(42)]), ended(null));
+      const seen: unknown[] = [];
+      const result = await revokeConnection({ identity, connectionId: 'conn_1', onStep: view => { if (view.phase === 'passkey') seen.push([view.connection?.agent, view.connection?.closes]); } });
+      expect(seen).toEqual([[at(34), [at(41)]], [at(34), [at(42)]]]);
+      expect(result.state).toBe('revoked');
+      const asked = webauthn.startAuthentication.mock.calls.length;
+      replies.push(stop(['not an address']));
+      await expect(revokeConnection({ identity, connectionId: 'conn_1' })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      expect(webauthn.startAuthentication).toHaveBeenCalledTimes(asked);
+    });
+  });
+
   it('refuses limits that make no sense before asking the API', async () => {
     for (const terms of [
       { perPayment: '0', budget: '1', endsAt: null },
