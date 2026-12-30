@@ -123,6 +123,40 @@ describe('reading the Account', () => {
 });
 
 describe('opening an Account', () => {
+  describe('with this device in the same approval', () => {
+    const DEVICE = Keypair.fromSeed(new Uint8Array(32).fill(21)).publicKey.toBase58();
+    const ready = { account: { principal: PRINCIPAL, wallet: WALLET, status: 'ready', nextStep: null } };
+    const opens = () => replies.push(json({ account: null }), json({ account: PRINCIPAL }), json(prepared('create-account', { stepsRemaining: 1 })),
+      json({ operationId: 'op_create-account', status: 'confirmed', signature: 'sig1', next: null }), json(ready));
+    const deviceKey = vi.fn(async () => ({ address: DEVICE, sign: async () => new Uint8Array(64) }));
+
+    it('asks for the Account\'s address first, keeps the key by it, and names the key with the prepare', async () => {
+      opens();
+      const views: AccountStepView[] = [];
+      await openAccount({ identity, deviceKey, timeZone: 'America/New_York', onStep: view => views.push(view) });
+      expect(calls.map(entry => entry.url.split('/v1')[1])).toEqual(['/me', '/setup/account', '/setup/prepare', '/setup/complete', '/me']);
+      expect(deviceKey).toHaveBeenCalledWith(PRINCIPAL, { create: true });
+      expect(calls[2].body).toEqual({ device: { credential: DEVICE }, timeZone: 'America/New_York' });
+      expect(views.find(view => view.phase === 'passkey')?.deviceClaims).toEqual([DEVICE]);
+    });
+
+    it.each(['opener_key_unsupported', 'opener_key_unavailable'])('a browser that can\'t keep a key (%s) opens the Account without the device', async code => {
+      opens();
+      const views: AccountStepView[] = [];
+      await openAccount({ identity, deviceKey: async () => { throw Object.assign(new Error(code), { code }); }, onStep: view => views.push(view) });
+      expect(calls[2].body).toEqual({});
+      expect(views.every(view => view.deviceClaims === undefined)).toBe(true);
+    });
+
+    it('refuses before any prompt an address that is not the Account on record, or no address', async () => {
+      replies.push(json({ account: { principal: PRINCIPAL, wallet: WALLET, status: 'setting-up', nextStep: 'bind-wallet' } }), json({ account: DEVICE }));
+      await expect(openAccount({ identity, deviceKey })).rejects.toMatchObject({ code: 'account_operation_mismatch' });
+      replies.push(json({ account: null }), json({}));
+      await expect(openAccount({ identity, deviceKey })).rejects.toMatchObject({ code: 'account_response_malformed' });
+      expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+    });
+  });
+
   it('follows next until the API says the flow is finished', async () => {
     replies.push(
       json({ account: null }),

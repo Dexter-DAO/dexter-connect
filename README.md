@@ -298,6 +298,8 @@ For an API and a page on the Account SDK that has `loadPasskeyApproval`. The pag
 
 - **`serverCopy`** on every step view, and on `openTab`'s prompt: the SDK's `approvalServerCopy(passkeyOperation, { rpc, timeZone, deviceClaims })`, exactly as the API sends it. Hand it to the SDK's `loadPasskeyApproval` as `serverStatement`. connect reads nothing in it.
 - **`timeZone`**, an option of every Account operation: the reader's IANA time zone, sent with each prepare when the page gives one. Without it the API's copy and the page's own reading can name a time in two zones, and the SDK refuses the approval.
+- **`openAccount({ deviceKey })`**: the approval that opens the Account also lets this device open Tabs, which a person's first Tab needs. Pass the SDK's `deviceKeyFor`, as for `openTab`; hand the step's `deviceClaims` to the SDK's loader. A browser that can't keep a key opens the Account without the device.
+- **`openTab` and `quoteTab`** answer `connect-device-first` when a first Tab comes from a device the Account has not connected.
 - **`permission`** on each connection and each Tab: the on-chain permission a stop revokes. Hand it to the SDK's loader as `asked`, so that the bytes the passkey signs are held to what the person tapped. `null` when the API doesn't say.
 - **`stopAllConnections`** answers `unread` (Tabs whose state could not be read: show each as not closed) and `leftOut` (permissions named and not revoked, and why; for `owner-changed`, offer the person's own close of its Tabs). Each is `null` when the API doesn't say, which is not the same as none.
 

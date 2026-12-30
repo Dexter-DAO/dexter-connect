@@ -389,6 +389,7 @@ describe('openTab', () => {
       [json({ status: 'recorded', tabId: TAB, state: 'closing' }), { status: 'recorded', tabId: TAB, state: 'closing' }],
       [json({ error: 'tab_quote_stale' }, 409), { status: 'quote-stale' }],
       [json({ error: 'tab_quote_expired' }, 410), { status: 'quote-expired' }],
+      [json({ error: 'tab_connect_device_first' }, 409), { status: 'connect-device-first' }],
       [json({ error: 'grant_terms_mismatch' }, 409), { status: 'grant-terms-mismatch' }],
       [json({ error: 'tab_open_unavailable', missing: ['actor'] }, 409), { status: 'unavailable', missing: ['actor'] }],
       [json({ error: 'principal_not_active', state: 'exiting' }, 409), { status: 'principal-not-active', state: 'exiting' }],

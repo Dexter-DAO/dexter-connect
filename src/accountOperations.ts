@@ -281,6 +281,9 @@ export interface AccountStepView {
    * `loadPasskeyApproval` to compare with what it computes itself. `null` when the API sends none.
    */
   readonly serverCopy?: Readonly<Record<string, unknown>> | null;
+  /** Opening an Account with this device in the same approval: its key's address, a claim the page's SDK confirms in this
+   * browser's own storage before any line says "this device" (`deviceClaims`). Absent when the approval carries none. */
+  readonly deviceClaims?: readonly string[];
   readonly stepsRemaining: number | null;
   readonly details: AccountOperationDetails | null;
   /** Set for a connection's approval or stop. */
@@ -1461,19 +1464,43 @@ export async function getPortfolioHistory(config: Pick<AccountOperationConfig, '
   });
 }
 
+/** This device's key for an Account not open yet, by the address the API fixes for it before anything is on chain. `null`
+ * when this browser can't keep one: the Account must still open. */
+async function deviceForOpening(config: AccountOperationConfig, deviceKey: DexterDeviceKeyFunction, existing: DexterAccount | null): Promise<string | null> {
+  const named = await call(config.identity, 'POST', '/setup/account', {}, false, config.signal);
+  if (!record(named) || !address(named.account)) malformed();
+  // One address for one passkey: another would leave the key kept under an Account that never opens.
+  if (existing && existing.principal !== named.account) throw new ConnectError('account_operation_mismatch', 'The Account to open is not the one on record');
+  try { return (await deviceKeyFrom(deviceKey, named.account, true))!.address; }
+  catch (cause) {
+    if (cause instanceof ConnectError && (cause.code === 'opener_key_unsupported' || cause.code === 'opener_key_unavailable')) return null;
+    throw cause;
+  }
+}
+
 /**
  * Open the owner's Account, or finish opening it. Each step the API asks for
  * is one passkey approval; the API decides how many there are. Resolves with
  * the Account once it is ready. Safe to call again after an interruption.
+ *
+ * `deviceKey` (the SDK's device key function, as `openTab` takes it): the same
+ * approval then lets this device open Tabs, which a person's first Tab needs.
+ * The API names the Account's address first (`/setup/account`), because the
+ * browser keeps the key by it. A browser that can't keep a key opens the
+ * Account without the device.
  */
-export async function openAccount(config: AccountOperationConfig): Promise<DexterAccount> {
+export async function openAccount(config: AccountOperationConfig & {
+  readonly deviceKey?: DexterDeviceKeyFunction;
+}): Promise<DexterAccount> {
   const existing = await getAccount(config);
   if (existing?.status === 'ready' || existing?.status === 'held') return existing;
   config.onStep?.({
     step: existing?.nextStep ?? 'create-account', summary: '', statement: null, stepsRemaining: null, details: null, connection: null, tab: null,
     stopAll: null, signature: null, phase: 'preparing',
   });
-  await runFlow(withNameOccasions(config), SETUP_ROUTE, {});
+  const device = config.deviceKey === undefined ? null : await deviceForOpening(config, config.deviceKey, existing);
+  await runFlow(withNameOccasions(config), SETUP_ROUTE, device ? { device: { credential: device } } : {}, undefined,
+    device ? { extend: () => ({ deviceClaims: Object.freeze([device]) }) } : undefined);
   const account = await getAccount(config);
   if (!account) malformed();
   // The Account is open: the keeper's occasion (C4), in case no step's own was taken; the opening has ended (C6).

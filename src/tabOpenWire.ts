@@ -87,6 +87,8 @@ export type TabOpenRefused =
   | { readonly status: 'quote-stale' }
   /** The quote lapsed: quote again. Nothing was signed. */
   | { readonly status: 'quote-expired' }
+  /** A first Tab from a device the Account has not connected (`tab_connect_device_first`): its approval can't hold both. */
+  | { readonly status: 'connect-device-first' }
   /** The identity grant does not name this quote's Tab and terms. Nothing was signed. */
   | { readonly status: 'grant-terms-mismatch' }
   /** Another approval on the Account took the permission's number first: quote again and approve once more. Nothing landed. */
@@ -236,6 +238,7 @@ export function tabRefusalFrom(cause: unknown, tab: string | null): TabOpenRefus
     case 'principal_not_active':
       return Object.freeze({ status: 'principal-not-active',
         state: details.state === 'paused' || details.state === 'exiting' ? details.state : null });
+    case 'tab_connect_device_first': return Object.freeze({ status: 'connect-device-first' });
     case 'tab_quote_stale': return Object.freeze({ status: 'quote-stale' });
     case 'tab_quote_expired': return Object.freeze({ status: 'quote-expired' });
     case 'grant_terms_mismatch': return Object.freeze({ status: 'grant-terms-mismatch' });
