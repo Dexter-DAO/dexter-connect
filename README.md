@@ -292,6 +292,14 @@ marked `@deprecated` in its type declaration.
 
 `createWallet` already refuses with `dexter_wallet_closed`.
 
+## What changes in 0.49.0
+
+For an API and a page on the Account SDK that has `loadPasskeyApproval`. The page, the API and the store take it together.
+
+- **`serverCopy`** on every step view, and on `openTab`'s prompt: the SDK's `approvalServerCopy(passkeyOperation, { rpc, timeZone, deviceClaims })`, exactly as the API sends it. Hand it to the SDK's `loadPasskeyApproval` as `serverStatement`. connect reads nothing in it.
+- **`timeZone`**, an option of every Account operation: the reader's IANA time zone, sent with each prepare when the page gives one. Without it the API's copy and the page's own reading can name a time in two zones, and the SDK refuses the approval.
+- **`stopAllConnections`** answers `unread` (Tabs whose state could not be read: show each as not closed) and `leftOut` (permissions named and not revoked, and why; for `owner-changed`, offer the person's own close of its Tabs). Each is `null` when the API doesn't say, which is not the same as none.
+
 ## What changes in 0.48.1
 
 - **A refused read is asked again before it is called unreadable**: up to three times in about ten seconds, for the
