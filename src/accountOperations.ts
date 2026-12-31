@@ -800,7 +800,7 @@ function preparedFrom(value: unknown, identity: AccountIdentityResult, flow: Flo
     details: flow === 'connection' || flow === 'tab' ? null : detailsFrom(value.details),
     // Stopping all agents names a list of connections, not one; every other connection step names one.
     connection: flow === 'connection' && value.step !== STOP_ALL_STEP ? connectionDetailsFrom(value.details) : null,
-    stopAll: flow === 'connection' && value.step === STOP_ALL_STEP ? stopAllDetailsFrom(value.details) : null,
+    stopAll: flow === 'connection' && value.step === STOP_ALL_STEP ? stopAllDetailsFrom(value.details, sdk.passkeyOperation !== null) : null,
     tab: flow === 'tab' && value.step === 'close-tab' ? tabCloseFrom(value.details) : null,
     sdk,
     publicKey,
@@ -1843,10 +1843,13 @@ export async function revokeConnection(config: AccountOperationConfig & {
 
 /** One permission a Stop all approval revokes on chain. */
 export interface AccountStopAllPermission {
-  /** `connection`: an agent connection's spending permission; `repayment`: a repayment grant; `tab`: a Tab's permission. */
-  readonly kind: 'connection' | 'repayment' | 'tab';
+  /** `connection`: an agent connection's spending permission; `repayment`: a repayment grant; `tab`: a Tab's permission;
+   * `other`: one this version has no name for, only on a step whose bytes the page's SDK reads (`passkeyOperation`). */
+  readonly kind: 'connection' | 'repayment' | 'tab' | 'other';
   /** The connection's id, the repayment grant's id, or the Tab's address. */
   readonly id: string;
+  /** The on-chain address of what is revoked, for the page to read back; `null` when the API does not say. */
+  readonly permission: string | null;
   /** The app it belongs to, when the API has one on record. */
   readonly client: AccountConnectionClient | null;
 }
@@ -1868,6 +1871,21 @@ export interface AccountStopAllDetails {
   readonly unread: readonly AccountStopAllUnread[] | null;
   /** What was named and not stopped, and why (`leftOut`). `null` when the API does not say. */
   readonly leftOut: readonly AccountStopAllLeftOut[] | null;
+  /** The orders at a fixed price that no stop ends (`promised`). `null` when the API does not say. */
+  readonly promised: readonly AccountPromisedOrder[] | null;
+}
+
+/** An order at a fixed price a seller has accepted: no stop undoes it. Amounts are in the token's smallest units. */
+export interface AccountPromisedOrder {
+  readonly tab: string;
+  readonly permission: string;
+  readonly seller: string;
+  readonly mint: string;
+  /** What the seller may still earn, until `until`; and what it earned and has not collected. */
+  readonly unearned: string;
+  readonly earnedUncollected: string;
+  /** Unix seconds, as text. */
+  readonly until: string;
 }
 
 /** A Tab whose permission is stopped and whose own state could not be read. */
@@ -1886,9 +1904,10 @@ export interface AccountStopAllLeftOut {
 }
 
 const LEFT_OUT_REASONS = ['already-revoked', 'not-on-chain', 'owner-changed'] as const;
-/** The two lists as an answer carries them. A list that is there and odd refuses the step: a Tab dropped here would be a
- * Tab the person is never told is still open. */
-function stillStandingFrom(value: Record<string, unknown>): Pick<AccountStopAllDetails, 'unread' | 'leftOut'> {
+type StillStanding = Pick<AccountStopAllDetails, 'unread' | 'leftOut' | 'promised'>;
+/** The lists as an answer carries them. One that is there and odd is malformed: a Tab dropped here would be a Tab the
+ * person is never told is still open. */
+function stillStandingFrom(value: Record<string, unknown>): StillStanding {
   const listed = (entries: unknown): Record<string, unknown>[] | null => {
     if (entries === undefined || entries === null) return null;
     if (!Array.isArray(entries) || entries.length > STOP_ALL_MAX_PERMISSIONS || !entries.every(record)) malformed();
@@ -1905,7 +1924,24 @@ function stillStandingFrom(value: Record<string, unknown>): Pick<AccountStopAllD
     return Object.freeze({ kind: entry.kind, permission: entry.permission,
       reason: entry.reason as AccountStopAllLeftOut['reason'], tab: (entry.tab as string | null | undefined) ?? null });
   });
-  return { unread: unread ? Object.freeze(unread) : null, leftOut: leftOut ? Object.freeze(leftOut) : null };
+  const promised = listed(value.promised)?.map((entry): AccountPromisedOrder => {
+    if (!address(entry.tab) || !address(entry.permission) || !address(entry.seller) || !address(entry.asset) ||
+        !wholeUnits(entry.unearned) || !wholeUnits(entry.earnedUncollected) || !wholeUnits(entry.until)) malformed();
+    return Object.freeze({ tab: entry.tab, permission: entry.permission, seller: entry.seller, mint: entry.asset,
+      unearned: entry.unearned, earnedUncollected: entry.earnedUncollected, until: entry.until });
+  });
+  return { unread: unread ? Object.freeze(unread) : null, leftOut: leftOut ? Object.freeze(leftOut) : null,
+    promised: promised ? Object.freeze(promised) : null };
+}
+const wholeUnits = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value);
+/** The same, never refusing: an odd list reads as `null`, "not said", with `odd` for the flow to remember. NOTHING THE API
+ * SAYS BESIDE A STOP KEEPS A PERSON FROM IT (Dec 30, 2026), once the page's SDK reads what the bytes stop. */
+function stillStandingOr(value: Record<string, unknown>): StillStanding & { readonly odd: readonly (keyof StillStanding)[] } {
+  const odd: (keyof StillStanding)[] = [];
+  const one = <K extends keyof StillStanding>(key: K): StillStanding[K] => {
+    try { return stillStandingFrom({ [key]: value[key] })[key]; } catch { odd.push(key); return null as StillStanding[K]; }
+  };
+  return { unread: one('unread'), leftOut: one('leftOut'), promised: one('promised'), odd };
 }
 
 /** PROVISIONAL until the API names it: the one-list form's field and its kinds. Today's `connections` batches keep working. */
@@ -1918,14 +1954,33 @@ const count = (value: unknown): number | null =>
 
 const optionalClient = (value: unknown) => value === undefined || value === null ? null : clientFrom(value);
 
-function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
+/** `read`: the step carries the prepared approval, which the page's SDK reads and words for itself. What the API lists beside
+ * it then only names things, so an entry that can't be read is left out and one of a new kind is `other`; the stop goes on. */
+function stopAllDetailsFrom(value: unknown, read: boolean): AccountStopAllDetails {
+  if (read) {
+    const said = record(value) ? value : {}, list = (entries: unknown) => (Array.isArray(entries) ? entries.filter(record) : []);
+    const named = new Map<string, AccountStopAllPermission>();
+    const name = (kind: AccountStopAllPermission['kind'], id: unknown, entry: Record<string, unknown>) => {
+      if (!text(id, 128)) return;
+      let client: AccountConnectionClient | null = null;
+      try { client = optionalClient(entry.client); } catch { /* named by its id alone */ }
+      if (!named.has(`${kind}:${id}`)) named.set(`${kind}:${id}`, Object.freeze({ kind, id, permission: address(entry.permission) ? entry.permission : null, client }));
+    };
+    for (const entry of list(said.connections)) name('connection', entry.connectionId, entry);
+    for (const entry of list(said[STOP_ALL_PERMISSIONS_FIELD])) {
+      name(entry.kind === 'connection' || entry.kind === 'repayment' || entry.kind === 'tab' ? entry.kind : 'other', entry.id, entry);
+    }
+    const permissions = [...named.values()], { unread, leftOut, promised } = stillStandingOr(said);
+    return Object.freeze({ connections: Object.freeze(permissions.filter(entry => entry.kind === 'connection').map(entry => Object.freeze({ connectionId: entry.id, client: entry.client }))),
+      permissions: Object.freeze(permissions), stopped: count(said.stopped) ?? 0, unread, leftOut, promised });
+  }
   if (!record(value) || count(value.stopped) === null) malformed();
   const listed = value[STOP_ALL_PERMISSIONS_FIELD];
   if ((value.connections !== undefined && !Array.isArray(value.connections)) || (listed !== undefined && !Array.isArray(listed))) malformed();
   const permissions: AccountStopAllPermission[] = [];
   for (const entry of (value.connections ?? []) as unknown[]) {
     if (!record(entry) || !connectionKey(entry.connectionId)) malformed();
-    permissions.push(Object.freeze({ kind: 'connection', id: entry.connectionId, client: optionalClient(entry.client) }));
+    permissions.push(Object.freeze({ kind: 'connection', id: entry.connectionId, permission: address(entry.permission) ? entry.permission : null, client: optionalClient(entry.client) }));
   }
   for (const entry of (listed ?? []) as unknown[]) {
     if (!record(entry)) malformed();
@@ -1934,7 +1989,7 @@ function stopAllDetailsFrom(value: unknown): AccountStopAllDetails {
       throw new ConnectError('account_operation_mismatch', 'Stop all names a permission this version does not know');
     }
     if (entry.kind === 'tab' ? !tabKey(entry.id) : !connectionKey(entry.id)) malformed();
-    permissions.push(Object.freeze({ kind: entry.kind, id: entry.id as string, client: optionalClient(entry.client) }));
+    permissions.push(Object.freeze({ kind: entry.kind, id: entry.id as string, permission: address(entry.permission) ? entry.permission : null, client: optionalClient(entry.client) }));
   }
   if (permissions.length === 0 || permissions.length > STOP_ALL_MAX_PERMISSIONS ||
       new Set(permissions.map(entry => `${entry.kind}:${entry.id}`)).size !== permissions.length) malformed();
@@ -1971,12 +2026,20 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
   readonly unread: readonly AccountStopAllUnread[] | null;
   /** Every permission named and not revoked, over the whole flow, once each; `null` when no answer said. */
   readonly leftOut: readonly AccountStopAllLeftOut[] | null;
+  /** The orders at a fixed price that no stop ends; `null` when no answer said. Each of the three is `null` too when any
+   * answer said it in a form this version can't read: that is not the same as none. */
+  readonly promised: readonly AccountPromisedOrder[] | null;
 }> {
   const seen: { stopped: number | null; report: StopAllReport | null } = { stopped: null, report: null };
   // The last answer to speak of a Tab or a permission is the newest read of it; one named earlier and not since stays.
   const unread = new Map<string, AccountStopAllUnread>(), leftOut = new Map<string, AccountStopAllLeftOut>();
-  let saidUnread = false, saidLeftOut = false;
-  const standing = (said: Pick<AccountStopAllDetails, 'unread' | 'leftOut'>) => {
+  const promised = new Map<string, AccountPromisedOrder>(), odd = new Set<keyof StillStanding>();
+  let saidUnread = false, saidLeftOut = false, saidPromised = false;
+  const standing = (answer: unknown) => {
+    if (!record(answer)) return;
+    const said = stillStandingOr(answer);
+    for (const key of said.odd) odd.add(key);
+    if (said.promised) { saidPromised = true; for (const entry of said.promised) promised.set(entry.tab, entry); }
     if (said.unread) { saidUnread = true; for (const entry of said.unread) unread.set(entry.tab, entry); }
     if (said.leftOut) { saidLeftOut = true; for (const entry of said.leftOut) leftOut.set(`${entry.kind}:${entry.permission}`, entry); }
   };
@@ -1984,15 +2047,15 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
   const result = await runFlow(config,
     { flow: 'connection', prepare: '/connections/stop-all/prepare', complete: '/connections/revoke/complete' },
     {},
-    (step, { stopAll }) => {
+    (step, { stopAll }, answer) => {
       // The owner approves revoking the listed permissions and nothing else.
       if (step !== STOP_ALL_STEP || stopAll === null) throw new ConnectError('account_operation_mismatch');
       seen.stopped ??= stopAll.stopped;
-      standing(stopAll);
+      standing(answer.details);
     },
     {
       // The flow's final answer is either the prepare that says nothing is left or the last complete (`next` null).
-      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; seen.report = stopAllReportFrom(answer); standing(stillStandingFrom(answer)); },
+      finished: answer => { seen.stopped ??= count(answer.stopped) ?? 0; seen.report = stopAllReportFrom(answer); standing(answer); },
       confirmed: step => {
         for (const entry of step.revoked ?? []) {
           if (!revoked.some(seen => seen.kind === entry.kind && seen.id === entry.id)) revoked.push(entry);
@@ -2002,7 +2065,9 @@ export async function stopAllConnections(config: AccountOperationConfig): Promis
     });
   return Object.freeze({ ...result, stopped: seen.stopped ?? 0, revoked: Object.freeze(revoked),
     stoppedKinds: seen.report?.stoppedKinds ?? null, notStopped: seen.report?.notStopped ?? null,
-    unread: saidUnread ? Object.freeze([...unread.values()]) : null, leftOut: saidLeftOut ? Object.freeze([...leftOut.values()]) : null });
+    unread: saidUnread && !odd.has('unread') ? Object.freeze([...unread.values()]) : null,
+    leftOut: saidLeftOut && !odd.has('leftOut') ? Object.freeze([...leftOut.values()]) : null,
+    promised: saidPromised && !odd.has('promised') ? Object.freeze([...promised.values()]) : null });
 }
 
 // ---- Needs approval -------------------------------------------------------

@@ -170,6 +170,7 @@ export type {
   AccountPortfolioPoint,
   AccountPortfolioPointHolding,
   AccountStopAllDetails,
+  AccountPromisedOrder,
   AccountStopAllLeftOut,
   AccountStopAllPermission,
   AccountStopAllUnread,

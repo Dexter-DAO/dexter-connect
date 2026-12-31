@@ -967,6 +967,44 @@ describe('agent connections', () => {
       });
     });
 
+    // Dec 30, 2026: once the page's SDK reads the bytes itself, nothing the API lists beside a stop keeps a person from it.
+    describe('a stop whose bytes the page reads for itself', () => {
+      const at = (seed: number) => Keypair.fromSeed(new Uint8Array(32).fill(seed)).publicKey.toBase58();
+      const step = (details: unknown) => { const made = prepared('revoke-permissions', { stepsRemaining: 1, details }) as Record<string, any>;
+        return json({ ...made, passkeyOperation: { authorizations: [{ challenge: { bytes: Buffer.from(made.publicKey.challenge, 'base64url').toString('hex') } }] } }); };
+      const landed = () => json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: null, revoked: [] });
+      const order = { tab: at(6), permission: at(7), seller: at(8), payee: at(9), asset: at(10), unearned: '20000000', earnedUncollected: '0', until: '1799000000' };
+
+      it.each<[string, unknown]>([
+        ['no details at all', undefined],
+        ['nothing listed', { connections: [], stopped: 1 }],
+        ['a kind it does not know', { permissions: [{ kind: 'swap', id: 'sw_1', permission: at(2) }], stopped: 1 }],
+        ['one named twice', { connections: [{ connectionId: 'conn_1' }], permissions: [{ kind: 'connection', id: 'conn_1' }], stopped: 1 }],
+        ['a count that is none', { connections: [{ connectionId: 'conn_1' }], stopped: 'all' }],
+        ['lists in a form it can\'t read', { connections: [{ connectionId: 'conn_1' }], stopped: 1, unread: 'none', leftOut: [{ kind: 'tab', permission: at(3), reason: 'busy' }], promised: [{ tab: 'x' }] }],
+      ])('%s: the passkey is asked all the same', async (_label, details) => {
+        replies.push(step(details), landed());
+        const result = await stopAllConnections({ identity });
+        expect(result.signatures).toEqual(['sigA']);
+        expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ unread: null, leftOut: null, promised: null });
+      });
+
+      it('one odd answer leaves the whole flow\'s list unsaid, whatever the others said', async () => {
+        replies.push(step({ connections: [{ connectionId: 'conn_1' }], stopped: 1, unread: [], leftOut: 'odd', promised: [order] }),
+          json({ operationId: 'op_revoke-permissions', status: 'confirmed', signature: 'sigA', next: 'revoke-permissions', revoked: [] }),
+          json({ status: 'complete', next: null, stopped: 1, unread: [], leftOut: [] }));
+        expect(await stopAllConnections({ identity })).toMatchObject({ unread: [], leftOut: null, promised: [{ tab: order.tab, seller: order.seller, mint: order.asset, unearned: '20000000' }] });
+      });
+
+      it('names what each permission is on the chain, for the page to read it back', async () => {
+        replies.push(step({ connections: [{ connectionId: 'conn_1', permission: at(2) }], permissions: [{ kind: 'tab', id: at(4), permission: at(3) }], stopped: 1 }), landed());
+        let view: AccountStepView | undefined;
+        await stopAllConnections({ identity, onStep: next => { if (next.phase === 'passkey') view = next; } });
+        expect(view?.stopAll?.permissions.map(({ kind, permission }) => [kind, permission])).toEqual([['connection', at(2)], ['tab', at(3)]]);
+      });
+    });
+
     it('sends the reader\'s time zone with each prepare when the page gives one, and refuses a made-up one', async () => {
       replies.push(json({ status: 'complete', next: null, stopped: 0 }));
       await stopAllConnections({ identity, timeZone: 'America/New_York' });
